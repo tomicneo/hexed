@@ -294,14 +294,23 @@ fn a_changed_value_is_what_the_program_goes_on_with() {
 #[test]
 fn a_value_leads_on() {
     let mut w = Window::at(&BUILT[0], "src/main.cpp", "loop", [1920.0, 1080.0]);
+    let own = |w: &Window| w.view().breakpoints.iter().filter(|b| !b.spec.quiet && matches!(b.spec.trigger, dbg::Trigger::Write(4))).map(|b| b.spec.clone()).collect::<Vec<_>>();
     w.turn("count ", Key::F9);
-    let armed = w.view().breakpoints.iter().any(|b| matches!(b.spec.trigger, dbg::Trigger::Write(4)));
-    assert!(armed, "{:?} {:?}", w.points(), w.h.state().messages());
+    assert_eq!(own(&w).len(), 1, "{:?} {:?}", w.points(), w.h.state().messages());
+    // Something that only counts at the same place is not the user's, and stays whatever is done here.
+    let quiet = dbg::Breakpoint { quiet: true, then: dbg::Then::Log, ..own(&w).remove(0) };
+    w.turn("count ", Key::F9);
+    assert!(own(&w).is_empty());
+    w.act(Action::Debug(dbg::Command::AddBreakpoint(quiet)));
+    let counts = |w: &Window| w.view().breakpoints.iter().filter(|b| b.spec.quiet).count();
+    w.until("the one that counts", |w| counts(w) == 1);
+    w.turn("count ", Key::F9);
+    assert_eq!((own(&w).len(), counts(&w)), (1, 1), "{:?} {:?}", w.points(), w.h.state().messages());
     w.next(NONE, Key::F5);
     // Where the sum of the first round was written.
     assert_eq!((&*w.value("i"), &*w.value("count")), ("0", "1"), "{:#?} {:?}", w.values(), w.view().status);
     w.turn("count ", Key::F9);
-    assert!(!w.view().breakpoints.iter().any(|b| matches!(b.spec.trigger, dbg::Trigger::Write(_))));
+    assert_eq!((own(&w).len(), counts(&w)), (0, 1));
     let r = w.place("hero ");
     w.h.hover_at(r.center());
     w.h.step();

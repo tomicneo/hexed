@@ -155,9 +155,12 @@ pub fn planned(app: &App, doc: u64, act: &Act) -> Result<Planned, String> {
         Act::Open { at, ty } => {
             let o = Object { ty: ty.clone(), ..objects::lasting(app, d, at)? };
             let touched = match p.objects.iter().find(|x| x.at == o.at) {
-                // Its tab comes up. What is known of it already is not forgotten.
-                Some(x) if ty.is_empty() || x.ty == *ty => vec![],
-                Some(x) => vec![(home, Touched::Object(Some(x.clone()), Some(Object { ty: ty.clone(), ..x.clone() })))],
+                Some(x) => {
+                    // Its tab comes up. What is known of it already is not forgotten, but it is one of this run
+                    // now. Without a program nobody can say which run that is.
+                    let now = Object { ty: if ty.is_empty() { x.ty.clone() } else { o.ty }, pid: if d.live.is_some() { o.pid } else { x.pid }, ..x.clone() };
+                    if now == *x { vec![] } else { vec![(home, Touched::Object(Some(x.clone()), Some(now)))] }
+                }
                 None if p.objects.len() >= TABS => return Err(format!("{TABS} objects are open. Close one first")),
                 None => vec![(home, Touched::Object(None, Some(o)))],
             };

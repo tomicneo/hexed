@@ -274,12 +274,14 @@ impl Live {
     pub fn corrected(&self, view: &View, of: Projects) -> Project {
         let at = |va: u64| self.layout.offset(va);
         let own = &self.own;
-        let mut out = Project { names: own.names.clone(), source: own.source.clone(), protos: own.protos.clone(), slots: own.slots.clone(), vars: own.vars.clone(), holds: own.holds.clone(), objects: own.objects.clone(), ..Default::default() };
+        let mut out = Project { names: own.names.clone(), source: own.source.clone(), protos: own.protos.clone(), slots: own.slots.clone(), vars: own.vars.clone(), holds: own.holds.clone(), objects: own.objects.clone(), modules: own.modules.clone(), ..Default::default() };
         out.types.extend(self.own.types.iter().filter_map(|(va, t)| Some((at(*va)?, t.clone()))));
         out.notes.extend(self.own.notes.iter().filter_map(|(va, t)| Some((at(*va)?, t.clone()))));
-        for (i, m) in view.modules.iter().enumerate() {
+        // As `translate` says it, which for a library is not the first one.
+        let main = view.main().map(|m| m.base);
+        for m in view.modules.iter() {
             let Some(p) = of(&m.path) else { continue };
-            if i == 0 {
+            if main == Some(m.base) {
                 (out.source, out.kept, out.objects) = (p.source, p.kept, p.objects);
             }
             let Some(Some(k)) = self.known.get(&m.path) else { continue };

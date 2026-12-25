@@ -352,6 +352,7 @@ impl App {
     /// Bring what the pins say about files up to date, and forget the places of panes that are gone.
     pub(super) fn tend_panes(&mut self, ctx: &Context) {
         classes::tend(self, ctx);
+        self.docs.iter_mut().for_each(moving::tend);
         let docs = &self.docs;
         self.panes.holds(|h| {
             if let Some(d) = docs.iter().find(|d| is_of(h, d))

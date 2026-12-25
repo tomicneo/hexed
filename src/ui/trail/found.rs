@@ -63,13 +63,6 @@ pub fn tend(ctx: &Context, doc: &mut Doc, look: &Look) {
         (f.stop, f.rest, f.search) = (stop, None, None);
         f.tried.clear();
     }
-    // What the user said about modules is kept with the memory, and nobody else hands it on.
-    if let Some(l) = &doc.live
-        && l.own.modules.keys().any(|m| !doc.project.modules.contains_key(m))
-    {
-        let all = l.own.modules.clone();
-        doc.edit_project(ctx, |p| p.modules.extend(all));
-    }
     if let Some((of, job)) = &doc.trail.found.more {
         let (of, done) = (*of, job.poll());
         if matches!(done, jobs::Poll::Pending) {

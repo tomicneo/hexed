@@ -814,6 +814,52 @@ fn bytes_move_while_the_program_runs() {
     assert_eq!(doc(&h).buffer.view().byte(0x22), Some(29));
 }
 
+/// Bytes that move ask for frames only as long as somebody sees them.
+#[test]
+fn nobody_watches_what_is_not_on_screen() {
+    let memory = Arc::new(Moving(Mutex::new(vec![(HEAP, vec![0u8; 0x3000])])));
+    let set = |v: u8| memory.0.lock().unwrap()[0].1[0x22] = v;
+    let mut h = watching(memory.clone());
+    let now = |h: &H| hexed::ui::moving::bytes(doc(h), 0x22..0x23)[0];
+    let run = |h: &mut H, v: dbg::View| {
+        h.state_mut().debug.state.stand_in.as_mut().unwrap().view = Arc::new(v);
+        h.run_steps(5);
+    };
+    run(&mut h, dbg::View { revision: 2, ..program(Status::Running, &[(HEAP, 0x3000)]) });
+    set(1);
+    h.run_steps(5);
+    assert_eq!(now(&h), 1);
+    // Another file comes in front of it.
+    h.state_mut().add(Buffer::from_vec(vec![0; 64]));
+    settle(&mut h, 200);
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let n = asked.clone();
+    h.ctx.set_request_repaint_callback(move |i| if i.delay.is_zero() { n.fetch_add(1, std::sync::atomic::Ordering::SeqCst); });
+    let mut frames = 0;
+    for v in 0..20 {
+        set(v + 10);
+        std::thread::sleep(Duration::from_millis(60));
+        if asked.swap(0, std::sync::atomic::Ordering::SeqCst) > 0 {
+            frames += 1;
+            h.step();
+        }
+    }
+    assert!(frames <= 1, "{frames} frames for bytes that nobody sees");
+    // It is watched again as soon as it is back.
+    h.state_mut().active = 0;
+    h.run_steps(5);
+    assert_eq!(now(&h), 29);
+    // What was read out of sight is no part of the next stop.
+    h.state_mut().active = 1;
+    h.run_steps(5);
+    set(99);
+    h.state_mut().debug.state.stand_in.as_mut().unwrap().view = Arc::new(dbg::View { revision: 3, stop: 2, ..program(Status::Stopped(Reason::Step), &[(HEAP, 0x3000)]) });
+    h.run_steps(5);
+    h.state_mut().active = 0;
+    h.run_steps(5);
+    assert_eq!((now(&h), doc(&h).buffer.view().byte(0x22)), (99, Some(99)));
+}
+
 /// What everybody starts from is a word in the palette.
 #[test]
 fn the_blocks_of_a_program_are_landmarks() {

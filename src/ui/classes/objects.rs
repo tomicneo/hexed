@@ -34,12 +34,13 @@ pub fn lasting(app: &App, doc: &Doc, at: &str) -> Result<Object, String> {
     Ok(Object { at: text, pid, ..Default::default() })
 }
 
-/// The object at a place in a document, with its class if somebody has said so.
-pub(super) fn here(_app: &App, doc: &Doc, at: u64) -> Option<(String, String)> {
+/// The object at a place in a document, with its class if somebody has said so. As an address of the program
+/// while that has the file, since the classes are about its memory then.
+pub(super) fn here(app: &App, doc: &Doc, at: u64) -> Option<(String, String)> {
     let mark = doc.know.marks.innermost(at).filter(|m| matches!(&m.ty, Type::Named(n) if doc.know.types.get(n).is_some_and(|d| matches!(d.kind, Kind::Struct(_) | Kind::Union(_)))));
     let start = mark.map_or(at, |m| m.range.start);
     let ty = mark.map_or(String::new(), |m| if let Type::Named(n) = &m.ty { n.to_string() } else { String::new() });
-    Some((format!("0x{:X}", doc.va(start)?), ty))
+    Some((format!("0x{:X}", doc.va(start)?.wrapping_add(app.debug.look().on(doc).slide)), ty))
 }
 
 /// Once a frame.

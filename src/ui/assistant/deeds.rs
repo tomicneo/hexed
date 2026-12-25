@@ -695,18 +695,21 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
                 // Another one may have its place by now.
                 let Some(i) = app.docs.iter().position(|d| d.id == id) else { return Next::Done(Answer::error("The file was closed")) };
                 let mut old = Some(app.docs[i].project.source.clone());
+                let mut more = (!replace).then(|| classes::Act::Append { doc: Some(id), text: new.clone() });
                 if replace {
                     app.correct_in(i, ctx, Action::SetSource(new.clone()));
-                } else {
-                    let more = classes::Act::Append { doc: Some(id), text: new.clone() };
-                    if let Err(why) = commit::planned(app, id, &more) {
-                        return Next::Done(unread(&why));
-                    }
-                    commit::act(app, ctx, more);
                 }
                 Next::Wait(Box::new(move |app, ctx| {
                     let Some(i) = app.docs.iter().position(|d| d.id == id) else { return Some(Answer::error("The file was closed")) };
                     if app.docs[i].describing() {
+                        return None;
+                    }
+                    // They are read at once, and may stand on types of Windows or a PDB that are only there now.
+                    if let Some(more) = more.take() {
+                        if let Err(why) = commit::planned(app, id, &more) {
+                            return Some(unread(&why));
+                        }
+                        commit::act(app, ctx, more);
                         return None;
                     }
                     let why = app.docs[i].know.error.clone();

@@ -139,6 +139,25 @@ fn nothing_is_changed_without_a_yes() {
     assert_eq!(byte(&h, 0x40), before[0]);
 }
 
+/// Types that stand on those of Windows or a PDB are read once these are there.
+#[test]
+fn types_wait_for_those_they_stand_on() {
+    let types = json!({"source": "struct Node {\n    LIST_ENTRY links;\n    int id;\n};"});
+    let (mut h, s) = ready(vec![Say::Do("", vec![("declare_types", types)]), Say::Text("Done.")], Preset::AskFirst);
+    send(&mut h, "Declare it");
+    asks(&mut h);
+    // As if the names and types of the file were still being gathered for the first time.
+    let ctx = h.ctx.clone();
+    let d = doc_mut(&mut h);
+    (d.know, d.revision) = (Arc::default(), d.revision + 1);
+    d.learn(&ctx);
+    assert!(d.describing() && d.know.types.libs.is_empty());
+    h.state_mut().run(&ctx, Cmd::AllowOnce);
+    done(&mut h);
+    assert!(s.results()[0].starts_with("Declared"), "{:?}", s.results());
+    assert_eq!(doc(&h).know.types.get("Node").map(|d| d.size), Some(24));
+}
+
 #[test]
 fn a_yes_lasts_as_long_as_it_says() {
     let mark = |n: u64| ("bookmark", json!({"at": format!("offset:{n:#x}"), "name": "here"}));

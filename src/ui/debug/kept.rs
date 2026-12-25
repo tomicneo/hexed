@@ -420,7 +420,7 @@ pub(super) fn field(ui: &mut Ui, r: Rect, i: usize, back: Id, eyes: &Eyes, s: &m
 /// The breakpoint that waits for one of them to change.
 fn watched(eyes: &Eyes, l: &Line) -> Option<u32> {
     let (place, _) = l.place.as_ref()?;
-    eyes.view.breakpoints.iter().find(|b| matches!(b.spec.trigger, Trigger::Write(_)) && b.spec.place == *place).map(|b| b.id)
+    eyes.view.breakpoints.iter().find(|b| !b.spec.quiet && matches!(b.spec.trigger, Trigger::Write(_)) && b.spec.place == *place).map(|b| b.id)
 }
 
 #[expect(clippy::too_many_arguments)]

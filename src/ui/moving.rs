@@ -33,6 +33,8 @@ pub struct State {
     seen: HashMap<Id, Seen>,
     /// Asks for a frame as soon as any of it differs. Dropped, it ends.
     watch: Option<Arc<Watch>>,
+    /// Since the last frame.
+    drawn: bool,
 }
 
 struct Seen {
@@ -119,13 +121,21 @@ pub(super) fn watch(ctx: &Context, memory: SharedMemory) -> Arc<Watch> {
     w
 }
 
+/// Once a frame, before anything is drawn. What nobody saw in the last one is not watched any more, or it
+/// would ask for frames as long as it moves.
+pub(super) fn tend(doc: &mut Doc) {
+    if !std::mem::take(&mut doc.moving.drawn) {
+        doc.moving.watch = None;
+    }
+}
+
 /// While the program runs, read what the view `id` shows at `range` again. Other frames are drawn only
 /// when something of it differs. Called by each view that shows bytes of the program, as it draws them
 /// with [`bytes`]. Returns whether anything changed.
 pub fn tick(ctx: &Context, doc: &mut Doc, look: &Look, id: Id, range: Range<u64>) -> bool {
     let (Some(live), Some(m), Phase::Running) = (&doc.live, look.moment, look.phase) else {
-        // The bytes of the stop are those of the document again.
-        if doc.moving.watch.is_some() {
+        // The bytes of the stop are those of the document again, also if nobody watched them any more.
+        if !doc.moving.seen.is_empty() {
             doc.moving = State::default();
         }
         return false;
@@ -134,6 +144,7 @@ pub fn tick(ctx: &Context, doc: &mut Doc, look: &Look, id: Id, range: Range<u64>
     let range = range.start..range.end.min(doc.buffer.len()).min(range.start + MOST);
     let layout = live.layout.clone();
     let s = &mut doc.moving;
+    s.drawn = true;
     let mut new = match s.seen.remove(&id) {
         Some(old) if old.range == range => old.bytes,
         _ => doc.buffer.view().slice(range.clone()).into_owned(),

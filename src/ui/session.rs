@@ -1194,7 +1194,7 @@ impl App {
                     Some(Point { at: offset(m.va)?, watch: watched(m.trigger), on: m.on, conditional: m.conditional, logs: m.logs })
                 }));
                 // Where a name or a way through memory leads, only the engine knows.
-                let found = alive.iter().flat_map(|v| &v.breakpoints).filter(|b| matches!(b.spec.place, Place::Export(..) | Place::Path(_)));
+                let found = alive.iter().flat_map(|v| &v.breakpoints).filter(|b| !b.spec.quiet && matches!(b.spec.place, Place::Export(..) | Place::Path(_)));
                 points.extend(found.filter_map(|b| {
                     let at = offset(space.find(b.address?, alive.as_deref()?)?)?;
                     Some(Point { at, watch: watched(b.spec.trigger), on: b.spec.enabled && b.error.is_empty(), conditional: !b.spec.condition.is_empty(), logs: b.spec.then == Then::Log })

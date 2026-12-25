@@ -512,7 +512,7 @@ fn value(ui: &mut Ui, at: Place, h: &Held, editing: &mut Option<(String, String)
     let points = values::points(doc, m, &l.thing).filter(|_| h.why.is_none());
     let alive = eyes.view.alive();
     let place = l.thing.at.filter(|_| h.why.is_none() && size > 0).map(|va| eyes.view.place(va));
-    let armed = place.as_ref().and_then(|p| eyes.view.breakpoints.iter().find(|b| !b.spec.trigger.runs() && b.spec.place == *p)).map(|b| b.id);
+    let armed = place.as_ref().and_then(|p| eyes.view.breakpoints.iter().find(|b| !b.spec.quiet && !b.spec.trigger.runs() && b.spec.place == *p)).map(|b| b.id);
     if armed.is_some() {
         accent_rect(ui.painter(), Rect::from_center_size(pos2(r.left() + 5.0, y), vec2(5.0, 5.0)), 2.5, 1.0);
     }

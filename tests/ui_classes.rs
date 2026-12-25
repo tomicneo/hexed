@@ -88,6 +88,82 @@ fn a_change_goes_where_the_program_keeps_it() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// A file has the addresses it would like to have, and the program has it somewhere else.
+#[test]
+fn a_place_in_a_file_is_opened_where_the_program_has_it() {
+    let (mut h, _) = program();
+    let folder = with_library(&mut h);
+    let base = h.state().debug.view().unwrap().modules[1].base;
+    let file = &mut h.state_mut().docs[1];
+    assert!(file.image.as_ref().unwrap().base != base);
+    file.view.cursor = 0x3010;
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, Cmd::ClassHere);
+    assert_eq!(kept(&h).objects, [Object { at: "\"own.dll\"+0x3010".into(), ..Default::default() }]);
+    drop(h);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// A library is debugged through a program that was started for it, and that one is loaded first.
+#[test]
+fn classes_of_a_library_are_kept_with_it() {
+    let (mut h, _) = program();
+    let host = Module { name: "host.exe".into(), path: "C:/samples/host.exe".into(), base: 0x7FF6_0000_0000, size: 0x5000, build: None };
+    change(&mut h, |v| v.modules = [host].into_iter().chain(v.modules.iter().cloned()).collect());
+    settle(&mut h, 10);
+    let ctx = h.ctx.clone();
+    h.state_mut().act(&ctx, Action::SetSource("struct Mine {\n    int first;\n};".into()));
+    act(&mut h, append(PLAYER));
+    act(&mut h, Act::Open { at: "[game.exe+3010]".into(), ty: "Player".into() });
+    let both = |p: &Project| ["Mine", "Player"].map(|n| p.source.contains(n));
+    assert_eq!((both(&kept(&h)), both(&doc(&h).project), doc(&h).project.objects.len()), ([true; 2], [true; 2], 1));
+    settle(&mut h, 5);
+    assert_eq!((size(&h, "Mine"), size(&h, "Player")), (Some(4), Some(32)));
+    assert_eq!(h.state().settings.projects.keys().collect::<Vec<_>>(), [Path::new("C:/samples/game.exe")]);
+}
+
+/// The registers of another run lead elsewhere, but the user has just asked for them in this one.
+#[test]
+fn an_object_that_is_opened_again_is_of_this_run() {
+    let (mut h, _) = program();
+    act(&mut h, append(PLAYER));
+    act(&mut h, Act::Open { at: "rcx".into(), ty: "Player".into() });
+    let was = kept(&h).objects[0].clone();
+    act(&mut h, Act::Object { n: 0, was: was.clone(), now: Some(Object { name: "me".into(), ..was.clone() }) });
+    let is = |pid, ty: &str| vec![Object { ty: ty.into(), at: "rcx".into(), name: "me".into(), pid: Some(pid) }];
+    assert_eq!(kept(&h).objects, is(4242, "Player"));
+    change(&mut h, |v| v.pid = 5000);
+    h.step();
+    act(&mut h, Act::Open { at: "rcx".into(), ty: String::new() });
+    assert_eq!(kept(&h).objects, is(5000, "Player"), "with all that was known of it");
+    change(&mut h, |v| v.pid = 6000);
+    h.step();
+    act(&mut h, Act::Open { at: "rcx".into(), ty: "int".into() });
+    assert_eq!(kept(&h).objects, is(6000, "int"));
+}
+
+/// A module that nothing told of is known from the user alone.
+#[test]
+fn a_named_module_outlives_a_change() {
+    let (mut h, _) = program();
+    let ctx = h.ctx.clone();
+    let d = doc_mut(&mut h);
+    d.live.as_mut().unwrap().own.modules.insert(HEAP, "hidden".into());
+    d.edit_project(&ctx, |p| _ = p.modules.insert(HEAP, "hidden".into()));
+    settle(&mut h, 10);
+    let there = |h: &H| doc(h).project.modules.contains_key(&HEAP) && doc(h).know.image.as_ref().unwrap().modules.iter().any(|m| m.name == "hidden");
+    assert!(there(&h));
+    act(&mut h, append(PLAYER));
+    // The pause lasts, although the bytes are on screen and look after such modules.
+    for _ in 0..10 {
+        assert!(there(&h) && doc(&h).describing() && size(&h, "Player").is_none());
+        std::thread::sleep(Duration::from_millis(10));
+        h.step();
+    }
+    settle(&mut h, 5);
+    assert!(there(&h) && size(&h, "Player") == Some(32));
+}
+
 #[test]
 fn every_copy_is_new_at_once_and_the_rest_follows() {
     let (mut h, _) = program();
@@ -218,6 +294,28 @@ fn what_only_counts_is_never_taken_for_the_users() {
     h.state_mut().run(&ctx, Cmd::ToggleBreakpoint);
     let sent = &h.state().program.sent;
     assert!(!sent.iter().any(|c| matches!(c, Command::RemoveBreakpoint(1) | Command::ChangeBreakpoint(1, _))), "{sent:?}");
+    // Nor do the bytes show it, also where only the engine knows the place.
+    let way = |quiet, then| Breakpoint { quiet, then, trigger: Trigger::Write(4), ..Breakpoint::at(Place::Path("[game.exe+3010]+18".into())) };
+    let points = |h: &mut H, quiet| {
+        let b = way(quiet, Then::Log);
+        change(h, |v| v.breakpoints = vec![Armed { address: Some(HEAP + 0x118), ..armed(3, b) }]);
+        settle(h, 5);
+        doc(h).points.len()
+    };
+    assert_eq!([points(&mut h, true), points(&mut h, false)], [0, 1]);
+    // And a value that is kept waits for no change because of it.
+    h.state_mut().act(&ctx, Action::Keep("dword [game.exe+3018] as sum".into()));
+    let b = Breakpoint { quiet: true, trigger: Trigger::Write(4), then: Then::Log, ..Breakpoint::at(Place::Path("game.exe+3018".into())) };
+    change(&mut h, |v| v.breakpoints = vec![armed(4, b)]);
+    h.state_mut().panes.reveal(View::Registers);
+    settle(&mut h, 20);
+    click(&mut h, "sum 0");
+    h.state_mut().program.sent.clear();
+    press(&mut h, Key::F9);
+    match &h.state().program.sent[..] {
+        [Command::AddBreakpoint(b)] => assert_eq!((b.quiet, b.then, &b.place), (false, Then::Stop, &Place::Path("game.exe+3018".into()))),
+        sent => panic!("{sent:?}"),
+    }
     // Even among those that are kept it would not go with the file.
     h.state_mut().debug.breakpoints = vec![quiet, own.clone()];
     let mut saved = Saved::default();
