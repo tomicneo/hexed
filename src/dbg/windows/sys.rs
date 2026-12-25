@@ -3,6 +3,7 @@ use crate::re::image::Arch;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::{
     Foundation::*,
+    Security::*,
     Storage::FileSystem::GetFinalPathNameByHandleW,
     System::{
         SystemInformation::{IMAGE_FILE_MACHINE, IMAGE_FILE_MACHINE_ARM64, IMAGE_FILE_MACHINE_I386, IMAGE_FILE_MACHINE_UNKNOWN},
@@ -17,8 +18,9 @@ unsafe impl Send for Owned {}
 unsafe impl Sync for Owned {}
 
 impl Owned {
+    /// With no handle this must not even make one for a moment: closing it would overwrite the last error.
     pub fn new(h: HANDLE) -> Option<Self> {
-        (!h.is_null() && h != INVALID_HANDLE_VALUE).then_some(Self(h))
+        (!h.is_null() && h != INVALID_HANDLE_VALUE).then(|| Self(h))
     }
 }
 
@@ -114,20 +116,55 @@ pub fn file_machine(path: &Path) -> Option<u16> {
     (&pe[..4] == b"PE\0\0").then(|| u16::from_le_bytes([pe[4], pe[5]]))
 }
 
-/// Administrators may debug other users' programs only after switching this on.
-/// Does nothing for everybody else.
-pub fn enable_debug_privilege() {
-    use windows_sys::Win32::Security::*;
-    unsafe {
-        let mut token = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token) == 0 {
-            return;
+/// A right that Windows gives this user, but keeps switched off until it is asked for. It counts for all of
+/// hexed, so it goes back to what it was with this. Does nothing for somebody who does not have it.
+pub struct Privilege(Option<(Owned, TOKEN_PRIVILEGES)>);
+
+impl Privilege {
+    /// Administrators may debug other users' programs only while this is on.
+    pub fn debug() -> Self {
+        Self::on("SeDebugPrivilege")
+    }
+
+    fn on(name: &str) -> Self {
+        unsafe {
+            let mut token = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token) == 0 {
+                return Self(None);
+            }
+            let token = Owned(token);
+            let (mut p, mut before, mut n) = (TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() }, TOKEN_PRIVILEGES::default(), 0);
+            p.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            let ok = LookupPrivilegeValueW(std::ptr::null(), wide(name).as_ptr(), &mut p.Privileges[0].Luid) != 0
+                && AdjustTokenPrivileges(token.0, 0, &p, size_of_val(&before) as u32, &mut before, &mut n) != 0;
+            // Only what was really changed is in there.
+            Self((ok && before.PrivilegeCount > 0).then_some((token, before)))
         }
-        let token = Owned(token);
-        let mut p = TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() };
-        p.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-        if LookupPrivilegeValueW(std::ptr::null(), wide("SeDebugPrivilege").as_ptr(), &mut p.Privileges[0].Luid) != 0 {
-            AdjustTokenPrivileges(token.0, 0, &p, 0, std::ptr::null_mut(), std::ptr::null_mut());
+    }
+}
+
+impl Drop for Privilege {
+    fn drop(&mut self) {
+        if let Some((token, before)) = &self.0 {
+            unsafe { AdjustTokenPrivileges(token.0, 0, before, 0, std::ptr::null_mut(), std::ptr::null_mut()) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With one that every user has. That for debugging is only there for administrators.
+    #[test]
+    fn a_privilege_goes_back_to_what_it_was() {
+        // Something is changed only as long as it was off.
+        let changes = || Privilege::on("SeTimeZonePrivilege").0.is_some();
+        assert!(changes() && changes(), "it stayed on");
+        let on = Privilege::on("SeTimeZonePrivilege");
+        assert!(!changes());
+        drop(on);
+        assert!(changes());
+        assert!(Privilege::on("SeNoSuchPrivilege").0.is_none());
     }
 }

@@ -66,6 +66,8 @@ impl Moment {
             modules: p.modules.clone(),
             regions: p.regions.clone(),
             breakpoints: now.breakpoints.clone(),
+            looks: now.looks,
+            readonly: now.readonly,
         };
         let thread = now.threads.iter().find(|t| t.id == p.thread).cloned();
         view.threads = vec![Thread { id: p.thread, ip: view.ip().unwrap_or(0), ..thread.unwrap_or_default() }];

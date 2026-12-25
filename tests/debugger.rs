@@ -101,6 +101,8 @@ fn failures_are_sentences() {
     let mut gone = Guard(Command::new(&WIDE.path).arg("exit").spawn().unwrap());
     gone.0.wait().unwrap();
     assert_eq!(attach(gone.0.id()), "This program is not running any more");
+    // No program has such a number.
+    assert_eq!(attach(u32::MAX - 3), "This program is not running any more");
     let r = Run::start(Launch { first_stop: FirstStop::Entry, ..launch(&WIDE, "exit") }, vec![]);
     assert_eq!(attach(r.first().pid), "Another debugger is already attached");
 }

@@ -183,6 +183,8 @@ fn view(status: Status) -> View {
         .tap_sort()
         .into(),
         breakpoints,
+        looks: false,
+        readonly: false,
     }
 }
 

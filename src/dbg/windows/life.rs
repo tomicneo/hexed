@@ -96,12 +96,14 @@ impl Engine {
         if pid == std::process::id() {
             return Err("hexed cannot debug itself".into());
         }
+        // Kept until Windows has attached us, which opens the program once more.
+        let mut _rights = None;
         let process = open()
             .or_else(|e| {
                 if e != ERROR_ACCESS_DENIED {
                     return Err(e);
                 }
-                sys::enable_debug_privilege();
+                _rights = Some(sys::Privilege::debug());
                 open()
             })
             .map_err(|e| if e == ERROR_INVALID_PARAMETER { "This program is not running any more".into() } else { sys::explain(e) })?;
