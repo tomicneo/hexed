@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     core::{
+        buffer,
         jobs::{self, Job},
         narrow::{Left, Narrow, Seek},
         search::{MATCH_LIMIT, Match, Mode, Number, Pattern},
@@ -24,8 +25,9 @@ use crate::{
         heap::{self, Block},
         image::Image,
         seen::{Data, Kinds},
-        shape::{self, Held, Touch, Way},
+        shape::{self, Draft, Held, Touch, Way},
         source::amend::{self, Yours},
+        sym::derive::live_rtti,
         types::{Mark, Origin, Type, Types, parse},
     },
 };
@@ -273,11 +275,22 @@ fn where_it_is(m: &Moment, image: Option<&Image>, va: u64, block: Option<Block>,
     }
 }
 
-/// The class of an object, by the name of the table it begins with.
-fn class(m: &Moment, image: Option<&Image>, start: u64) -> Option<String> {
-    let name = image?.name_at(table(m, start)?)?;
-    let class = name.strip_suffix("vftable").or(name.strip_suffix("vtable"))?.strip_suffix("::")?;
-    Some(class.to_string())
+/// The class of an object, by the table it begins with: by the name of that, or by what stands beside it.
+pub(super) fn class(m: &Moment, image: Option<&Image>, start: u64) -> Option<String> {
+    let table = table(m, start)?;
+    let of = m.view.module_at(table)?;
+    let named = image.and_then(|i| i.name_at(table)).and_then(table_of).map(str::to_string);
+    named.or_else(|| live_rtti::class(&|va, out| m.memory.read(va, out), table, of.base, of.size, m.view.arch.ptr_size() as u8))
+}
+
+/// The class that a table of functions is named after. Not for that of a base further inside, which no
+/// object begins with.
+pub(super) fn table_of(name: &str) -> Option<&str> {
+    let name = name.split_once('!').filter(|n| n.0.contains('.')).map_or(name, |n| n.1);
+    let name = name.strip_prefix("const ").unwrap_or(name);
+    let class = ["::vftable", "::vtable", "::`vftable'"].iter().find_map(|e| name.strip_suffix(e))?;
+    // `<Player as Debug>::vtable` of Rust is about what somebody can do, and stands in no object.
+    (!class.is_empty() && !class.starts_with('<')).then_some(class)
 }
 
 /// The address an object begins with, if that leads into a module.
@@ -429,26 +442,7 @@ pub(super) fn learn(d: &Doc, look: &Look) -> Option<impl FnOnce() -> Option<Obje
             None if first => shape::follow(&snap, &image, va, 0),
             None => Default::default(),
         };
-        // Who was seen at the start of the object leads to everybody that gets it from there.
-        let mut at: Vec<(u64, u32)> = seen.iter().map(|t| (t.at, t.offset)).collect();
-        at.sort_unstable();
-        at.dedup();
-        for (at, offset) in at.into_iter().take(SEEDS) {
-            let Some((register, _)) = shape::base(&snap, &image, at).filter(|b| b.1 == offset as i64) else { continue };
-            let known = |held: &Held| held.iter().any(|((f, r), p)| *r == register && at.checked_sub(*f).is_some_and(|d| p.iter().any(|p| p.contains(&(d as u32)))));
-            if known(&found.1) {
-                continue;
-            }
-            let more = shape::around(&snap, &image, at, register);
-            for t in more.0 {
-                if !found.0.contains(&t) {
-                    found.0.push(t);
-                }
-            }
-            for (k, places) in more.1 {
-                found.1.entry(k).or_default().extend(places);
-            }
-        }
+        lead_on(&snap, &image, &seen, &mut found);
         let size = object.and_then(|o| o.1);
         let draft = shape::from_uses(&seen, &found.0, size.and_then(|s| u32::try_from(s).ok()), &know.types);
         let mut uses: Vec<u64> = seen.iter().chain(&found.0).map(|t| t.at).collect();
@@ -462,6 +456,51 @@ pub(super) fn learn(d: &Doc, look: &Look) -> Option<impl FnOnce() -> Option<Obje
         let certain = shape::certain(&found.0, &found.1);
         found.1.retain(|(f, _), places| certain.contains(f) || code && va.checked_sub(*f).is_some_and(|d| places.iter().any(|p| (p.start as u64..p.end as u64).contains(&d))));
         (!draft.source.is_empty()).then(|| Object { text: draft.source, unsure: draft.unsure, held: found.1, at, size, uses: uses.len(), seen: ran.len(), read: None })
+    })
+}
+
+/// Who was seen at the start of the object leads to everybody that gets it from there.
+fn lead_on(snap: &buffer::Snapshot, image: &Image, seen: &[Touch], found: &mut (Vec<Touch>, Held)) {
+    let mut at: Vec<(u64, u32)> = seen.iter().map(|t| (t.at, t.offset)).collect();
+    at.sort_unstable();
+    at.dedup();
+    for (at, offset) in at.into_iter().take(SEEDS) {
+        if let Some((register, _)) = shape::base(snap, image, at).filter(|b| b.1 == offset as i64) {
+            join(snap, image, at, register, found);
+        }
+    }
+}
+
+/// Follow the object that a register points to at one instruction, unless that was done from elsewhere.
+fn join(snap: &buffer::Snapshot, image: &Image, at: u64, register: u8, found: &mut (Vec<Touch>, Held)) {
+    if found.1.iter().any(|((f, r), p)| *r == register && at.checked_sub(*f).is_some_and(|d| p.iter().any(|p| p.contains(&(d as u32))))) {
+        return;
+    }
+    let more = shape::around(snap, image, at, register);
+    for t in more.0 {
+        if !found.0.contains(&t) {
+            found.0.push(t);
+        }
+    }
+    for (k, places) in more.1 {
+        found.1.entry(k).or_default().extend(places);
+    }
+}
+
+/// What the code does with an object of this class, ready to be looked for. It is known from who was seen
+/// at the object `at`, an address of the program, and from the registers that are said to point to one.
+/// `None` where no code can be read.
+pub(super) fn draft(d: &Doc, look: &Look, class: &str, at: Option<u64>, size: Option<u32>) -> Option<impl FnOnce() -> Draft + Send + 'static + use<>> {
+    let image = d.image.clone().filter(|i| i.arch.is_x86())?;
+    let (snap, know) = (d.buffer.snapshot(), d.know.clone());
+    let seen = at.map(|at| seen(&look.on(d), at, size.map(u64::from))).unwrap_or_default();
+    let class = class.to_string();
+    Some(move || {
+        let mut found: (Vec<Touch>, Held) = Default::default();
+        lead_on(&snap, &image, &seen, &mut found);
+        let said = know.holds.iter().filter(|_| !class.is_empty()).flat_map(|((f, r), places)| places.iter().filter(|p| p.1 == class).map(move |p| (f + p.0.start as u64, *r)));
+        said.take(SEEDS).for_each(|(at, register)| join(&snap, &image, at, register, &mut found));
+        shape::from_uses(&seen, &found.0, size, &know.types)
     })
 }
 
@@ -565,18 +604,33 @@ pub fn keeping(doc: &Doc) -> bool {
     doc.narrow.kept.is_some()
 }
 
-/// Look for other objects like this one: with the same table, or else as large.
+/// Look for other objects like the one whose type is being made.
 pub fn alike(ctx: &Context, doc: &mut Doc, look: &Look) {
-    let Some(((at, size), m)) = doc.narrow.object.as_ref().and_then(|o| Some((o.at?, o.size))).zip(look.moment) else { return };
+    if let Some((at, size)) = doc.narrow.object.as_ref().and_then(|o| Some((o.at?, o.size))) {
+        alike_at(ctx, doc, look, at, size);
+    }
+}
+
+/// Look for other objects like the one at an address of the document: with the same table, or else as large,
+/// which is `size` or what the heap says. They are shown in the search. `false`: there is nothing to go by.
+pub fn alike_at(ctx: &Context, doc: &mut Doc, look: &Look, at: u64, size: Option<u64>) -> bool {
+    let Some(m) = look.moment else { return false };
     let table = table(m, at);
     let class = class(m, doc.image.as_deref(), at);
+    let size = size.or_else(|| match heap::whose(&look.on(doc), at) {
+        Some(Block::In { start, size, .. }) if start == at => Some(size),
+        _ => None,
+    });
+    if table.is_none() && size.is_none() {
+        return false;
+    }
     doc.narrow.page = false;
     let s = &mut doc.search;
     s.error.clear();
     let m = m.clone();
     if let Some(t) = table {
         (s.mode, s.query, s.ignore_case) = (Mode::Value, format!("0x{t:X}"), false);
-        let Ok(p) = Pattern::parse(s.mode, &s.query, false) else { return };
+        let Ok(p) = Pattern::parse(s.mode, &s.query, false) else { return false };
         let title = class.map_or("Objects with the same table".into(), |c| format!("Objects of class {c}"));
         find(ctx, doc, title, move |token| {
             // Code that makes such an object has the address in it, too.
@@ -593,6 +647,7 @@ pub fn alike(ctx: &Context, doc: &mut Doc, look: &Look) {
         s.query.clear();
         find(ctx, doc, format!("Blocks of {}", plural(size, "byte", "bytes")), move |_| Narrow::these(&heap::like(&m, size, ALIKE), 8.min(size), m.memory.clone()));
     }
+    true
 }
 
 /// Whether there is something to find others by.
