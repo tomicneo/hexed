@@ -1,5 +1,6 @@
 //! The assistant in the real window: a service of our own, a made-up program or none, and every way to say
 //! yes and no. PNGs go to `shots/assistant-*.png`.
+mod dll;
 mod service;
 mod window;
 use hexed::{
@@ -462,7 +463,7 @@ fn a_class_is_changed_as_the_question_shows_it() {
     assert!(c.iter().any(|c| c.1.contains("+C float speed;")) && c.iter().any(|c| c.1.contains("+20 double wealth;")), "{c:#?}");
     assert_eq!(find(&q, "Size"), [("0x30 bytes".into(), "0x38 bytes".into())]);
     assert_eq!(find(&q, "Moves"), [(String::new(), "target from +20 to +28".into())]);
-    assert_eq!(find(&q, "Also"), [(String::new(), "Party from 0x38 to 0x40 bytes".into())]);
+    assert_eq!(find(&q, "Also"), [(String::new(), "Party from 0x38 to 0x40 bytes\nParty: size from +30 to +38".into())]);
     assert_eq!(find(&q, "Kept with"), [(String::new(), "game.exe".into())]);
     assert_eq!(source(&h), before, "nothing is changed by asking");
     let steps = h.state().classes.history.done.len();
@@ -486,6 +487,97 @@ fn a_class_is_changed_as_the_question_shows_it() {
     assert!(r[3].contains("PEB is a type of Win32"), "{}", r[3]);
     // Every view has it by the time it is told so, and it is one step for the user to take back.
     assert_eq!((doc(&h).describing(), doc(&h).know.types.get("Player").map(|d| d.size), h.state().classes.history.done.len()), (false, Some(0x38), steps + 2));
+}
+
+/// A file that is not of the program has classes of its own, and its own bytes at the same addresses.
+#[test]
+fn classes_are_about_the_file_in_front() {
+    let mine = json!({"class": "Mine", "at": "0x140001000"});
+    let says = vec![
+        Say::Do("", vec![("declare_types", json!({"source": "struct Mine {\n    unsigned int first;\n    int second;\n};"}))]),
+        Say::Do("", vec![("add_object", json!({"at": "0x140001000", "class": "Mine"}))]),
+        Say::Do("", vec![("list_classes", json!({})), ("read_class", json!({"class": "Mine"})), ("read_class", mine), ("add_object", json!({"at": "rcx", "class": "Mine"}))]),
+        Say::Text("Done."),
+    ];
+    let (mut h, s) = playing(says, Preset::AskFirst);
+    h.state_mut().add(own());
+    settle(&mut h, 20);
+    run(&mut h, Cmd::Assistant);
+    let (name, at) = { let d = &h.state().docs[1]; (d.name.clone(), d.image.as_ref().unwrap().va_to_offset(game::CODE).unwrap()) };
+    assert_eq!(h.state().active, 1);
+    let there: Vec<u8> = (0..4).map(|i| h.state().docs[1].buffer.view().byte(at + i).unwrap()).collect();
+    assert_ne!(there, game::HURT[..4]);
+    let first = format!("first = {}", u32::from_le_bytes(there.try_into().unwrap()));
+    send(&mut h, "Look at this file");
+    assert_eq!(asks(&mut h), "Declare types");
+    let kept = |h: &H| question(h).into_iter().find(|l| l.0 == "Kept with").unwrap().2;
+    assert_eq!(kept(&h), name);
+    click(&mut h, "Allow");
+    assert_eq!(asks(&mut h), "Open Mine in Classes");
+    let q = question(&h);
+    println!("{q:#?}");
+    shot(&mut h, "asks-object-file");
+    let now = &q.iter().find(|l| l.0 == "Now").unwrap().2;
+    assert!(now.contains("0x140001000") && now.ends_with(&format!(" in {name}")) && !now.contains("game.exe"), "{now}");
+    assert_eq!(kept(&h), name);
+    click(&mut h, "Allow");
+    // There are no registers in a file, so the last one says so in the question.
+    until(&mut h, "the end", |a| !a.assistant.busy() || a.assistant.question().is_some());
+    if h.state().assistant.question().is_some() {
+        h.run_steps(40);
+        println!("{:#?}", question(&h));
+        click(&mut h, "Deny");
+        done(&mut h);
+    }
+    let r = s.results();
+    println!("{r:#?}");
+    assert!(h.state().docs[1].project.objects.len() == 1 && !source(&h).contains("Mine"));
+    assert!(r[2].contains(&format!("kept with {}", name)) && r[2].contains(", now 0x140001000"), "{}", r[2]);
+    for t in &r[3..5] {
+        assert!(t.contains(&format!(" in {name}")) && t.contains(&first), "{first} {t}");
+    }
+}
+
+/// While a program runs all declarations are kept with it, whichever of its files is in front.
+#[test]
+fn declarations_go_where_the_classes_are() {
+    let all = PLAYER.replace("int size;", "int size : 4;\n    int more : 28;");
+    let says = vec![
+        Say::Do("", vec![("file_info", json!({})), ("declare_types", json!({"source": "typedef enum Kind {\n    KIND_A,\n    KIND_B\n} Kind;"})), ("edit_class", json!({"class": "Player", "changes": "+C Kind kind"}))]),
+        Say::Do("", vec![("declare_types", json!({"source": "struct Player {", "replace": true}))]),
+        Say::Do("", vec![("declare_types", json!({"source": all, "replace": true})), ("read_class", json!({"class": "Party"})), ("read_class", json!({"class": "Player"}))]),
+        Say::Text("Done."),
+    ];
+    let (mut h, s) = playing(says, Preset::Everything);
+    let library = dll::Dll::new("own.dll", 2, 0x7FF0_0000_0000);
+    let folder = std::env::temp_dir().join(format!("hexed-assistant-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("own.dll");
+    std::fs::write(&path, &library.file).unwrap();
+    let module = hexed::dbg::Module { path: path.clone(), ..library.module() };
+    let stand_in = h.state_mut().debug.state.stand_in.as_mut().unwrap();
+    let mut v = (*stand_in.view).clone();
+    v.revision += 1;
+    v.modules = v.modules.iter().cloned().chain([module]).collect();
+    stand_in.view = v.into();
+    h.state_mut().add(Buffer::open(&path).unwrap());
+    settle(&mut h, 20);
+    run(&mut h, Cmd::Assistant);
+    assert_eq!((h.state().active, &*h.state().docs[1].name), (1, "own.dll"));
+    send(&mut h, "Declare it");
+    done(&mut h);
+    let r = s.results();
+    println!("{r:#?}\n{}", source(&h));
+    assert!(r[0].starts_with("own.dll") && r[0].contains("kept with game.exe:\ntypedef struct Player {"), "{}", r[0]);
+    assert!(r[1].starts_with("Declared") && r[2].starts_with("Done") && r[2].contains("Kind kind"), "{r:#?}");
+    // What cannot be read takes nothing with it.
+    assert!(r[3].contains("cannot be read") && r[4].starts_with("Declared"), "{r:#?}");
+    assert_eq!(source(&h), all.trim());
+    assert!(h.state().docs[1].project.source.is_empty(), "nothing is put with the library");
+    // What cannot be changed by line is told with its text.
+    assert!(r[5].contains("Its text") && r[5].contains("int more : 28;") && !r[6].contains("Its text"), "{r:#?}");
+    drop(h);
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// To be switched on once `commit::planned` makes, renames and removes classes.

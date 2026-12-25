@@ -8,13 +8,13 @@ use crate::{
         image::SymbolKind,
         know::Object,
         phrase,
-        source::{amend::{self, Piece, What as Part, Yours}, holds::{Holds, Thing}},
+        source::{amend::{self, Class, Piece, What as Part, Yours}, holds::{Holds, Thing}},
         strings,
         sym::DebugState,
         template::Node,
         types::{self, Kind, Type, Types, read},
     },
-    ui::{app::App, classes::{self, Home, guess}, debug::{self, names::Eyes}, source},
+    ui::{app::App, classes::{self, Home, guess}, debug::{self, names::Eyes}, session::Asking, source},
 };
 use iced_x86::{Decoder, DecoderOptions, Formatter, Instruction};
 use std::sync::Arc;
@@ -157,8 +157,15 @@ pub fn file_info(app: &App) -> Result<String, String> {
         out += "What hexed noticed:\n";
         m.insights.iter().take(20).for_each(|x| out += &format!("  {}: {} ({}% sure)\n", x.title, x.detail, (x.confidence * 100.0) as u32));
     }
-    if !d.project.source.trim().is_empty() {
-        out += &format!("The user's C declarations:\n{}\n", d.project.source);
+    // What the tools for types and classes work on. While a program runs that is what is kept with its main
+    // module, whichever of its files is in front.
+    let home = classes::subject(app).and_then(|id| classes::home(app, id));
+    let said = home.as_ref().and_then(|h| app.project_at(h)).map(|p| p.source.clone()).unwrap_or_default();
+    if let Some(home) = home.filter(|_| !said.trim().is_empty()) {
+        out += &format!("The user's C declarations, kept with {}:\n{said}\n", kept_with(app, &home));
+    }
+    if !d.project.source.trim().is_empty() && d.project.source != said {
+        out += &format!("Others are kept with {}. No tool changes them as long as the program runs:\n{}\n", clean(&d.name), d.project.source);
     }
     Ok(out)
 }
@@ -228,7 +235,11 @@ pub struct Written {
 }
 
 pub fn written(app: &App) -> Result<Written, String> {
-    let id = classes::subject(app).ok_or("No file is open")?;
+    written_in(app, classes::subject(app).ok_or("No file is open")?)
+}
+
+/// Those of one document.
+pub fn written_in(app: &App, id: u64) -> Result<Written, String> {
     let (doc, home) = app.docs.iter().position(|d| d.id == id).zip(classes::home(app, id)).ok_or("The file was closed")?;
     let p = app.project_at(&home).ok_or("The file was closed")?;
     let types = &app.docs[doc].know.types;
@@ -245,11 +256,60 @@ pub fn kept_with(app: &App, home: &Home) -> String {
 }
 
 impl Written {
+    /// An address as Classes works it out: in the document that these classes are about. The program that runs
+    /// may be another one, with something else at the same place.
+    pub fn address(&self, app: &App, text: &str) -> Result<u64, String> {
+        let look = app.debug.look();
+        let asking = Asking::new(&app.docs[self.doc], &look);
+        match asking.read(text).map_err(|e| e.text).and_then(|a| asking.value(&a)).map_err(|e| format!("`{text}`: {e}"))? {
+            Value::Number { v, .. } => u64::try_from(v).map_err(|_| format!("`{text}` is too large for an address")),
+            _ => Err(format!("`{text}` is not a number")),
+        }
+    }
+
     /// Where an object is now. One of an earlier run is nowhere.
     fn found(&self, app: &App, o: &Object) -> Option<u64> {
         let pid = app.debug.view().filter(|v| v.alive()).map(|v| v.pid);
-        (o.pid.is_none() || o.pid == pid).then(|| address(app, &o.at).ok()).flatten()
+        (o.pid.is_none() || o.pid == pid).then(|| self.address(app, &o.at).ok()).flatten()
     }
+
+    /// Where somebody means who wants to see an object, and in which document. What is not in that of these
+    /// classes may still be somewhere else.
+    pub fn place(&self, app: &App, text: &str) -> Result<(usize, u64), String> {
+        let own = self.address(app, text);
+        // Memory that came since the last look has an address but no place in the document.
+        if app.docs[self.doc].live.is_some() {
+            return Ok((self.doc, own.or_else(|_| address(app, text))?));
+        }
+        match own.ok().filter(|va| offset_in(app, self.doc, *va).is_some()) {
+            Some(va) => Ok((self.doc, va)),
+            None => spot(app, Some(text)).map(|s| (s.doc, s.va.unwrap_or(s.at))),
+        }
+    }
+}
+
+/// Where a document has an address.
+fn offset_in(app: &App, doc: usize, va: u64) -> Option<u64> {
+    let d = &app.docs[doc];
+    match &d.image {
+        Some(i) => i.va_to_offset(va.wrapping_sub(slide(app, doc))),
+        None => Some(va).filter(|va| *va < d.len()),
+    }
+}
+
+/// A place in words, by the names of one document and with that if it is a file. `called` would take the
+/// program's word for an address that both have.
+pub fn place_in(app: &App, doc: usize, va: u64) -> String {
+    let (d, at) = (&app.docs[doc], offset_in(app, doc, va));
+    if d.live.is_some() {
+        return at.map_or(format!("0x{va:X}"), |at| called(app, &Spot { doc, at, va: Some(va) }));
+    }
+    let number = if d.image.is_some() { format!("0x{va:X}") } else { format!("offset 0x{va:X}") };
+    if at.is_none() {
+        return format!("{number}, which {} does not have", clean(&d.name));
+    }
+    let name = d.image.as_ref().and_then(|i| i.locate(va.wrapping_sub(slide(app, doc))));
+    format!("{} in {}", name.map_or(number.clone(), |n| format!("{} ({number})", clean(&n))), clean(&d.name))
 }
 
 pub fn list_classes(app: &App, filter: Option<&str>, skip: usize) -> Result<String, String> {
@@ -366,11 +426,7 @@ impl Seen<'_> {
         if d.live.is_some() {
             return self.app.debug.memory().is_some_and(|m| m.read(va, out) == out.len());
         }
-        let at = match &d.image {
-            Some(i) => i.va_to_offset(va.wrapping_sub(slide(self.app, self.doc))),
-            None => Some(va),
-        };
-        let b = at.map(|at| d.buffer.view().slice(at..at.saturating_add(out.len() as u64).min(d.len())));
+        let b = offset_in(self.app, self.doc, va).map(|at| d.buffer.view().slice(at..at.saturating_add(out.len() as u64).min(d.len())));
         b.filter(|b| b.len() == out.len()).map(|b| out.copy_from_slice(&b)).is_some()
     }
 
@@ -471,23 +527,24 @@ pub fn read_class(app: &App, name: &str, at: Option<&str>, skip: usize) -> Resul
         about += &format!(". It can only be changed as a whole: {why}");
     }
     let there = match at {
-        // Memory that came since the last look has an address but no place in the document.
-        Some(t) if app.docs[w.doc].live.is_some() => Some((w.doc, address(app, t)?)),
-        Some(t) => Some(spot(app, Some(t)).map(|s| (s.doc, s.va.unwrap_or(s.at)))?),
+        Some(t) => Some(w.place(app, t)?),
         None => w.objects.iter().filter(|o| o.ty == name).find_map(|o| w.found(app, o)).map(|va| (w.doc, va)),
     };
     let seen = there.map(|(doc, base)| Seen { app, types: y.types(), doc, base });
     about += &match &seen {
         Some(s) => {
-            let there = if app.docs[s.doc].image.is_some() { locate(app, s.base).map_or(format!("0x{:X}", s.base), |s| called(app, &s)) } else { format!("offset 0x{:X}", s.base) };
             let gone = if s.read(s.base, &mut [0]) { "" } else { ", where the memory cannot be read" };
-            format!("\nAt {there}{gone}")
+            format!("\nAt {}{gone}", place_in(app, s.doc, s.base))
         }
         None => "\nNo object of it is open. Give `at` to see values".into(),
     };
     let mut all = vec![];
     rows(&pieces, "", seen.as_ref().map(|_| y.types().ptr().max(1) as u32), &mut all);
-    Ok(format!("{about}\n{}", page_of(&all, skip, "parts", |r| told(r, seen.as_ref()))))
+    // Whoever has to change it in its text needs to see that.
+    let only = |c: &Class| c.locked.is_some() || c.union || c.pieces.iter().any(|p| p.locked.is_some() || p.bits.is_some() || !p.inner.is_empty());
+    let text = y.class(&name).ok().filter(|c| skip == 0 && only(c)).and_then(|c| y.source().get(c.range.clone()));
+    let text = text.map_or(String::new(), |t| format!("\nIts text, since `edit_class` cannot change all of it:\n{}", t.trim()));
+    Ok(format!("{about}\n{}{text}", page_of(&all, skip, "parts", |r| told(r, seen.as_ref()))))
 }
 
 // ---------------------------------------------------------------- Code

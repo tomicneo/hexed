@@ -518,7 +518,7 @@ fn is_here(_: u8) -> bool {
 // ---------------------------------------------------------------- Classes
 
 /// Why a part of a class is left to its text.
-const IN_TEXT: &str = "Bits, unions and structures written out inside are only changed in the text. `file_info` shows it, and `declare_types` with `replace` exchanges it";
+const IN_TEXT: &str = "Bits, unions and structures written out inside are only changed in the text. `file_info` shows all of that, and `declare_types` with `replace` exchanges it";
 /// How much text may be read again for one call. Each line that needs a look of its own reads all of it.
 const READING: usize = 16 << 20;
 
@@ -569,23 +569,74 @@ fn declarator(text: &str, types: &Types) -> Result<(Said, Option<String>), Strin
         // The name is where the same type is left without it.
         let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
         let own = text.rmatch_indices(&*p.name).filter(|(i, n)| !word(text[..*i].chars().next_back()) && !word(text[i + n.len()..].chars().next()));
-        let around = own.map(|(i, n)| format!("{}{}", &text[..i], text[i + n.len()..].trim_start()).trim().to_string()).chain([types::read::name(&p.ty)]);
-        let mut why = None;
-        let ty = around.into_iter().find(|t| match types::parse::expr(t, types) {
-            Ok(t) => alike(types, &t, &p.ty),
-            // C knows a pointer to something it has never heard of. Here that is a mistake.
-            Err(e) => {
-                why = Some(e);
-                false
-            }
-        });
-        let ty = ty.ok_or(why.unwrap_or_else(|| IN_TEXT.into()))?;
-        return Ok((said(ty, p.ty.clone()), Some(p.name.clone())));
+        let mut around = own.map(|(i, n)| format!("{}{}", &text[..i], text[i + n.len()..].trim_start()).trim().to_string());
+        let same = |t: &str| types::parse::expr(t, types).map(|t| alike(types, &t, &p.ty));
+        if let Some(ty) = around.find(|t| same(t) == Ok(true)) {
+            let ty = said(ty, p.ty.clone());
+            kept_whole(text, &ty, Some(&p.name), types)?;
+            return Ok((ty, Some(p.name.clone())));
+        }
+        // C knows a pointer to something it has never heard of. Here that is a mistake. All else is a type
+        // with more to it than its name says, and nothing of that may be lost without a word.
+        let plain = types::read::name(&p.ty);
+        return Err(same(&plain).map_or_else(|e| e, |_| more_than(&plain)));
     }
     match types::parse::expr(text, types) {
-        Ok(ty) => Ok((said(text.into(), ty), None)),
+        Ok(ty) => {
+            let ty = said(text.into(), ty);
+            kept_whole(text, &ty, None, types)?;
+            Ok((ty, None))
+        }
         // Of several words the last is a name, so what C says of them tells more.
         Err(e) => Err(probe.problems().first().filter(|_| text.contains([' ', '*'])).map_or(e, |p| p.split_once(": ").filter(|p| p.0.starts_with("line ")).map_or(p.clone(), |p| p.1.into()))),
+    }
+}
+
+/// Why something that C can read is no line for `edit_class`.
+fn more_than(kept: &str) -> String {
+    format!("Of this only `{}` could be written down here. Leave the rest out, or write the whole class with `declare_types`", clean(kept))
+}
+
+/// The words and signs of a declaration, without what is between them.
+fn words(text: &str) -> Vec<&str> {
+    let (mut out, mut rest) = (vec![], text.trim_start());
+    while let Some(c) = rest.chars().next() {
+        let word = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        let (w, r) = rest.split_at(word.max(c.len_utf8()));
+        out.push(w);
+        rest = r.trim_start();
+    }
+    out
+}
+
+/// The same without the name that is declared, which is the last of its kind, and without the end.
+fn without_name(text: &str, name: &str) -> Vec<String> {
+    let mut all = words(text.trim_end().trim_end_matches(';'));
+    if let Some(i) = all.iter().rposition(|w| *w == name) {
+        all.remove(i);
+    }
+    all.into_iter().map(String::from).collect()
+}
+
+/// Whether every word of a line gets into the text of a class. C allows more around a name than belongs to
+/// its type, such as a value or an alignment, and that would be gone without anybody knowing.
+fn kept_whole(text: &str, t: &Said, name: Option<&str>, types: &Types) -> Result<(), String> {
+    let probe = Yours::read(&format!("struct hexed_probe {{ BYTE unknown_0[{}]; }};", t.size.max(1)), types, types.ptr());
+    let new = New { offset: 0, ty: t.text.clone(), name: name.unwrap_or("hexed_name").into(), comment: String::new() };
+    // What else is wrong with it is told when it is its turn.
+    let Ok(new) = amend::amend(&probe, "hexed_probe", &[Op::Fields(vec![new])], &Expect::default()) else { return Ok(()) };
+    let Some(p) = new.new.class("hexed_probe").ok().and_then(|c| c.pieces.iter().find(|p| p.what == What::Field).cloned()) else { return Ok(()) };
+    let is = &new.new.source()[p.decl];
+    let said = name.map_or_else(|| without_name(text, ";"), |n| without_name(text, n));
+    if without_name(is, &p.name) == said { Ok(()) } else { Err(more_than(&if name.is_some() { is.trim_end_matches(';').to_string() } else { without_name(is, &p.name).join(" ") })) }
+}
+
+/// Whether there is a function in a type, of which the type itself says no more than that.
+fn calls(ty: &Type) -> bool {
+    match ty {
+        Type::Function => true,
+        Type::Pointer(t) | Type::Array(t, _) | Type::Counted(t, _) | Type::Offset(_, _, t) => calls(t),
+        _ => false,
     }
 }
 
@@ -649,11 +700,18 @@ fn edits<'a>(text: &'a str, types: &Types) -> Result<Vec<(usize, &'a str, Edit)>
 }
 
 fn in_line(n: usize, line: &str, why: impl std::fmt::Display) -> String {
-    format!("Line {n}, `{}`: {why}. Nothing was changed", clean(line))
+    unchanged(format!("Line {n}, `{}`: {why}", clean(line)))
 }
 
-/// What a line comes to in the class as those before it leave it. `moved`: they have moved something.
-fn steps_of(e: &Edit, c: &Class, moved: bool) -> Result<Vec<Op>, String> {
+/// Some of the reasons say so themselves.
+fn unchanged(why: String) -> String {
+    const SO: &str = ". Nothing was changed";
+    if why.ends_with(SO) { why } else { why + SO }
+}
+
+/// What a line comes to in the class as those before it leave it, with the text that has it. `moved`: they
+/// have moved something.
+fn steps_of(e: &Edit, c: &Class, source: &str, moved: bool) -> Result<Vec<Op>, String> {
     let loose = |p: &&Piece| matches!(p.what, What::Unknown | What::Gap);
     let ends = || format!("{} ends at +{:X}", clean(&c.name), c.size);
     let there = |at: u32| match c.pieces.iter().filter(|p| !loose(p)).find(|p| p.offset == at || (p.offset..p.offset.saturating_add(p.size)).contains(&at)) {
@@ -700,7 +758,8 @@ fn steps_of(e: &Edit, c: &Class, moved: bool) -> Result<Vec<Op>, String> {
                     if let Some(n) = note.as_ref().filter(|n| **n != p.comment) {
                         all.push(Op::Comment { at: called.clone(), text: n.clone() });
                     }
-                    if let Some(t) = ty.as_ref().filter(|t| t.ty != p.ty) {
+                    let other = |t: &&Said| t.ty != p.ty || calls(&t.ty) && without_name(&t.text, ";") != without_name(&source[p.decl.clone()], &p.name);
+                    if let Some(t) = ty.as_ref().filter(other) {
                         all.push(Op::Type { at: called, ty: t.text.clone(), over: Over::Refuse });
                     }
                     all
@@ -721,9 +780,15 @@ fn field(c: &Class, all: Vec<(New, &Said)>) -> Vec<Op> {
     room.map(Op::Resize).into_iter().chain([Op::Fields(all.into_iter().map(|a| a.0).collect())]).collect()
 }
 
+/// What somebody can tell of a class: its size, and all that has a name or a comment.
+fn outline(c: &Class) -> (u32, Vec<(What, u32, u32, &Type, Option<(u8, u8)>, &str, &str)>) {
+    let speaks = |p: &&Piece| !matches!(p.what, What::Unknown | What::Gap) || !p.comment.is_empty() || !p.name.is_empty() && !amend::automatic(&p.name, p.offset);
+    (c.size, c.pieces.iter().filter(speaks).map(|p| (p.what, p.offset, p.size, &p.ty, p.bits, &*p.name, &*p.comment)).collect())
+}
+
 /// Work through the lines one after the other, so that a mistake is told with its line.
-fn work_through(mut now: Yours, class: &str, all: &[(usize, &str, Edit)], size: Option<u32>) -> Result<Vec<Op>, String> {
-    let mut ops: Vec<Op> = vec![];
+fn work_through(first: Yours, class: &str, all: &[(usize, &str, Edit)], size: Option<u32>) -> Result<Vec<Op>, String> {
+    let (mut now, mut ops): (Yours, Vec<Op>) = (first.clone(), vec![]);
     let (mut i, mut alone, mut read) = (0, 0, 0);
     let refused = |e: Refusal| match e {
         Refusal::Locked(_) => IN_TEXT.to_string(),
@@ -744,7 +809,9 @@ fn work_through(mut now: Yours, class: &str, all: &[(usize, &str, Edit)], size: 
             let free = |p: &Piece| matches!(p.what, What::Unknown | What::Gap) || p.offset >= end || p.offset.saturating_add(p.size.max(1)) <= *at;
             let apart = run.last().is_none_or(|(n, t)| n.offset.saturating_add(t.size) <= *at);
             let own = name.as_ref().is_none_or(|n| !run.iter().any(|(r, _)| r.name == *n) && !c.pieces.iter().any(|p| p.name == *n || p.inner.iter().any(|p| p.name == *n)));
-            if t.size == 0 || !apart || !own || !c.pieces.iter().all(free) {
+            // One where C would not put it packs the class, and that ends elsewhere from then on.
+            let packed = end > c.size && run.iter().any(|(n, t)| !n.offset.is_multiple_of(t.align.max(1)));
+            if t.size == 0 || !apart || !own || packed || !c.pieces.iter().all(free) {
                 break;
             }
             run.push((New { offset: *at, ty: t.text.clone(), name: name.clone().unwrap_or_default(), comment: note.clone().unwrap_or_default() }, t));
@@ -761,18 +828,31 @@ fn work_through(mut now: Yours, class: &str, all: &[(usize, &str, Edit)], size: 
         }
         let (n, line, e) = &all[i];
         let moved = ops.iter().any(|o| matches!(o, Op::Insert { .. } | Op::Remove { .. }));
-        let these = steps_of(e, &c, moved).map_err(|e| in_line(*n, line, e))?;
+        let these = steps_of(e, &c, now.source(), moved).map_err(|e| in_line(*n, line, e))?;
         if !these.is_empty() {
             now = amend::amend(&now, class, &these, &Expect::default()).map_err(|e| in_line(*n, line, refused(e)))?.new;
             ops.extend(these);
         }
         i += 1;
     }
-    let c = now.class(class).map_err(refused)?;
-    if let Some(size) = size.filter(|s| *s != c.size) {
+    if let Some(size) = size {
+        // Also if it is so large by now: in one go it might not be.
         let these = [Op::Resize(size)];
-        amend::amend(&now, class, &these, &Expect::default()).map_err(|e| format!("The size 0x{size:X}: {}. Nothing was changed", refused(e)))?;
+        now = amend::amend(&now, class, &these, &Expect::default()).map_err(|e| unchanged(format!("The size 0x{size:X}: {}", refused(e))))?.new;
         ops.extend(these);
+    }
+    if ops.is_empty() {
+        return Ok(ops);
+    }
+    // Everything is done in one go, and there a class can end elsewhere: what is packed only halfway through
+    // ends where its last field does. What each line was read against is what counts.
+    let want = now.class(class).map_err(refused)?;
+    let same = |ops: &[Op]| amend::amend(&first, class, ops, &Expect::default()).ok().and_then(|a| a.new.class(class).ok()).is_some_and(|c| outline(&c) == outline(&want));
+    if !same(&ops) {
+        ops.push(Op::Resize(want.size));
+        if !same(&ops) {
+            return Err("Together these lines come to something else than one after the other. Send them in several calls. Nothing was changed".into());
+        }
     }
     Ok(ops)
 }
@@ -814,14 +894,27 @@ fn edit_class(w: &Written, a: &Args) -> Result<(String, classes::Act), String> {
 
 /// Pieces of two texts that differ: which lines go, and which come in their place.
 fn hunks(a: &[&str], b: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut same = vec![];
+    staying(a, b, (0, 0), 0, &mut same);
+    let (mut out, mut i, mut j) = (vec![], 0, 0);
+    for (p, q) in same.into_iter().chain([(a.len(), b.len())]) {
+        if p > i || q > j {
+            out.push((i..p, j..q));
+        }
+        (i, j) = (p + 1, q + 1);
+    }
+    out
+}
+
+/// Which lines stay, as pairs in their order. `at` is where the two begin.
+fn staying(a: &[&str], b: &[&str], at: (usize, usize), deep: usize, out: &mut Vec<(usize, usize)>) {
     let front = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let back = a[front..].iter().rev().zip(b[front..].iter().rev()).take_while(|(x, y)| x == y).count();
     let (x, y) = (&a[front..a.len() - back], &b[front..b.len() - back]);
-    let (n, m) = (x.len(), y.len());
-    // Which lines stay: the longest row of them that both have. In a long text a new name changes many lines
-    // but not how many there are.
-    let mut same: Vec<(usize, usize)> = vec![];
+    let (n, m, at) = (x.len(), y.len(), (at.0 + front, at.1 + front));
+    out.extend((0..front).rev().map(|i| (at.0 - i - 1, at.1 - i - 1)));
     if n * m <= 1 << 20 {
+        // The longest row of lines that both have.
         let mut long = vec![0u32; (n + 1) * (m + 1)];
         for i in (0..n).rev() {
             for j in (0..m).rev() {
@@ -831,7 +924,7 @@ fn hunks(a: &[&str], b: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
         let (mut i, mut j) = (0, 0);
         while i < n && j < m {
             if x[i] == y[j] {
-                same.push((i, j));
+                out.push((at.0 + i, at.1 + j));
                 (i, j) = (i + 1, j + 1);
             } else if long[(i + 1) * (m + 1) + j] >= long[i * (m + 1) + j + 1] {
                 i += 1;
@@ -839,17 +932,44 @@ fn hunks(a: &[&str], b: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
                 j += 1;
             }
         }
-    } else if n == m {
-        same.extend((0..n).filter(|&i| x[i] == y[i]).map(|i| (i, i)));
-    }
-    let (mut out, mut i, mut j) = (vec![], 0, 0);
-    for (p, q) in same.into_iter().chain([(n, m)]) {
-        if p > i || q > j {
-            out.push((front + i..front + p, front + j..front + q));
+    } else {
+        // Too many for that at once, so it is done between lines that surely belong together. A class has
+        // plenty of them, as no two of its fields have the same name.
+        let firm = if deep < 16 { anchors(x, y) } else { vec![] };
+        if firm.is_empty() && n == m {
+            out.extend((0..n).filter(|&i| x[i] == y[i]).map(|i| (at.0 + i, at.1 + i)));
+        } else if !firm.is_empty() {
+            let (mut i, mut j) = (0, 0);
+            for (p, q) in firm.into_iter().chain([(n, m)]) {
+                staying(&x[i..p], &y[j..q], (at.0 + i, at.1 + j), deep + 1, out);
+                if p < n {
+                    out.push((at.0 + p, at.1 + q));
+                }
+                (i, j) = (p + 1, q + 1);
+            }
         }
-        (i, j) = (p + 1, q + 1);
     }
-    out
+    out.extend((0..back).map(|i| (at.0 + n + i, at.1 + m + i)));
+}
+
+/// Lines that are as often in one text as in the other, each with its like, as far as they are in the same order.
+fn anchors(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+    let mut places: HashMap<&str, [Vec<usize>; 2]> = HashMap::new();
+    for (side, text) in [a, b].into_iter().enumerate() {
+        text.iter().enumerate().for_each(|(i, l)| places.entry(l).or_default()[side].push(i));
+    }
+    let mut all: Vec<(usize, usize)> = places.values().filter(|[p, q]| p.len() == q.len()).flat_map(|[p, q]| p.iter().copied().zip(q.iter().copied())).collect();
+    all.sort_unstable();
+    // For each length the row that ends soonest, by its last pair, and which pair comes before each.
+    let (mut ends, mut before): (Vec<usize>, Vec<Option<usize>>) = (vec![], vec![]);
+    for (i, (_, q)) in all.iter().enumerate() {
+        let n = ends.partition_point(|&e| all[e].1 < *q);
+        before.push(n.checked_sub(1).map(|n| ends[n]));
+        if n == ends.len() { ends.push(i) } else { ends[n] = i }
+    }
+    let mut row: Vec<_> = std::iter::successors(ends.last().copied(), |&i| before[i]).map(|i| all[i]).collect();
+    row.reverse();
+    row
 }
 
 /// The lines of a text as they are shown: with the offset of what stands on them, if they are of this class.
@@ -894,18 +1014,27 @@ fn text_changed(mut d: Deed, old: &Yours, new: &Yours, names: (&str, &str)) -> D
 
 /// Fields that are elsewhere afterwards although nobody spoke of them.
 fn moves(old: &Class, new: &Class) -> String {
-    fn go<'a>(pieces: &'a [Piece], out: &mut Vec<(&'a str, u32)>) {
+    /// `from`: where that begins which they move with.
+    fn go(pieces: &[Piece], path: &str, from: u32, out: &mut Vec<(String, u32, u32)>) {
         for p in pieces.iter().filter(|p| !matches!(p.what, What::Unknown | What::Gap)) {
-            if p.name.is_empty() { go(&p.inner, out) } else { out.push((&p.name, p.offset)) }
+            if p.name.is_empty() {
+                go(&p.inner, path, from, out);
+                continue;
+            }
+            let name = format!("{path}{}", p.name);
+            let inside = format!("{name}.");
+            out.push((name, p.offset, from));
+            go(&p.inner, &inside, p.offset, out);
         }
     }
     let (mut a, mut b) = (vec![], vec![]);
-    go(&old.pieces, &mut a);
-    go(&new.pieces, &mut b);
-    let b: HashMap<&str, u32> = b.into_iter().collect();
+    go(&old.pieces, "", 0, &mut a);
+    go(&new.pieces, "", 0, &mut b);
+    let b: HashMap<&str, (u32, u32)> = b.iter().map(|(n, o, from)| (&**n, (*o, *from))).collect();
+    let moved = a.iter().filter_map(|(n, o, from)| Some((&**n, *o, *from, *b.get(&**n)?))).filter(|(_, was, from, is)| *was != is.0 && was.wrapping_sub(*from) != is.0.wrapping_sub(is.1));
     // Those that move together are told together.
     let mut all: Vec<(&str, u32, u32, usize)> = vec![];
-    for (name, was, is) in a.into_iter().filter_map(|(n, o)| Some((n, o, *b.get(n)?))).filter(|m| m.1 != m.2) {
+    for (name, was, is) in moved.map(|(n, was, _, is)| (n, was, is.0)) {
         match all.last_mut().filter(|l| is.wrapping_sub(was) == l.2.wrapping_sub(l.1)) {
             Some(l) => l.3 += 1,
             None => all.push((name, was, is, 0)),
@@ -913,6 +1042,22 @@ fn moves(old: &Class, new: &Class) -> String {
     }
     let row = |(name, was, is, more): &(&str, u32, u32, usize)| format!("{} from +{was:X} to +{is:X}{}", clean(name), if *more > 0 { format!(", and {more} more behind it just as far") } else { String::new() });
     all.iter().map(row).collect::<Vec<_>>().join("\n")
+}
+
+/// What becomes of the other classes, which nobody spoke of: those that hold this one.
+fn elsewhere(old: &Yours, new: &Yours, class: &str) -> Vec<String> {
+    let mut out = vec![];
+    for n in new.names().filter(|n| *n != class) {
+        let size = |y: &Yours| y.types().get(n).map(|d| d.size);
+        if let (Some(a), Some(b)) = (size(old), size(new)) && a != b {
+            out.push(format!("{} from 0x{a:X} to 0x{b:X} bytes", clean(n)));
+        }
+        // One that had room behind it is as large as before, and still not the same.
+        if let (Ok(a), Ok(b)) = (old.class(n), new.class(n)) {
+            out.extend(moves(&a, &b).lines().map(|l| format!("{}: {l}", clean(n))));
+        }
+    }
+    out
 }
 
 /// Anything but the text itself that changes with a class, as a label with what was and what is.
@@ -941,6 +1086,17 @@ fn said_of(app: &App, t: &Touched) -> Option<(&'static str, String, String)> {
     })
 }
 
+/// What to say of a change of the classes, once there is something to say. `made`: the text is as it was agreed
+/// to. `busy`: names and types are still being put together. `late`: nobody waits any longer.
+fn ended(made: bool, busy: bool, late: bool) -> Option<Result<&'static str, &'static str>> {
+    match (made, busy) {
+        (true, false) => Some(Ok("Done. It shows everywhere")),
+        (true, true) if late => Some(Ok("It is changed. Names and types are still being put together, so other views and tools may not know of it yet")),
+        (false, _) if late => Some(Err("The classes are not as you wanted them. Somebody else may have changed them at the same time. Look again")),
+        _ => None,
+    }
+}
+
 /// A change of the classes, with everything that it touches. `names`: what the class is called before and after.
 fn classed(app: &App, w: &Written, title: String, names: (&str, &str), act: classes::Act) -> Result<Deed, String> {
     let p = commit::planned(app, w.id, &act)?;
@@ -951,22 +1107,24 @@ fn classed(app: &App, w: &Written, title: String, names: (&str, &str), act: clas
     let (id, said) = (w.id, p.said.clone());
     let (after, wanted) = (names.1.to_string(), sources.clone());
     let mut d = Deed::new(title, move |app, ctx| {
-        commit::act(app, ctx, act);
+        let there = move |app: &App| wanted.iter().all(|(h, _, is)| app.project_at(h).is_some_and(|p| p.source == *is));
+        commit::act(app, ctx, act.clone());
+        // Refused at once, so there is a reason and nothing to wait for.
+        if !there(app) && let Err(why) = commit::planned(app, id, &act) {
+            return Next::Done(Answer::error(unchanged(why)));
+        }
         let start = Instant::now();
         let mut made = false;
         Next::Wait(Box::new(move |app, ctx| {
             // In a long text it takes a moment, and whoever types there meanwhile comes first.
-            made |= wanted.iter().all(|(h, _, is)| app.project_at(h).is_some_and(|p| p.source == *is));
+            made |= there(app);
             let busy = app.docs.iter().any(|d| d.id == id && d.describing());
-            if (!made || busy) && start.elapsed() < Duration::from_secs(20) {
+            let Some(end) = ended(made, busy, start.elapsed() > Duration::from_secs(20)) else {
                 again(ctx);
                 return None;
-            }
-            if !made {
-                return Some(Answer::error("It was not changed. Somebody else changed the classes at the same time. Look again"));
-            }
-            let is = looks::written(app).ok().and_then(|w| looks::layout(&w.yours, &after).ok()).unwrap_or_default();
-            Some(Answer::ok(fit(["Done. It shows everywhere", &*said, &*is].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"))))
+            };
+            let is = looks::written_in(app, id).ok().filter(|_| made).and_then(|w| looks::layout(&w.yours, &after).ok()).unwrap_or_default();
+            Some(end.map(|t| [t, &*said, &*is].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n")).map_err(String::from).into())
         }))
     });
     let read = |source: &str| Yours::read(source, &amend::others(w.yours.types()), w.yours.types().ptr());
@@ -991,12 +1149,7 @@ fn classed(app: &App, w: &Written, title: String, names: (&str, &str), act: clas
             (_, Ok(b)) => d = d.line("Size", format!("0x{:X} bytes", b.size)),
             _ => {}
         }
-        for n in new.names().filter(|n| *n != names.1) {
-            let size = |y: &Yours| y.types().get(n).map(|d| d.size);
-            if let (Some(a), Some(b)) = (size(&old), size(&new)) && a != b {
-                also.push(format!("{} from 0x{a:X} to 0x{b:X} bytes", clean(n)));
-            }
-        }
+        also.extend(elsewhere(&old, &new, names.1));
     }
     if !also.is_empty() {
         d = d.line("Also", also.join("\n"));
@@ -1030,8 +1183,8 @@ fn add_object(app: &App, a: &Args) -> Result<Deed, String> {
     }
     let act = classes::Act::Open { at: at.clone(), ty: ty.clone() };
     let p = commit::planned(app, w.id, &act)?;
-    let va = address(app, &at).ok();
-    let there = va.map(|va| locate(app, va).map_or(format!("0x{va:X}"), |s| called(app, &s)));
+    // In the document it is opened in, which is not that of the program if another file is in front.
+    let there = w.address(app, &at).ok().map(|va| looks::place_in(app, w.doc, va));
     let (before, now) = match p.touched.first() {
         Some((_, Touched::Object(was, is))) => (was.clone(), is.clone()),
         _ => (None, None),
@@ -1054,7 +1207,7 @@ fn add_object(app: &App, a: &Args) -> Result<Deed, String> {
         None if ty.is_empty() => d,
         None => d.line("Class", ty),
     };
-    Ok(d.exact(format!("{:?}", p.touched)))
+    Ok(d.line("Kept with", kept_with(app, &w.home)).exact(format!("{:?}", p.touched)))
 }
 
 // ---------------------------------------------------------------- Every tool
@@ -1143,7 +1296,8 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
         }
         "read_class" => {
             let (class, skip) = (owned("class").unwrap_or_default(), a.skip());
-            let title = format!("Read the class {}{}", clean(&class), if at.is_some() { format!(" at {}", place(&at)) } else { String::new() });
+            let there = at.as_deref().map(|t| looks::written(app).and_then(|w| w.place(app, t)).map_or_else(|_| clean(t), |(doc, va)| looks::place_in(app, doc, va)));
+            let title = format!("Read the class {}{}", clean(&class), there.map_or(String::new(), |t| format!(" at {t}")));
             looks(title, Box::new(move |app| read_class(app, &class, at.as_deref(), skip)))
         }
         "wait_for_stop" => {
@@ -1223,15 +1377,20 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
             Ok(if name.is_empty() { deed } else { deed.line("Name", name) })
         }
         "declare_types" => {
-            let (i, new) = (file(app)?, a.text("source").unwrap_or_default().trim().to_string());
-            let (id, replace) = (app.docs[i].id, a.flag("replace") == Some(true));
-            let lost = replace && !app.docs[i].project.source.trim().is_empty();
+            // They are kept with the classes, so that both speak of the same types. While a program runs that is
+            // its main module, whichever of its files is in front.
+            let id = classes::subject(app).ok_or("No file is open")?;
+            let home = classes::home(app, id).ok_or("The file was closed")?;
+            let source = |app: &App, home: &Home| app.project_at(home).map(|p| p.source.clone()).unwrap_or_default();
+            let (new, replace) = (a.text("source").unwrap_or_default().trim().to_string(), a.flag("replace") == Some(true));
+            let was = Some(source(app, &home)).filter(|s| replace && !s.trim().is_empty());
+            let (lost, kept, exact) = (was.is_some(), kept_with(app, &home), (new.clone(), was, format!("{home:?}")));
             let (title, shown) = (if replace { "Replace the declared types" } else { "Declare types" }, whole(&new));
             let unread = |why: &str| Answer::error(format!("Not declared, since they cannot be read: {why}"));
             let deed = Deed::new(title, move |app, ctx| {
                 // Another one may have its place by now.
                 let Some(i) = app.docs.iter().position(|d| d.id == id) else { return Next::Done(Answer::error("The file was closed")) };
-                let mut old = Some(app.docs[i].project.source.clone());
+                let mut old = Some(source(app, &home));
                 let mut more = (!replace).then(|| classes::Act::Append { doc: Some(id), text: new.clone() });
                 if replace {
                     app.correct_in(i, ctx, Action::SetSource(new.clone()));
@@ -1252,18 +1411,18 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
                     let why = app.docs[i].know.error.clone();
                     // What was added has been read already, and the rest is no fault of it.
                     if why.is_empty() || !replace {
-                        return Some(Answer::ok("Declared. Use them with `read_type` and `set_type`"));
+                        return Some(Answer::ok("Declared. Use them with `read_type`, `set_type` and `edit_class`"));
                     }
                     // Those that worked before are worth more than those that do not, unless somebody has
                     // changed them since.
-                    if app.docs[i].project.source == new {
+                    if source(app, &home) == new {
                         app.correct_in(i, ctx, Action::SetSource(old.take().unwrap_or_default()));
                     }
                     Some(unread(&why))
                 }))
             });
             let deed = deed.line("In C", shown);
-            Ok(if lost { deed.line("Also", "removes those you have declared before") } else { deed })
+            Ok(if lost { deed.line("Also", "removes those you have declared before") } else { deed }.line("Kept with", kept).exact(exact))
         }
         "bookmark" => {
             let (s, name, n) = (spot(app, a.text("at"))?, named(a.text("name").unwrap_or_default())?, a.number("count").unwrap_or(1).max(1));
@@ -1692,6 +1851,7 @@ struct Party {
             ("+20 Player *", 0x20, "Player * 8", "", None),
             ("+30 Player Player", 0x30, "Player 48", "Player", None),
             ("+10 char name[0x10]", 0x10, "char [0x10] 16", "name", None),
+            ("+10 char name[10]", 0x10, "char [10] 10", "name", None),
             ("+10 char[16]", 0x10, "char[16] 16", "", None),
             ("+10 float pos[2][3]", 0x10, "float [2][3] 24", "pos", None),
             ("+10 unsigned int flags", 0x10, "unsigned int 4", "flags", None),
@@ -1712,6 +1872,7 @@ struct Party {
         // Functions, whatever the way around the name looks like.
         let (_, t, n, _) = field("+8 void (*call)(int, char *)");
         assert!(t.ends_with(" 8") && n == "call", "{t}");
+        assert_eq!(field("+8 BOOL (*call)(HWND w)").1, "BOOL (*)(HWND w) 8");
         assert_eq!(one("+20 unknown 8"), Ok(Edit::Unknown { at: 0x20, len: Some(8), note: None }));
         assert_eq!(one("+20 unknown 10 // flags?"), Ok(Edit::Unknown { at: 0x20, len: Some(16), note: some("flags?") }));
         assert_eq!(one("+20 unknown"), Ok(Edit::Unknown { at: 0x20, len: None, note: None }));
@@ -1731,6 +1892,10 @@ struct Party {
             ("+18 int a; int b", "in the text"),
             ("+18 struct { int x; } pos", "in the text"),
             ("+18 int health; } Evil; struct Other { int y", "in the text"),
+            ("+30 int x = 5", "Of this only `"),
+            ("+30 __declspec(align(16)) int x", "Of this only `"),
+            ("+30 alignas(16) int x", "Of this only `"),
+            ("+30 BOOL (__stdcall *cb)(HWND w)", "Of this only `"),
             ("+18 unknown many", "not a hexadecimal"),
             ("+18 unknown 0", "0 bytes"),
             ("insert +30", "insert +30 8"),
@@ -1746,7 +1911,7 @@ struct Party {
     fn done(text: &str, changes: &str, size: Option<u32>) -> Result<String, String> {
         let y = yours(text);
         let ops = work_through(y.clone(), "Player", &edits(changes, y.types())?, size)?;
-        amend::amend(&y, "Player", &ops, &Expect::default()).map(|a| a.new.source().to_string()).map_err(|e| format!("together: {e}"))
+        Ok(amend::amend(&y, "Player", &ops, &Expect::default()).unwrap_or_else(|e| panic!("{changes}: together: {e}")).new.source().to_string())
     }
 
     #[test]
@@ -1784,6 +1949,14 @@ struct Party {
             let e = done(TYPES, bad, None).unwrap_err();
             assert!(e.contains(why) && e.ends_with("Nothing was changed"), "{bad}: {e}");
         }
+        // Of a function only the text says what it takes.
+        let call = has("+8 unknown\n+C unknown\n+8 void (*call)()", None, &["    void (*call)();"]);
+        assert!(done(&call, "+8 void (*call)(int, char *)", None).unwrap().contains("    void (*call)(int, char *);"));
+        assert_eq!(done(&call, "+8 void (*call)()", None).unwrap(), call);
+        // In one go it would end elsewhere than line by line, and so it would miss the size.
+        let size = |t: &str| yours(t).class("Player").unwrap().size;
+        assert_eq!(size(&done(TYPES, "remove +18 4\n+38 char last", Some(57)).unwrap()), 57);
+        assert_eq!(size(&done(TYPES, "remove +18 4\n+38 char last", None).unwrap()), 57);
         assert!(done(TYPES, "", Some(0x20)).unwrap_err().contains("target at +20 would be lost"));
     }
 
@@ -1809,6 +1982,56 @@ struct Party {
         assert!(fine > 5, "{fine}");
     }
 
+    /// Many lines in one call come to the same as a call for each.
+    #[test]
+    fn one_call_is_as_good_as_many() {
+        const ROOM: &str = "typedef struct Player {\n    void *table;\n    BYTE unknown_8[0x10];\n    int health; // hit points\n    BYTE unknown_1C[0x24];\n} Player;\n";
+        let mut seed = 11u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let types = ["int", "char", "double", "int64_t", "Player *", "short", "LIST_ENTRY", "float"];
+        let (mut fine, mut refused, mut odd) = (0, 0, vec![]);
+        for _ in 0..4000 {
+            let lines: Vec<String> = (0..2 + next(4)).map(|i| {
+                let at = next(0x3C) & if next(3) == 0 { !0 } else { !3 };
+                match next(6) {
+                    0 => format!("insert +{at:X} {:X}", 1 + next(8)),
+                    1 => format!("remove +{at:X} {:X}", [4, 8, 1 + next(8)][next(3)]),
+                    2 => format!("+{at:X} unknown"),
+                    3 => format!("+{at:X} {}", types[next(types.len())]),
+                    _ => format!("+{at:X} {} name_{i} // {i}", types[next(types.len())]),
+                }
+            }).collect();
+            let all = lines.join("\n");
+            let size = (next(4) == 0).then(|| 0x30 + next(0x20) as u32);
+            let one = match done(ROOM, &all, size) {
+                Ok(t) => t,
+                Err(e) if e.starts_with("Together") => {
+                    odd.push(all);
+                    continue;
+                }
+                Err(e) => {
+                    assert!(e.starts_with("Line ") || e.starts_with("The size"), "{all}: {e}");
+                    refused += 1;
+                    continue;
+                }
+            };
+            fine += 1;
+            let mut many = ROOM.to_string();
+            for (i, l) in lines.iter().enumerate() {
+                many = done(&many, l, size.filter(|_| i + 1 == lines.len())).unwrap_or_else(|e| panic!("{all}: {e}"));
+            }
+            let (one, many) = (yours(&one).class("Player").unwrap(), yours(&many).class("Player").unwrap());
+            let plain = |c: &Class| (c.size, c.pieces.iter().filter(|p| p.what == What::Field).map(|p| (p.offset, p.size, p.ty.clone(), p.comment.clone())).collect::<Vec<_>>());
+            assert_eq!(plain(&one), plain(&many), "{all} {size:?}");
+            assert!(size.is_none_or(|s| one.size == s), "{all} {size:?}");
+        }
+        println!("{fine} done, {refused} refused, {} only one by one: {odd:#?}", odd.len());
+        assert!(fine > 1000 && odd.len() < 10, "{fine} {refused} {odd:#?}");
+    }
+
     #[test]
     fn a_change_of_a_text_is_shown_in_pieces() {
         let lines = |t: &'static str| t.split(' ').collect::<Vec<_>>();
@@ -1820,6 +2043,38 @@ struct Party {
         let (mut a, b) = (vec!["x"; 3000], vec!["x"; 3000]);
         (a[0], a[1500], a[2999]) = ("a", "b", "c");
         assert_eq!(hunks(&a, &b), [(0..1, 0..1), (1500..1501, 1500..1501), (2999..3000, 2999..3000)]);
+        // Two small changes far apart in a long class, and one of them adds a line.
+        let long: Vec<String> = (0..1500).flat_map(|i| [format!("    int field_{:X};", i * 8), "    // the same everywhere".into()]).collect();
+        let a: Vec<&str> = long.iter().map(|l| &**l).collect();
+        let mut b = a.clone();
+        b[10] = "    int health;";
+        b.insert(11, "    BYTE unknown_2C[4];");
+        b[2901] = "    float speed;";
+        assert_eq!(hunks(&a, &b), [(10..11, 10..12), (2900..2901, 2901..2902)]);
+        // Whatever the texts are like, what is left of both is the same.
+        let mut seed = 3u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        for kinds in [3, 40, 5000] {
+            let words: Vec<String> = (0..kinds).map(|i| i.to_string()).collect();
+            let a: Vec<&str> = (0..2500).map(|_| &*words[next(kinds)]).collect();
+            let mut b = a.clone();
+            for _ in 0..30 {
+                let (i, w) = (next(b.len()), &*words[next(kinds)]);
+                match next(3) {
+                    0 => b[i] = w,
+                    1 => b.insert(i, w),
+                    _ => _ = b.remove(i),
+                }
+            }
+            let (mut i, mut j) = (0, 0);
+            for (p, q) in hunks(&a, &b).into_iter().chain([(a.len()..a.len(), b.len()..b.len())]) {
+                assert_eq!(a[i..p.start], b[j..q.start]);
+                (i, j) = (p.end, q.end);
+            }
+        }
     }
 
     #[test]
@@ -1836,6 +2091,23 @@ struct Party {
         let odd = yours(&TYPES.replace("steps in", "a\u{202E}b"));
         let d = text_changed(Deed::now("", |_, _| Ok(String::new())), &old, &odd, ("Player", "Player"));
         assert!(d.lines[0].text.contains("a\\u{202E}b"), "{:?}", d.lines);
+    }
+
+    /// A class that holds the changed one can be as large as before while its own fields are elsewhere.
+    #[test]
+    fn the_classes_around_it_are_in_the_question() {
+        let old = yours("struct Small { char a; };\nstruct Holder { double d; Small s; char after; };\nstruct Far { struct { Small s; char x; } in; int64_t last; };\nstruct Large { Small s[8]; int n; };\nstruct Other { Small *s; char c; };\n");
+        let ops = work_through(old.clone(), "Small", &edits("+1 char b", old.types()).unwrap(), None).unwrap();
+        let new = amend::amend(&old, "Small", &ops, &Expect::default()).unwrap().new;
+        assert_eq!(elsewhere(&old, &new, "Small"), ["Holder: after from +9 to +A", "Far: in.x from +1 to +2", "Large from 0xC to 0x14 bytes", "Large: n from +8 to +10"]);
+    }
+
+    #[test]
+    fn done_is_said_when_it_is() {
+        assert!([ended(false, false, false), ended(false, true, false), ended(true, true, false)].iter().all(Option::is_none));
+        assert_eq!(ended(true, false, false), Some(Ok("Done. It shows everywhere")));
+        assert!(ended(true, true, true).unwrap().unwrap().contains("still being put together"));
+        assert!(ended(false, false, true).unwrap().is_err() && ended(false, true, true).unwrap().is_err());
     }
 
     #[test]
