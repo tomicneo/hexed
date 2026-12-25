@@ -316,7 +316,7 @@ impl Shown {
 }
 
 /// Where the function around an instruction begins.
-fn begin(doc: &Doc, va: u64) -> Option<u64> {
+pub(in crate::ui) fn begin(doc: &Doc, va: u64) -> Option<u64> {
     let image = doc.image.as_ref()?;
     let section = image.section_of(va).filter(|s| s.exec)?;
     let known = doc.know.starts.get(doc.know.starts.partition_point(|s| *s <= va).wrapping_sub(1)).copied();
@@ -354,6 +354,20 @@ fn make(ctx: &Context, doc: &Doc, image: Arc<Image>, key: Key, decompiler: Arc<D
         let pseudo = decompiler.decompile(&known, key.function, &Limits { columns: key.columns, ..Default::default() }, token)?;
         Ok(Page::new(key, pseudo, &known))
     })
+}
+
+/// The function that begins at an address as C, for somebody who does not look at the pane.
+pub(in crate::ui) fn written(app: &mut App, ctx: &Context, doc: usize, function: u64) -> Option<Job<Result<Pseudo, String>>> {
+    let s = &mut app.source.pseudo;
+    // Once nobody looks at the pane, its helpers go.
+    s.awake = true;
+    let (doc, decompiler) = (app.docs.get(doc)?, s.decompiler.clone());
+    let (image, snap, know, seen, thumb) = (doc.image.clone()?, doc.buffer.snapshot(), doc.know.clone(), doc.seen.clone(), doc.mode().thumb);
+    Some(Job::spawn(Doc::wake(ctx), move |token| {
+        let nothing = Default::default();
+        let known = Known { image: &image, snap: &snap, know: &know, notes: &know.notes, thumb, went: seen.as_ref().map_or(&nothing, |s| &s.targets) };
+        decompiler.decompile(&known, function, &Limits { columns: 110, ..Default::default() }, token)
+    }))
 }
 
 /// Whether a document has code that this can be made of.

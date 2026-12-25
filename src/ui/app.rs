@@ -1,6 +1,6 @@
 //! The application: owns the open files, lays out the window and carries out commands.
 use super::{
-    change, chrome,
+    assistant, change, chrome,
     commands::{self, By, Cmd},
     debug::{self, Debugger, Space},
     dialogs::{Answer, Dialog},
@@ -79,6 +79,7 @@ pub struct App {
     pub panes: Panes,
     pub views: Views,
     pub source: source::State,
+    pub assistant: assistant::State,
     /// The most recent actions carried out, for tests to look at.
     pub actions: Vec<Action>,
     pub(super) toasts: Vec<chrome::Toast>,
@@ -109,6 +110,7 @@ impl App {
             w.set_corner_preference(CornerPreference::Round);
             w.set_undecorated_shadow(true);
         }
+        let assistant = assistant::State::new(&settings.assistant);
         let mut debug = Debugger::default();
         // Only where settings are kept as well, so not in tests.
         debug.told.store.folder = cc.storage.and_then(|_| Some(eframe::storage_dir("hexed")?.join("seen")));
@@ -124,6 +126,7 @@ impl App {
             panes,
             views: Views::default(),
             source: Default::default(),
+            assistant,
             actions: vec![],
             toasts: vec![],
             next_id: 1,
@@ -153,6 +156,11 @@ impl App {
         self.arrange(|p, _| p.rest());
         self.active = i;
         Some(i)
+    }
+
+    /// Whether a file is on its way.
+    pub(super) fn is_opening(&self, path: &Path) -> bool {
+        self.opening.iter().any(|o| session::same_path(&o.0, path))
     }
 
     fn load(&mut self, ctx: &Context, path: PathBuf, compare: bool) {
@@ -304,6 +312,7 @@ impl App {
         learn::tick(self, ctx);
         unpack::poll(self, ctx);
         source::poll(self, ctx);
+        assistant::poll(self, ctx);
         self.poll_compare(ctx);
 
         // Coming back to the window is when an outside change matters.
@@ -588,6 +597,9 @@ impl App {
         if source::press(self, ctx, cmd) {
             return;
         }
+        if let Err(why) = assistant::possible(self, cmd) {
+            return self.say(ctx, why, true);
+        }
         if let Err(why) = self.possible(cmd) {
             // In the past every one of them leads back to now.
             if self.debug.past.when != When::Now && self.debug.view().is_some_and(|v| v.stopped()) {
@@ -615,6 +627,7 @@ impl App {
             By::Change => change::run(self, ctx, cmd),
             By::Source => source::run(self, ctx, cmd),
             By::Trail => trail::run(self, ctx, cmd),
+            By::Assistant => assistant::run(self, ctx, cmd),
         };
         if done {
             return;
@@ -1129,12 +1142,18 @@ fn plain(e: &io::Error) -> String {
 }
 
 fn find_refs(doc: &mut Doc, ctx: &Context, va: u64) -> Option<&'static str> {
-    let Some(img) = doc.image.clone() else { return Some("References need an executable with an address map") };
-    let snap = doc.buffer.snapshot();
+    let Some(find) = references(doc, va) else { return Some("References need an executable with an address map") };
     doc.search.show_refs = true;
     doc.search.refs = None;
+    doc.search.refs_job = Some((va, Job::spawn(Doc::wake(ctx), find)));
+    None
+}
+
+/// Slow work, for a job: everything in a document that leads to an address.
+pub(super) fn references(doc: &Doc, va: u64) -> Option<impl FnOnce(&Token) -> Vec<Xref> + Send + 'static> {
+    let (img, snap) = (doc.image.clone()?, doc.buffer.snapshot());
     let (know, here, big_endian) = (doc.know.clone(), doc.trail.base, !doc.little_endian);
-    let find = move |t: &Token| {
+    Some(move |t: &Token| {
         let mut found = xref::find(&snap, &img, va, t);
         // Offsets lead there as well as addresses do.
         if let Some(at) = img.va_to_offset(va) {
@@ -1148,9 +1167,7 @@ fn find_refs(doc: &mut Doc, ctx: &Context, va: u64) -> Option<&'static str> {
             found.dedup_by_key(|x| x.offset);
         }
         found
-    };
-    doc.search.refs_job = Some((va, Job::spawn(Doc::wake(ctx), find)));
-    None
+    })
 }
 
 /// Commands that act on the open file. Returns a message and whether it is an error.
@@ -1308,6 +1325,7 @@ pub(super) fn context_menu(resp: &egui::Response, doc: &mut Doc, actions: &mut V
         for c in [Cmd::Follow, Cmd::Xrefs, Cmd::Bookmark] {
             item(ui, c);
         }
+        item(ui, Cmd::Explain);
         // The last two are about a program's memory.
         for c in [Cmd::Definition, Cmd::CountFromHere, Cmd::TypeFromUse, Cmd::WhereFrom, Cmd::ThisIsInput].into_iter().filter(|c| doc.live.is_some() || !matches!(c, Cmd::WhereFrom | Cmd::ThisIsInput)) {
             item(ui, c);

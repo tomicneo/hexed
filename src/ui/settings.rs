@@ -48,6 +48,9 @@ pub struct Settings {
     pub symbol_server: String,
     /// How each program was last started under the debugger.
     pub launches: BTreeMap<PathBuf, Launch>,
+    /// Who answers for the assistant and what it may do, as `assistant::Config` reads it. A string of its own
+    /// for the same reason as `panes`.
+    pub assistant: String,
     /// Extra folders to look for PDBs in.
     pub symbol_folders: Vec<PathBuf>,
     /// Show what is going on as an activity in Discord.
@@ -98,6 +101,7 @@ impl Default for Settings {
             projects: BTreeMap::new(),
             symbol_server: "https://msdl.microsoft.com/download/symbols".into(),
             launches: BTreeMap::new(),
+            assistant: String::new(),
             symbol_folders: vec![],
             discord: false,
             discord_names: false,

@@ -52,6 +52,8 @@ pub enum View {
     Variables,
     /// What hexed makes of a function.
     Pseudo,
+    /// The conversation with the assistant.
+    Assistant,
 }
 
 /// Views of a kind belong together when one of them needs a new place.
@@ -64,7 +66,7 @@ pub enum Kind {
 }
 
 impl View {
-    pub const ALL: [View; 23] = {
+    pub const ALL: [View; 24] = {
         use View::*;
         [
             Bytes,
@@ -90,6 +92,7 @@ impl View {
             Source,
             Variables,
             Pseudo,
+            Assistant,
         ]
     };
 
@@ -101,7 +104,7 @@ impl View {
     pub fn kind(self) -> Kind {
         match self {
             View::Bytes | View::Map => Kind::Bytes,
-            View::Inspector | View::Disassembly | View::Source | View::Pseudo => Kind::Detail,
+            View::Inspector | View::Disassembly | View::Source | View::Pseudo | View::Assistant => Kind::Detail,
             v if (v as u8) < View::Registers as u8 => Kind::Side,
             _ => Kind::Debug,
         }

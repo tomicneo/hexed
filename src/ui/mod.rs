@@ -1,6 +1,7 @@
 //! Everything on screen.
 pub mod anim;
 pub mod app;
+pub mod assistant;
 pub mod card;
 pub mod change;
 pub mod chrome;

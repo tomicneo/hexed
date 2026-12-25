@@ -653,6 +653,11 @@ fn preferences(ui: &mut Ui, s: &mut Settings, map: bool, discord: Status, action
     hline(ui);
     ui.add_space(8.0);
     activity(ui, s, discord);
+    setting(ui, "Assistant", |ui| {
+        if button(ui, "Services and permissions…", Tone::Quiet).clicked() {
+            actions.push(Action::Run(Cmd::AssistantSetup));
+        }
+    });
     setting(ui, "Pseudocode", |ui| {
         if button(ui, "Copy its licence", Tone::Quiet).on_hover_text("It is made with the decompiler of Ghidra, under the Apache License 2.0").clicked() {
             actions.push(Action::CopyText(format!("{}\n{}", crate::re::decompile::NOTICE, crate::re::decompile::LICENSE), "Licence copied"));
@@ -701,8 +706,8 @@ fn group(c: Cmd) -> usize {
         DebugRun | DebugAttach | DebugPause | DebugStop | DebugDetach | DebugRestart | StepInto | StepOver | StepOut | RunToCursor | ToggleBreakpoint | ShowNext | ToggleDebugPanel | FocusDebugPanel | LogHere | Condition | LookBack | LookAhead | Record | RunUntil
         | WhereFrom | ThisIsInput | GoOnHere | RunOut | RunToNew | FlipBranch | Skip | Hold | KeepValue | Learn | NewRound | Forget | CompareModule | ModuleAsFile | BreakOnWrite
         | BreakOnUse | StopAtAll | LogAll => 5,
-        Rename | InterpretAs | TypeFromUse | AddNote | LoadSymbols | DownloadSymbols | Xrefs | Bookmark | Signature | UniqueSignature | Compare | EndCompare | ToggleEndian => 3,
-        Show(_) | CodeInMiddle | ToggleLeft | ToggleRight | ToggleToolbar | ToggleGutter | ToggleStructures | StructureNames | Columns(_) | Preferences | Theme | NextTheme | FullLight | Shortcuts => 4,
+        Explain | WhyStopped | Assistant | AllowOnce | Deny | Rename | InterpretAs | TypeFromUse | AddNote | LoadSymbols | DownloadSymbols | Xrefs | Bookmark | Signature | UniqueSignature | Compare | EndCompare | ToggleEndian => 3,
+        Show(_) | CodeInMiddle | AssistantSetup | ToggleLeft | ToggleRight | ToggleToolbar | ToggleGutter | ToggleStructures | StructureNames | Columns(_) | Preferences | Theme | NextTheme | FullLight | Shortcuts => 4,
     }
 }
 

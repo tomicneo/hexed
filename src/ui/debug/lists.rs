@@ -317,7 +317,8 @@ pub(super) fn free_register(armed: &[Armed]) -> Result<(), &'static str> {
     if used < 4 { Ok(()) } else { Err("All four hardware breakpoints are in use") }
 }
 
-fn kind(t: Trigger) -> String {
+/// What it waits for, empty for an instruction that is reached.
+pub(in crate::ui) fn kind(t: Trigger) -> String {
     match t {
         Trigger::Execute => String::new(),
         Trigger::ExecuteHardware => "Hardware".into(),

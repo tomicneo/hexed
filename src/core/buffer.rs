@@ -575,6 +575,17 @@ impl Buffer {
         }
     }
 
+    /// Where the last step changed something, and a number that no other step has.
+    pub fn last_change(&self) -> Option<(Range<u64>, usize, u64)> {
+        let group = self.undo.last()?.group;
+        let range = |e: &Edit| match &e.change {
+            Change::Splice { at, inserted, .. } => *at..at + total(inserted),
+            Change::Whole { at, tail, .. } => *at..self.snap.len().saturating_sub(*tail).max(*at),
+        };
+        let all = self.undo.iter().rev().take_while(|e| e.group == group).map(range).reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))?;
+        Some((all.start..all.end.min(self.snap.len()), self.undo.len(), self.generation))
+    }
+
     /// Undo one step; returns the range now holding the restored bytes.
     pub fn undo(&mut self) -> Option<Range<u64>> {
         let group = self.undo.last()?.group;

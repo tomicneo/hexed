@@ -40,6 +40,8 @@ mod start;
 mod variables;
 
 pub use bar::allowed;
+pub(super) use bar::describe;
+pub(super) use lists::kind;
 pub use panel::{Tab, Typed, ago, area, count, edit, enter, over, strip};
 pub use stack::declared;
 pub use start::{can_run, start};
@@ -446,6 +448,12 @@ impl Debugger {
             block: &|va| journal.block(va),
         };
         self.changed.extend(store.fold(b, &folder));
+    }
+
+    /// Whether the story is that of the stop that is shown.
+    pub(super) fn explained(&self) -> bool {
+        let now = self.look().now.map(|v| (v.pid, v.stop));
+        self.state.told_for.map(|t| (t.0, t.1)) == now
     }
 
     /// Find out why it stopped. `doc` is the memory document.

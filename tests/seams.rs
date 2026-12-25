@@ -33,16 +33,19 @@ fn without_text(l: &mut Layout) {
             g.panes.remove(i);
         }
     }
-    assert_eq!(l.follower(View::Pseudo).map(|p| p.stay), Some(Stay::Shut));
-    without_column(&mut l.main);
-    assert!(l.follower(View::Pseudo).is_none(), "it has a column of its own");
-    l.next -= 1;
+    // The same goes for two others, which have a column of their own.
+    for v in [View::Pseudo, View::Assistant] {
+        assert_eq!(l.follower(v).map(|p| p.stay), Some(Stay::Shut), "{v:?}");
+        without_column(&mut l.main, v);
+        assert!(l.follower(v).is_none(), "{v:?}");
+        l.next -= 1;
+    }
 }
 
-fn without_column(n: &mut Node) {
+fn without_column(n: &mut Node, v: View) {
     let Node::Split { parts, .. } = n else { return };
-    parts.retain(|p| !matches!(&p.node, Node::Group(g) if g.panes.iter().all(|p| p.view == View::Pseudo)));
-    parts.iter_mut().for_each(|p| without_column(&mut p.node));
+    parts.retain(|p| !matches!(&p.node, Node::Group(g) if g.panes.iter().all(|p| p.view == v)));
+    parts.iter_mut().for_each(|p| without_column(&mut p.node, v));
     if parts.len() == 1 {
         *n = parts.remove(0).node;
     }

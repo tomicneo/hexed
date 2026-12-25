@@ -30,7 +30,7 @@ use std::ops::Range;
 const BUTTON: f32 = 28.0;
 
 /// What the program is doing, as a person would say it.
-pub(super) fn describe(v: &View, attached: bool) -> (String, Mood) {
+pub(in crate::ui) fn describe(v: &View, attached: bool) -> (String, Mood) {
     let name = v.program.file_name().map_or("the program".into(), |n| n.to_string_lossy().into_owned());
     match &v.status {
         Status::Starting => (if attached { "Attaching".into() } else { format!("Starting {name}") }, Mood::Running),

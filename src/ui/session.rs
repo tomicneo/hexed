@@ -229,7 +229,7 @@ fn export(module: &str, name: &str) -> Place {
 }
 
 /// The place at an offset of the document, as it is found again in the next run.
-fn place_at(doc: &Doc, look: &Look, at: u64) -> Option<Place> {
+pub(super) fn place_at(doc: &Doc, look: &Look, at: u64) -> Option<Place> {
     let space = Space::of(doc, doc.live.as_ref().map(|_| doc.id))?;
     let view = look.now.filter(|v| v.alive());
     let va = doc.va(at)?;
@@ -276,7 +276,7 @@ fn watching(len: u64, name: &str, write: bool) -> String {
 }
 
 /// Aligned pieces of a watched range that debug registers take, which are at most four.
-fn pieces(at: u64, len: u64) -> Option<Vec<(u64, u8)>> {
+pub(super) fn pieces(at: u64, len: u64) -> Option<Vec<(u64, u8)>> {
     let mut out = vec![];
     let mut by = 0;
     while by < len {
@@ -319,8 +319,15 @@ impl Set {
     }
 }
 
+/// The breakpoint that `b` would replace, with its number for people.
+pub(super) fn would_replace(app: &App, b: &Breakpoint) -> Option<(u32, Breakpoint)> {
+    let set = Set::of(app);
+    let first = if set.view.is_some() { 0 } else { 1 };
+    set.find(b).map(|(n, b)| (*n as u32 + first, b.clone()))
+}
+
 /// Put another breakpoint in the place of the one with this number.
-fn exchange(app: &mut App, n: usize, b: Breakpoint) {
+pub(super) fn exchange(app: &mut App, n: usize, b: Breakpoint) {
     if app.debug.view().is_some_and(|v| v.alive()) {
         app.send(Command::ChangeBreakpoint(n as u32, b));
     } else if let Some(x) = app.debug.breakpoints.get_mut(n) {
@@ -329,7 +336,7 @@ fn exchange(app: &mut App, n: usize, b: Breakpoint) {
 }
 
 /// Set them all. `false`: protecting pages needs a yes first, or is not possible.
-fn put(app: &mut App, points: Vec<Breakpoint>) -> bool {
+pub(super) fn put(app: &mut App, points: Vec<Breakpoint>) -> bool {
     let view = app.debug.view().filter(|v| v.alive());
     let set = view.as_ref().map_or_else(|| app.debug.breakpoints.iter().filter(|b| b.enabled && b.trigger.slot().is_some()).count(), |v| v.breakpoints.iter().filter(|b| b.spec.enabled && b.spec.trigger.slot().is_some()).count());
     let mut free = 4usize.saturating_sub(set);
@@ -482,8 +489,8 @@ fn flip(app: &mut App, ctx: &Context) {
     app.offer(ctx, "Takes the other way this once", offer);
 }
 
-/// Skip the next instruction. For a call that raises the question what it should have returned.
-fn skip(app: &mut App) {
+/// If the next instruction is a call: how many bytes of arguments go with it, if that is known.
+pub(super) fn call_next(app: &App) -> Option<Option<u16>> {
     let call = next(app, |ev, i, r| {
         let to = if let Goes::Calls(to) = r.goes { to } else { return None };
         let conv = to.and_then(|to| ev.sig(to)).map_or(Conv::Unknown, |s| s.bits32);
@@ -494,7 +501,12 @@ fn skip(app: &mut App) {
             Conv::Unknown => None,
         })
     });
-    match call.flatten() {
+    call.flatten()
+}
+
+/// Skip the next instruction. For a call that raises the question what it should have returned.
+fn skip(app: &mut App) {
+    match call_next(app) {
         Some(pops) => app.palette.prompt(Prompt::Returned { pops }),
         None => app.send(Command::Skip { value: None, pops: None }),
     }
@@ -1155,7 +1167,7 @@ impl App {
         self.correct_in(self.active, ctx, action);
     }
 
-    fn correct_in(&mut self, i: usize, ctx: &Context, action: Action) {
+    pub(super) fn correct_in(&mut self, i: usize, ctx: &Context, action: Action) {
         let view = self.debug.view();
         let Some(doc) = self.docs.get_mut(i) else { return };
         if let Some(l) = &mut doc.live {

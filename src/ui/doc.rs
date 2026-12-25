@@ -862,8 +862,7 @@ impl Doc {
         if builds.iter().any(|b| changed.contains(&b.0)) {
             self.seen_for = None;
         }
-        let describing = self.analysis_job.is_some() || self.facts_job.is_some() || self.know_job.is_some();
-        if !describing && let Some(d) = jobs::take(&mut self.seen_job) {
+        if !self.describing() && let Some(d) = jobs::take(&mut self.seen_job) {
             self.tell_seen(ctx, d);
         }
         let now_for = Some((builds, self.buffer.generation));
@@ -1131,6 +1130,11 @@ impl Doc {
     /// Whether anything about it is still being worked out, also what is not worth showing there.
     pub fn working(&self) -> bool {
         self.activity().is_some() || self.model_job.is_some()
+    }
+
+    /// Whether names and types are still being gathered, so that what is shown may be out of date.
+    pub fn describing(&self) -> bool {
+        self.analysis_job.is_some() || self.facts_job.is_some() || self.know_job.is_some()
     }
 
     /// Stop everything that might hold the file open.

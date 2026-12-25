@@ -204,7 +204,7 @@ fn every_view_goes_everywhere() {
 
         does(&mut h, Do::Pin);
         let p = focused(&h);
-        if v.kind() == hexed::ui::panes::Kind::Debug {
+        if v.kind() == hexed::ui::panes::Kind::Debug || v == View::Assistant {
             assert!(p.id == v.id() && p.hold == Hold::Follow, "there is one of each");
         } else {
             assert!(p.view == v && p.id >= 1000 && p.hold != Hold::Follow, "{v:?}: {p:?}");

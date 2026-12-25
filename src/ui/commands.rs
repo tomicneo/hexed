@@ -107,6 +107,15 @@ pub enum Cmd {
     StopAtAll,
     LogAll,
     CodeInMiddle,
+    /// Go to the conversation.
+    Assistant,
+    AssistantSetup,
+    /// What is selected, or the function at the cursor.
+    Explain,
+    WhyStopped,
+    /// What the assistant asks for.
+    AllowOnce,
+    Deny,
     /// Of a type or variable, or the line of an instruction.
     Definition,
     /// Of the function at the cursor, or back to its instructions.
@@ -158,6 +167,7 @@ pub enum By {
     Change,
     Source,
     Trail,
+    Assistant,
 }
 
 /// Which set of shortcuts is in use.
@@ -218,6 +228,7 @@ impl Def {
             Rename => &["label"],
             Goto => &["jump to"],
             Xrefs => &["xrefs", "cross references"],
+            Assistant | AssistantSetup | Explain => &["ai", "chat", "claude", "gpt", "llm"],
             _ => &[],
         }
     }
@@ -236,6 +247,7 @@ pub fn owner(cmd: Cmd) -> By {
         Save => By::Change,
         Definition | Pseudocode => By::Source,
         CountFromHere | NextSibling | PrevSibling => By::Trail,
+        Assistant | AssistantSetup | Explain | WhyStopped | AllowOnce | Deny => By::Assistant,
         _ => By::App,
     }
 }
@@ -356,7 +368,7 @@ pub fn all() -> Vec<Def> {
     let cs = Modifiers::COMMAND.plus(Modifiers::SHIFT);
     let mut v = vec![];
     let mut add = |cmd, name: &str, icon, key: Option<(Modifiers, Key)>| {
-        let global = matches!(cmd, DebugAttach | Palette | Open | Preferences | Theme | NextTheme | FullLight | Shortcuts | ToggleLeft | ToggleRight | ToggleToolbar);
+        let global = matches!(cmd, Assistant | AssistantSetup | AllowOnce | Deny | DebugAttach | Palette | Open | Preferences | Theme | NextTheme | FullLight | Shortcuts | ToggleLeft | ToggleRight | ToggleToolbar);
         // These would take a key away from whoever is typing.
         let anywhere = !matches!(cmd, Undo | Redo | SelectAll | Back | Forward | NextSibling | PrevSibling | Follow | UniqueSignature | Nop | Transform | Rename | AddNote | ToggleInsert);
         let keys = |k: Option<(Modifiers, Key)>| k.map(|(m, k)| KeyboardShortcut::new(m, k));
@@ -436,6 +448,12 @@ pub fn all() -> Vec<Def> {
     add(BreakOnUse, "Stop when these bytes are used", ph::EYE, None);
     add(StopAtAll, "Stop at all of these", ph::RECORD, None);
     add(LogAll, "Log all of these", ph::SCROLL, None);
+    add(Explain, "Explain this", ph::SPARKLE, Some((cs, Key::E)));
+    add(WhyStopped, "Explain why it stopped", ph::SPARKLE, None);
+    add(Assistant, "Go to the assistant", ph::SPARKLE, Some((CTRL, Key::L)));
+    add(AssistantSetup, "Set up the assistant…", ph::SHIELD_CHECK, None);
+    add(AllowOnce, "Allow what the assistant asks", ph::CHECK, Some((cs, Key::Y)));
+    add(Deny, "Deny what the assistant asks", ph::PROHIBIT, Some((cs, Key::N)));
     add(CodeInMiddle, "Put code in the middle", ph::CODE, None);
     add(Definition, "Show definition", ph::BOOK_OPEN_TEXT, Some((NONE, Key::F12)));
     add(Pseudocode, "Show pseudocode", ph::BRACKETS_CURLY, Some((CTRL, Key::F5)));

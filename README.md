@@ -43,6 +43,14 @@
 
 ![A C++ program stopped at a breakpoint, with source, disassembly, bytes, variables and calls](assets/readme/debugger.png)
 
+### An assistant that asks first
+
+- **It explains and debugs with you.** `Ctrl+Shift+E` explains what is at the cursor. It reads code, sets breakpoints, runs, steps and changes memory and registers, all in the window you are looking at.
+- **Bring your own.** It works with any service that speaks OpenAI's Responses or Chat Completions, such as OpenAI, OpenRouter, Ollama and LM Studio, or with the Claude Code you have installed.
+- **You decide what it may do.** Allow, ask or never, for each group of tools and for every single one. A bubble shows exactly what will change before it does, and you can say what to do instead.
+
+![The assistant asks in a bubble whether it may write to the memory of a stopped program](assets/readme/assistant.png)
+
 ### A fast editor underneath
 
 - Large files open without being loaded whole. Undo has no limit.
@@ -72,6 +80,7 @@ Download the zip from the [latest release](https://github.com/tomicneo/hexed/rel
 | `F12` | Show the definition of a type, or the source line of the code |
 | `F5`, `F9`, `F10`, `F11` | Run, set a breakpoint, step over, step into |
 | `Alt+F10` | Look one stop back |
+| `Ctrl+L`, `Ctrl+Shift+E` | Open the assistant, let it explain what is at the cursor |
 | `=` | Ask a question about a file or a stopped program: `[rcx+18] == 64` |
 | `F1` | List all keys |
 
@@ -79,6 +88,9 @@ Download the zip from the [latest release](https://github.com/tomicneo/hexed/rel
 
 - **Programs really run in the debugger.** Look at malware only in a virtual machine.
 - **Nothing is sent without you.** PDB files are looked for on your computer first and downloaded only when you confirm it.
+- **The assistant sends what it looks at** to the service you have chosen: your messages, code, bytes, memory, and names of files and programs. Until you set one up and write to it, it sends nothing. With a model on your own computer everything stays there.
+- API keys are stored encrypted for your Windows account. Claude Code signs in by itself, with your account and under Anthropic's terms, and hexed never sees that.
+- An assistant can be wrong, and text inside a program can try to talk it into something. Think before you choose *Everything*.
 - To debug a program that runs as administrator, start hexed as administrator.
 - If hexed is killed while it is attached, its breakpoints stay in the program, which can then crash. Detaching or closing hexed takes them out.
 - Pseudocode is worked out from the code. Where it and the disassembly disagree, the disassembly is right. It has no `try` blocks, but a remark says where exceptions are caught.

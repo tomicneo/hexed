@@ -42,6 +42,7 @@ pub use known::Known;
 pub use points::is_line;
 pub use start::{begin, first, folder, has_main, press, theirs};
 pub use pseudo::can as has_pseudocode;
+pub(super) use pseudo::{begin as function_at, written};
 
 /// Kept with the app, as `App::source`, since a text outlives the file that led to it.
 #[derive(Default)]

@@ -6,6 +6,7 @@
 use super::{
     anim,
     app::App,
+    assistant,
     chrome,
     commands::Cmd,
     debug::{self, Tab},
@@ -138,6 +139,7 @@ impl View {
             View::Map => "File map",
             View::Source => "Source",
             View::Pseudo => "Pseudocode",
+            View::Assistant => "Assistant",
             _ => self.panel().map(Panel::label).or(self.tab().map(Tab::label)).unwrap_or_default(),
         }
     }
@@ -150,6 +152,7 @@ impl View {
             View::Map => ph::ROWS,
             View::Source => ph::FILE_CODE,
             View::Pseudo => ph::BRACKETS_CURLY,
+            View::Assistant => ph::SPARKLE,
             _ => self.panel().map(Panel::icon).or(self.tab().map(Tab::icon)).unwrap_or_default(),
         }
     }
@@ -484,7 +487,7 @@ impl App {
 
     /// Whether something is open that takes all keys.
     pub(super) fn overlay(&self) -> bool {
-        self.dialog.is_some() || self.palette.open || self.debug.start.is_some()
+        self.dialog.is_some() || self.palette.open || self.debug.start.is_some() || self.assistant.setup.is_some()
     }
 
     /// Whether `f` has the keyboard only as long as nothing else wants it.
@@ -533,6 +536,7 @@ impl App {
         };
         let (pane, doc) = from.unwrap_or_else(|| (follower(View::Bytes), self.doc().map_or(0, |d| d.id)));
         self.views.asked.extend(actions.drain(..).map(|action| Asked { pane: pane.clone(), doc, clicked: false, action }));
+        assistant::bubble::show(self, ctx, bottom);
         chrome::toasts(ctx, &mut self.toasts, bottom, center);
     }
 
@@ -549,6 +553,7 @@ impl App {
             self.answer(ctx, d, a);
         }
         debug::start(ctx, &mut self.debug, &mut self.settings, &mut actions);
+        assistant::setup(self, ctx);
         actions
     }
 
@@ -621,7 +626,7 @@ impl App {
                 }
                 None => {
                     let last = &app.views.away[kind as usize];
-                    let usual = |v: &View| if last.is_empty() { (kind != Kind::Side || *v == View::Structure) && !matches!(v, View::Source | View::Pseudo) } else { last.contains(v) };
+                    let usual = |v: &View| if last.is_empty() { (kind != Kind::Side || *v == View::Structure) && !matches!(v, View::Source | View::Pseudo | View::Assistant) } else { last.contains(v) };
                     if all.iter().any(usual) {
                         all.retain(usual);
                     } else {
@@ -743,7 +748,7 @@ impl Host for App {
     }
 
     fn ready(&self, p: &Pane) -> bool {
-        if p.view.kind() == Kind::Debug { self.debug.shows() } else { self.file_of(p).is_some() }
+        if p.view == View::Assistant { true } else if p.view.kind() == Kind::Debug { self.debug.shows() } else { self.file_of(p).is_some() }
     }
 
     fn least(&self, v: View) -> Vec2 {
@@ -755,7 +760,7 @@ impl Host for App {
             // A value with some of what it means.
             Kind::Debug if matches!(v, View::Registers | View::Stack | View::Variables) => vec2(255.0, 90.0),
             Kind::Debug => vec2(230.0, 90.0),
-            Kind::Detail if matches!(v, View::Source | View::Pseudo) => vec2(300.0, 110.0),
+            Kind::Detail if matches!(v, View::Source | View::Pseudo | View::Assistant) => vec2(300.0, 110.0),
             _ => vec2(240.0, 110.0),
         }
     }
@@ -783,8 +788,9 @@ impl Host for App {
     }
 
     fn hold(&self, v: View) -> Hold {
-        // The views of the program share the field a value is typed into, so there is one of each.
-        let Some(d) = self.doc().filter(|_| v.kind() != Kind::Debug) else { return Hold::Follow };
+        // The views of the program share the field a value is typed into, so there is one of each. And there is
+        // one conversation.
+        let Some(d) = self.doc().filter(|_| v.kind() != Kind::Debug && v != View::Assistant) else { return Hold::Follow };
         if !of_place(v) {
             return Hold::File(doc_ref(d));
         }
@@ -810,7 +816,10 @@ impl Host for App {
 
     fn draw(&mut self, ui: &mut Ui, rect: Rect, p: &mut Pane) {
         let mut actions = vec![];
-        if let Some(tab) = p.view.tab() {
+        if p.view == View::Assistant {
+            let mut u = child(ui, rect, rect, p.view);
+            assistant::draw(self, &mut u, rect, &mut actions);
+        } else if let Some(tab) = p.view.tab() {
             let memory = self.docs.iter().find(|d| Some(d.id) == self.debug.memory_doc);
             // Its lists begin where the title does.
             debug::area(ui, rect.with_min_x(rect.left() + 6.0), tab, &mut self.debug, memory, &mut actions);
@@ -826,6 +835,7 @@ impl Host for App {
             View::Bytes => ctx.memory_mut(|m| m.request_focus(hex_id())),
             View::Source | View::Pseudo => ctx.memory_mut(|m| m.request_focus(source::text_id(p.view))),
             View::Disassembly => ctx.memory_mut(|m| m.request_focus(dock::listing_id())),
+            View::Assistant => assistant::enter(self),
             View::Search => {
                 if let Some(i) = self.file_of(p).and_then(|id| self.at(id)) {
                     self.docs[i].search.focus = true;

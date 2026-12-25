@@ -1097,7 +1097,8 @@ fn available(doc: Option<&Doc>, layouts: &[String], look: &Look, attached: bool)
     let program = look.now.is_some();
     let listed = doc.is_some_and(|d| d.search.refs.as_ref().is_some_and(|r| r.1.iter().any(|x| x.code)));
     let makes_sense = |cmd: Cmd| match cmd {
-        Cmd::Palette => false,
+        Cmd::Palette | Cmd::AllowOnce | Cmd::Deny => false,
+        Cmd::WhyStopped => look.phase == super::look::Phase::Stopped,
         Cmd::FullLight => super::theme::background() == Some(super::themes::lantern::KEY),
         Cmd::StopAtAll | Cmd::LogAll => listed,
         Cmd::ToggleLeft | Cmd::ToggleRight => doc.is_some() || program,
