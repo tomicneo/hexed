@@ -1,0 +1,239 @@
+//! Looking at real programs without debugging them.
+#![cfg(all(windows, target_arch = "x86_64"))]
+mod common;
+use common::*;
+use hexed::{
+    dbg::{Breakpoint, Command as Do, RegionKind, Session, Status, View, What},
+    re::image::Arch,
+};
+use std::{cell::RefCell, sync::{Arc, LazyLock}, time::{Duration, Instant}};
+
+static PROGRAMS: LazyLock<[Option<Fixture>; 2]> = LazyLock::new(|| [64, 32].map(|bits| build("look", bits)));
+
+/// Run a check on both kinds of program.
+fn each(check: impl Fn(&Fixture, usize)) {
+    for (f, ptr) in PROGRAMS.iter().zip([8, 4]) {
+        match f {
+            Some(f) => check(f, ptr),
+            None => eprintln!("NOT TESTED: programs with pointers of {ptr} bytes, because there is no compiler for them"),
+        }
+    }
+}
+
+struct Look(Session);
+
+impl Look {
+    fn at(pid: u32) -> Self {
+        Self(Session::look(pid, || {}))
+    }
+    #[track_caller]
+    fn until(&self, what: &str, done: impl Fn(&View) -> bool) -> Arc<View> {
+        let start = Instant::now();
+        loop {
+            let v = self.0.view();
+            if done(&v) {
+                return v;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "never happened: {what}\n{:?}, {} modules, {} threads, {} regions", v.status, v.modules.len(), v.threads.len(), v.regions.len());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[track_caller]
+    fn running(&self) -> Arc<View> {
+        self.until("it is looked at", |v| v.status != Status::Starting && !(v.status == Status::Running && v.modules.is_empty()))
+    }
+    #[track_caller]
+    fn number(&self, va: u64) -> i32 {
+        let mut b = [0; 4];
+        assert_eq!(self.0.memory().read(va, &mut b), 4, "reading {va:X}");
+        i32::from_le_bytes(b)
+    }
+    fn write(&self, va: u64, n: i32) {
+        self.0.send(Do::Write(va, n.to_le_bytes().to_vec()));
+    }
+    /// Everything hexed has said since the last call.
+    fn remarks(&self) -> Vec<String> {
+        self.0.take().entries.into_iter().filter_map(|e| if let What::Remark(t) = e.what { Some(t) } else { None }).collect()
+    }
+}
+
+#[test]
+fn a_program_is_looked_at_while_it_runs() {
+    each(|f, ptr| {
+        let mut child = undebugged(f, "");
+        let l = Look::at(child.0.id());
+        let v = l.running();
+        assert_eq!((&v.status, v.looks, v.readonly, v.pid, v.stop), (&Status::Running, true, false, child.0.id(), 0));
+        assert_eq!((&v.program, v.arch), (&f.path, if ptr == 8 { Arch::X64 } else { Arch::X86 }));
+        assert!(v.alive() && !v.stopped() && v.registers.is_empty() && v.frames.is_empty() && v.breakpoints.is_empty());
+
+        // Modules, with the paths of their own kind.
+        let main = v.main().unwrap();
+        assert_eq!((&main.name, &main.path, main.base, main.build.is_some()), (&f.name, &f.path, v.modules[0].base, true));
+        let folder = if ptr == 8 { "System32" } else { "SysWOW64" };
+        let kernel = v.modules.iter().find(|m| m.name.eq_ignore_ascii_case("kernel32.dll")).expect("kernel32");
+        assert!(kernel.path.to_string_lossy().to_lowercase().contains(&folder.to_lowercase()), "{:?}", kernel.path);
+        assert_eq!(v.modules.iter().any(|m| m.name.ends_with(" (64-bit)")), ptr == 4);
+        assert!(v.modules.iter().all(|m| m.size >= 0x1000 && m.path.is_file()), "{:#?}", v.modules);
+        let mut bases: Vec<u64> = v.modules.iter().map(|m| m.base).collect();
+        bases.sort_unstable();
+        assert!(bases.windows(2).all(|w| w[0] < w[1]), "one of them is there twice");
+
+        // Threads and regions.
+        let asleep = v.threads.iter().find(|t| t.name == "asleep").expect("a thread with a name");
+        assert!(asleep.suspended && asleep.teb != 0 && v.module_at(asleep.ip).is_some_and(|m| m.base == main.base), "{asleep:X?}");
+        assert!(v.threads.iter().any(|t| t.id == v.thread && !t.suspended));
+        assert!(v.regions.windows(2).all(|w| w[0].range.end <= w[1].range.start));
+        for kind in [RegionKind::Image, RegionKind::Stack, RegionKind::Heap, RegionKind::Private] {
+            assert!(v.regions.iter().any(|r| r.kind == kind), "no {kind:?}");
+        }
+
+        // Values move, and one is written.
+        let at = |name: &str| address(&v, &f.at(name));
+        let beats = l.number(at("beats"));
+        l.until("it goes on", |_| l.number(at("beats")) > beats + 20);
+        let before = l.0.view().revision;
+        l.write(at("question"), 21);
+        l.until("it got the number", |v| l.number(at("answer")) == 42 && v.revision > before);
+        assert_eq!(l.remarks(), Vec::<String>::new());
+
+        // Where the program cannot write, hexed does not either, and half of it is not written.
+        let mut block = [0; 8];
+        assert_eq!(l.0.memory().read(at("block"), &mut block[..ptr]), ptr);
+        let edge = u64::from_le_bytes(block) + 0x1000;
+        l.write(at("fixed"), 5);
+        l.write(edge - 2, 5);
+        l.0.send(Do::Write(u64::MAX - 1, vec![0; 8]));
+        let said = RefCell::new(vec![]);
+        l.until("all three are refused", |_| {
+            said.borrow_mut().append(&mut l.remarks());
+            said.borrow().len() >= 3
+        });
+        assert_eq!(said.into_inner(), [at("fixed"), edge, u64::MAX - 1].map(|a| format!("The memory at {a:X} cannot be written")));
+        assert_eq!((l.number(at("fixed")), l.number(edge - 2)), (11, 0x4141_4141));
+
+        // A library comes and goes.
+        let version = |v: &View| v.modules.iter().any(|m| m.name.eq_ignore_ascii_case("version.dll"));
+        assert!(!version(&v));
+        l.write(at("load"), 1);
+        l.until("the library", version);
+        l.write(at("load"), 0);
+        l.until("it is gone", |v| !version(v));
+
+        // Whatever needs a debugger does nothing.
+        let marker = at("marker");
+        let mut code = [[0u8; 16]; 2];
+        l.0.memory().read(marker, &mut code[0]);
+        for c in [Do::AddBreakpoint(Breakpoint::at(f.at("marker"))), Do::Pause, Do::StepInto, Do::Hold(v.thread, true), Do::Stop, Do::Continue] {
+            l.0.send(c);
+        }
+        let beats = l.number(at("beats"));
+        l.until("it still goes on", |_| l.number(at("beats")) > beats + 150);
+        l.0.memory().read(marker, &mut code[1]);
+        let now = l.0.view();
+        assert_eq!((&now.status, now.breakpoints.len(), now.stop, code[0]), (&Status::Running, 0, 0, code[1]));
+
+        // Let go of it: it runs on, and nothing is read any more.
+        assert_eq!((l.number(at("noticed")), l.0.recording().is_none()), (0, true));
+        let memory = l.0.memory();
+        l.0.send(Do::Detach);
+        let v = l.until("it is let go", |v| !v.alive());
+        assert_eq!((&v.status, v.modules.len(), v.threads.len(), v.regions.len()), (&Status::Detached, 0, 0, 0));
+        assert_eq!(memory.read(marker, &mut [0; 4]), 0);
+        drop(l);
+
+        // Closing hexed is the same.
+        let l = Look::at(child.0.id());
+        let v = l.running();
+        assert_eq!(l.0.end().status, Status::Detached);
+        assert!(child.0.try_wait().unwrap().is_none());
+
+        // Its end is seen, with what it says.
+        let l = Look::at(child.0.id());
+        l.running();
+        l.write(address(&v, &f.at("go_on")), 1);
+        let v = l.until("its end", |v| !v.alive());
+        assert_eq!((&v.status, v.modules.len()), (&Status::Exited(8), 0));
+        assert_eq!(child.0.wait().unwrap().code(), Some(8));
+        assert_eq!(l.0.memory().read(marker, &mut [0; 4]), 0);
+    });
+}
+
+/// It has the threads it had, no debugger, and hexed says nothing as long as nothing changes.
+#[test]
+fn nobody_notices_and_nothing_is_told_twice() {
+    each(|f, _| {
+        let child = undebugged(f, "");
+        let l = Look::at(child.0.id());
+        let v = l.running();
+        let at = |name: &str| address(&v, &f.at(name));
+        // From before hexed opened it, which is when something could have been put into it.
+        let begun = l.number(at("begun_alone"));
+        assert!(begun >= 0);
+        // Windows has threads of its own in every program, which it may end at any time.
+        let quiet = (0..6).any(|_| {
+            let before = l.0.view();
+            std::thread::sleep(Duration::from_millis(2500));
+            let now = l.0.view();
+            assert!(now.modules.len() == before.modules.len() && now.status == Status::Running);
+            now.revision == before.revision
+        });
+        assert!(quiet, "there was something new all the time");
+        assert_eq!((l.number(at("begun")), l.number(at("noticed"))), (begun, 0));
+        assert!(l.0.take().is_empty());
+    });
+}
+
+/// Programs that are packed wipe their own header, and looking always comes after that.
+#[test]
+fn a_program_without_a_header_keeps_its_places() {
+    each(|f, _| {
+        let size = goblin::pe::PE::parse(&std::fs::read(&f.path).unwrap()).unwrap().header.optional_header.unwrap().windows_fields.size_of_image as u64;
+        let child = undebugged(f, "headless");
+        let l = Look::at(child.0.id());
+        let v = l.running();
+        let main = v.main().unwrap();
+        assert_eq!((&main.name, &main.path, main.size), (&f.name, &f.path, size));
+        assert_eq!(l.number(main.base), 0, "the header is still there");
+        for name in ["marker", "beats"] {
+            let va = main.base + f.exports[name];
+            assert_eq!((v.module_at(va).map(|m| m.base), v.place(va)), (Some(main.base), f.at(name)));
+        }
+    });
+}
+
+/// Windows decides, and hexed says what it has decided.
+#[test]
+fn what_windows_refuses_is_said() {
+    let refused = |pid: u32| match &Look::at(pid).until("an answer", |v| !v.alive()).status {
+        Status::Failed(text) => text.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(refused(std::process::id()), "hexed cannot look at itself");
+    // No program has such a number.
+    assert_eq!(refused(u32::MAX - 3), "This program is not running any more");
+    each(|f, _| {
+        let child = undebugged(f, "unwritable");
+        let l = Look::at(child.0.id());
+        let v = l.running();
+        assert_eq!((&v.status, v.looks, v.readonly), (&Status::Running, true, true));
+        let question = address(&v, &f.at("question"));
+        l.write(question, 21);
+        let said = RefCell::new(vec![]);
+        l.until("it is refused", |_| {
+            said.borrow_mut().append(&mut l.remarks());
+            !said.borrow().is_empty()
+        });
+        assert_eq!((said.into_inner(), l.number(question)), (vec!["Windows does not let hexed write to this program".to_string()], 0));
+
+        let mut child = undebugged(f, "unreadable");
+        assert_eq!(refused(child.0.id()), "Windows does not let hexed read this program. It may need administrator rights");
+        assert!(child.0.try_wait().unwrap().is_none());
+
+        let mut child = undebugged(f, "");
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        // It is over, although our handle keeps its number.
+        assert_eq!(refused(child.0.id()), "This program is not running any more");
+    });
+}

@@ -132,7 +132,7 @@ pub fn image(view: &View, layout: &Layout, known: &[Known]) -> Image {
         symbols.extend(of_file.filter(|s| s.va != 0 && k.holds(s.va)).map(|s| Symbol { va: s.va.wrapping_add(slide), ..s.clone() }));
         unnamed.extend(file.image.unnamed().filter(|n| k.holds(n.0)).map(|n| (n.0.wrapping_add(slide), n.1.clone())));
     }
-    let main = view.modules.first();
+    let main = view.main();
     let entry = known.iter().find(|k| main.is_some_and(|x| x.base == k.module.base)).and_then(|k| Some(k.file.image.entry?.wrapping_add(k.slide())));
     Image::live(view.arch, main.map_or(0, |m| m.base), entry, sections, symbols).with_unnamed(unnamed)
 }
@@ -198,6 +198,25 @@ mod tests {
         let i = image(&v, &l, &[]);
         assert_eq!(i.va_to_offset(0x10008), Some(0x1008));
         assert_eq!(i.offset_to_va(0x1008), Some(0x10008));
+    }
+
+    /// A library is run by a program of Windows, which is not what this is about.
+    #[test]
+    fn a_library_is_what_the_image_is_about() {
+        let module = |name: &str, base| Module { name: name.into(), path: format!("C:/samples/{name}").into(), base, size: 0x1000, ..Default::default() };
+        let modules = [module("rundll32.exe", 0x10000), module("own.dll", 0x20000)];
+        let known = modules.clone().map(|module| {
+            let image = Image::live(Arch::X64, 0x40_0000, Some(0x40_0123), vec![], vec![]).into();
+            Known { module, file: ModuleFacts { snap: Snapshot::from_vec(vec![]), image, facts: Default::default() }, differs: Arc::default() }
+        });
+        let of = |program: &str| {
+            let v = View { program: program.into(), modules: modules.to_vec().into(), ..Default::default() };
+            let i = image(&v, &Layout::default(), &known);
+            (i.base, i.entry)
+        };
+        assert_eq!(of("C:/samples/OWN.dll"), (0x20000, Some(0x20123)));
+        assert_eq!(of("C:/samples/rundll32.exe"), (0x10000, Some(0x10123)));
+        assert_eq!(of(""), (0x10000, Some(0x10123)));
     }
 
     /// Code that was unpacked over the file's own must not get its names.

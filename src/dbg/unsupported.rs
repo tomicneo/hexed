@@ -10,6 +10,9 @@ impl Session {
     pub fn attach(_pid: u32, _breakpoints: Vec<Breakpoint>, _wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self::launch(Launch::default(), vec![], || {})
     }
+    pub fn look(_pid: u32, _wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(View { status: Status::Failed("Looking at a program is not available on this system".into()), looks: true, ..Default::default() }))
+    }
     /// The latest state. Cheap.
     pub fn view(&self) -> Arc<View> {
         self.0.clone()
