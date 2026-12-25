@@ -1,7 +1,7 @@
 //! Classes that somebody wrote, read and changed in their text.
 use hexed::re::{
     source::amend::{self, Amended, At, Class, Expect, New, Op, Over, Piece, Refusal, What, Yours},
-    types::{Types, parse, read, win32},
+    types::{Def, Kind, Type, Types, parse, read, win32},
 };
 
 /// It is read in the background and shared.
@@ -289,6 +289,90 @@ fn every_form_of_text_is_changed_in_its_own_style() {
     all_same(cases.iter().map(|(source, ops, want)| (format!("{source:?} {ops:?}"), text(source, "A", ops), want.to_string())));
 }
 
+/// Whatever stands in a comment is the user's, and only goes with the field that it is about.
+#[test]
+fn comments_are_kept() {
+    use Over::*;
+    let cases: Vec<(&str, Vec<Op>, &str)> = vec![
+        // Of unknown bytes that a type covers.
+        ("struct A {\n    int hp;\n    BYTE unknown_4[4]; // armor, 0..100\n};", vec![ty(0, 4, "hp", "double", Refuse)], "struct A {\n    double hp; // armor, 0..100\n};"),
+        ("struct A {\n    int hp; // points\n    BYTE unknown_4[4]; // armor\n};", vec![ty(0, 4, "hp", "double", Refuse)], "struct A {\n    double hp; // points; armor\n};"),
+        ("struct A {\n    BYTE unknown_0[4]; // a\n    BYTE unknown_4[8]; // b\n    BYTE unknown_C[8]; // c\n};", vec![ty(0, 4, "", "char[0x14]", Refuse)], "struct A {\n    char text_0[0x14]; // a; b; c\n};"),
+        ("struct A {\n    BYTE unknown_0[8]; // a\n};", vec![Op::Fields(vec![New { offset: 0, ty: "double".into(), name: "x".into(), comment: "b".into() }])], "struct A {\n    double x; // a; b\n};"),
+        // Inside of a statement with several names.
+        ("struct A {\n    int mana, /* how fast it comes back */ regen;\n};", vec![ty(4, 4, "regen", "float", Refuse)], "struct A {\n    int mana;\n    /* how fast it comes back */ float regen;\n};"),
+        ("struct A {\n    int mana, /* how fast it comes back */ regen;\n};", vec![ty(0, 4, "mana", "float", Refuse)], "struct A {\n    float mana;\n    int /* how fast it comes back */ regen;\n};"),
+        ("struct A {\n    float x,\n    // never write this one, it is checked\n    y;\n};", vec![ty(4, 4, "y", "int", Refuse)], "struct A {\n    float x;\n    // never write this one, it is checked\n    int y;\n};"),
+        ("struct A {\n    float x,\n    // never write this one, it is checked\n    y;\n};", vec![ty(0, 4, "x", "int", Refuse)], "struct A {\n    int x;\n    // never write this one, it is checked\n    float y;\n};"),
+        ("struct A {\n    int /* both */ a, b;\n};", vec![ty(0, 4, "a", "float", Refuse), ty(4, 4, "b", "float", Refuse)], "struct A {\n    /* both */ float a;\n    float b;\n};"),
+        ("struct A {\n    int a // one\n    , b;\n};", vec![ty(4, 4, "b", "float", Refuse)], "struct A {\n    // one\n    int a;\n    float b;\n};"),
+        ("struct A { int a; int b, /* c */ c; int d; };", vec![ty(4, 4, "b", "float", Refuse)], "struct A { int a; float b;\n    int /* c */ c; int d; };"),
+        ("struct A { int a; int /* b */ b, c; int d; };", vec![ty(4, 4, "b", "float", Refuse)], "struct A { int a; \n    /* b */ float b;\n    int c; int d; };"),
+        ("struct A { int a; int /* b */ b; };", vec![ty(4, 4, "b", "float", Refuse)], "struct A { int a; \n/* b */ float b; };"),
+        // One on a line of its own stays even if its field goes.
+        ("struct A {\n    float x,\n    // about y; all of it\n    y; int z;\n};", vec![Op::Remove { from: 4, len: 4 }], "struct A {\n    float x;\n    // about y; all of it\n     int z;\n};"),
+        ("struct A {\n    int z;\n    float x,\n    // about y\n    y; // both\n};", vec![Op::Remove { from: 4, len: 8 }], "struct A {\n    int z;\n    // about y\n};"),
+        ("struct A {\n    int z;\n    float\n    // about y\n    y; /* it */\n};", vec![Op::Unknown { from: 4, len: 4 }], "struct A {\n    int z;\n    // about y\n    BYTE unknown_4[4];\n};"),
+    ];
+    all_same(cases.iter().map(|(source, ops, want)| (format!("{source:?} {ops:?}"), text(source, "A", ops), want.to_string())));
+}
+
+/// Packing is for the class alone, not for what it only points to.
+#[test]
+fn a_structure_behind_a_pointer_keeps_its_layout() {
+    let ins = |at, len| Op::Insert { at, len };
+    let cases: Vec<(&str, Vec<Op>, &str)> = vec![
+        ("struct A {\n    char a;\n    struct Node { char c; int x; } *list;\n    int hp;\n};\n", vec![ins(0, 1)], "#pragma pack(push, 1)\nstruct A {\n    BYTE unknown_0[1];\n    char a;\n    BYTE unknown_2[7];\n    struct __declspec(align(4)) Node { char c;\n        BYTE unknown_1[3];\n        int x; } *list;\n    int hp;\n    BYTE unknown_15[4];\n};\n#pragma pack(pop)\n"),
+        ("struct A {\n    char a;\n    struct {\n        double y;\n        char x;\n    } *p[2];\n};\n", vec![ins(1, 1)], "#pragma pack(push, 1)\nstruct A {\n    char a;\n    BYTE unknown_1[8];\n    struct __declspec(align(8)) {\n        double y;\n        char x;\n        BYTE unknown_9[7];\n    } *p[2];\n};\n#pragma pack(pop)\n"),
+        // One in the other, and one that somebody else holds.
+        ("struct A {\n    int a;\n    struct {\n        char c;\n        struct { char d; short e; } *q;\n    } *p;\n};\n", vec![ins(4, 1)], "#pragma pack(push, 1)\nstruct A {\n    int a;\n    BYTE unknown_4[5];\n    struct __declspec(align(8)) {\n        char c;\n        BYTE unknown_1[7];\n        struct __declspec(align(2)) { char d;\n            BYTE unknown_1[1];\n            short e; } *q;\n    } *p;\n};\n#pragma pack(pop)\n"),
+        ("struct A {\n    int a;\n    struct Pos { int x; } pos;\n};\nstruct P { char c; A a; };\n", vec![ins(4, 1)], "#pragma pack(push, 1)\nstruct A {\n    int a;\n    BYTE unknown_4[1];\n    struct Pos { int x; } pos;\n};\n#pragma pack(pop)\nstruct P { char c; A a; };\n"),
+        ("struct A {\n    int a;\n    struct Pos { int x; } pos;\n};\ntypedef Pos PP[2];\nstruct P { char c; PP p; };\n", vec![ins(4, 1)], "refused: Changing this would move other fields. Nothing was changed"),
+        ("struct A {\n    int a;\n    struct Pos { int x; } pos;\n};\nstruct P { char c; Pos p; };\n", vec![ins(4, 1)], "refused: Changing this would move other fields. Nothing was changed"),
+    ];
+    all_same(cases.iter().map(|(source, ops, want)| (format!("{source:?} {ops:?}"), text(source, "A", ops), want.to_string())));
+}
+
+/// The parser here does not pack bases and the table, compilers do. The numbers are those of `cl.exe`,
+/// see `a_compiler_agrees`.
+#[test]
+fn a_packed_class_with_a_base_says_its_alignment() {
+    let source = "struct B { double x; };\nstruct A : B {\n    int a;\n    int b;\n};\nstruct P { char c; A d; };\n";
+    let a = change(source, "A", &[Op::Insert { at: 8, len: 1 }, Op::Insert { at: 0xD, len: 7 }]).unwrap();
+    assert_eq!(&**a.new.source(), "struct B { double x; };\n#pragma pack(push, 1)\nstruct __declspec(align(8)) A : B {\n    BYTE unknown_8[1];\n    int a;\n    BYTE unknown_D[7];\n    int b;\n};\n#pragma pack(pop)\nstruct P { char c; A d; };\n");
+    assert_eq!(shown(&a.new.class("P").unwrap()), "0:1 c, 1:7 -, 8:18 d");
+    // Between two bases a compiler would leave no hole any more.
+    let source = "struct B { int x; };\nstruct C { double y; };\nstruct A : B, C {\n    int a;\n    int b;\n};\n";
+    assert_eq!(text(source, "A", &[Op::Insert { at: 0x10, len: 1 }, Op::Insert { at: 0x15, len: 7 }]), "refused: Changing this would move other fields. Nothing was changed");
+}
+
+#[test]
+fn nothing_comes_behind_an_array_of_any_length() {
+    use Over::*;
+    let source = "struct A {\n    int n;\n    char data[];\n};\n";
+    let late = "struct A {\n    double d;\n    char c;\n    char data[];\n};\n";
+    let cases: Vec<(&str, Vec<Op>, &str)> = vec![
+        (source, vec![ty(4, 0, "", "float", Refuse)], "refused: This would cover data at +4"),
+        (source, vec![Op::Fields(vec![New { offset: 4, ty: "int".into(), name: "x".into(), comment: "".into() }])], "refused: This would cover data at +4"),
+        (source, vec![ty(4, 0, "", "float", Shift)], "struct A {\n    int n;\n    float field_4;\n    char data[];\n};\n"),
+        (source, vec![ty(4, 0, "", "float", Cover)], "struct A {\n    int n;\n    float field_4;\n};\n"),
+        (source, vec![ty(4, 0, "data", "char[4]", Refuse)], "struct A {\n    int n;\n    char data[4];\n};\n"),
+        (source, vec![Op::Insert { at: 4, len: 4 }], "struct A {\n    int n;\n    BYTE unknown_4[4];\n    char data[];\n};\n"),
+        (source, vec![ty(8, 0, "", "float", Refuse)], "refused: This would cover data at +4"),
+        (late, vec![Op::Insert { at: 0x10, len: 4 }], "refused: This would cover data at +9"),
+        (late, vec![ty(0xC, 4, "", "int", Refuse)], "refused: This would cover data at +9"),
+        // The bytes behind it are there because of the alignment, which packing must not take away.
+        ("struct A {\n    char a;\n    int b;\n    char c;\n    char data[];\n};\n", vec![Op::Insert { at: 4, len: 1 }, Op::Remove { from: 0xC, len: 1 }], "#pragma pack(push, 1)\nstruct __declspec(align(4)) A {\n    char a;\n    BYTE unknown_1[4];\n    int b;\n    char c;\n    char data[];\n};\n#pragma pack(pop)\n"),
+        (late, vec![Op::Resize(9)], "#pragma pack(push, 1)\nstruct A {\n    double d;\n    char c;\n    char data[];\n};\n#pragma pack(pop)\n"),
+        (late, vec![Op::Resize(8)], "refused: c at +8 would be lost. Remove it first"),
+        (late, vec![Op::Resize(12), Op::Insert { at: 0, len: 1 }], "refused: Changing this would move other fields. Nothing was changed"),
+        (late, vec![Op::Rename { at: at(8, 1, "c"), name: "e".into() }], "struct A {\n    double d;\n    char e;\n    char data[];\n};\n"),
+        // A length that is a field is no C, so whoever wrote this knows what comes behind it.
+        ("struct A {\n    int n;\n    char x[n];\n    int m;\n};\n", vec![Op::Insert { at: 8, len: 4 }], "struct A {\n    int n;\n    char x[n];\n    int m;\n    BYTE unknown_8[4];\n};\n"),
+    ];
+    all_same(cases.iter().map(|(source, ops, want)| (format!("{source:?} {ops:?}"), text(source, "A", ops), want.to_string())));
+}
+
 #[test]
 fn others_stay_where_they_are() {
     // `P` could move closer to what is in front of it once `A` holds nothing that needs the alignment.
@@ -358,6 +442,59 @@ fn classes_come_and_go() {
     assert_eq!(amend::free_name(&b.new, "Class_1"), "Class_1");
     assert_eq!(amend::free_name(&amend::create(&b.new, "Class_1", 8).unwrap().new, "Class_1"), "Class_2");
     assert_eq!(amend::free_name(&b.new, "std::pair<int,char *>"), "std_pair_int_char");
+}
+
+/// Where the end of the text is in the middle of something, what is added there is not read.
+#[test]
+fn what_is_added_is_read() {
+    for (open, add) in ["int x; /* notes", "int x;\n#if 0\n", "int x;\n#if 0\nint y;"].into_iter().flat_map(|o| ["typedef int HP;", "typedef int HP, *PHP;", "#define HP 4", "struct HP { int a; };", "enum { HP };", "typedef struct HP HP;"].map(|a| (o, a))) {
+        match amend::append(&yours(open), add) {
+            Ok(a) => {
+                assert!(a.new.source().starts_with(add), "{:?}", a.new.source());
+                assert!(add.contains("HP HP") || add.contains("define") || add.contains("enum") || a.new.types().get("HP").is_some(), "{:?}", a.new.source());
+            }
+            Err(e) => println!("{open:?} {add:?}: {e}"),
+        }
+    }
+    let good = |source: &str, add: &str| amend::append(&yours(source), add).map(|a| a.new.source().to_string()).map_err(|e| e.to_string());
+    assert_eq!(good("int x; /* notes", "typedef int HP;").as_deref(), Ok("typedef int HP;\n\nint x; /* notes"));
+    assert_eq!(good("int x;\n#if 0\n", "typedef int HP;").as_deref(), Ok("typedef int HP;\n\nint x;\n#if 0\n"));
+    // What is there for others of its own words is no reason to refuse.
+    for add in ["typedef struct Foo Foo;", "struct Foo;", "#define N 4", "enum { ON, OFF };", "#ifdef NO\ntypedef int A;\n#else\ntypedef short B;\n#endif", "typedef int (*F)(int a, char *b), G[4];", "typedef int F(int);"] {
+        assert_eq!(good("int x;\n", add), Ok(format!("int x;\n\n{add}\n")));
+    }
+    assert!(good("int x;\n", "/* typedef int HP;").is_err());
+}
+
+/// Two types must not become one, since nobody could tell them apart afterwards.
+#[test]
+fn a_name_that_means_something_else_is_not_taken() {
+    let known = Types { libs: vec![win32::lib(8)] };
+    let read = |s: &str| Yours::read(s, &known, 8);
+    let said = |r: Result<Amended, Refusal>| r.err().map_or("done".into(), |e| e.to_string());
+    let y = read("struct A { Enemy *e; struct Player *p; };\nstruct Player { int a; };");
+    assert_eq!(said(amend::rename(&y, "Player", "Enemy")), "Your types use another Enemy already");
+    // A class for what is only pointed to is what people make.
+    assert_eq!(said(amend::create(&y, "Enemy", 8)), "done");
+    let y = read("struct A { POINT p; int k; };\nstruct Vec { float x, y; };");
+    assert_eq!(said(amend::rename(&y, "Vec", "POINT")), "Your types use another POINT already");
+    assert_eq!(said(amend::create(&y, "POINT", 8)), "Your types use another POINT already");
+    assert_eq!(said(amend::append(&y, "typedef struct { float x, y; } POINT;")), "Your types use another POINT already");
+    assert_eq!(said(amend::create(&read("struct A { int POINT; };"), "POINT", 8)), "done");
+    // Macros are something else for C, whatever they are used for.
+    let y = read("#define COUNT 4\n#  define MAX(a, b) a\n#define E Enemy\nstruct A { int n; WORD x[COUNT]; BYTE unknown_C[4]; };");
+    let ren = |name: &str| said(amend::amend(&y, "A", &[Op::Rename { at: at(0, 4, "n"), name: name.into() }], &Expect::default()));
+    assert_eq!((ren("COUNT"), ren("MAX"), ren("Count")), ("A #define is called COUNT".into(), "A #define is called MAX".into(), "done".into()));
+    assert_eq!(said(amend::amend(&y, "A", &[Op::Fields(vec![New { offset: 0xC, ty: "int".into(), name: "COUNT".into(), comment: "".into() }])], &Expect::default())), "A #define is called COUNT");
+    assert_eq!((said(amend::rename(&y, "A", "COUNT")), said(amend::create(&y, "MAX", 8))), ("A #define is called COUNT".into(), "A #define is called MAX".into()));
+    assert_eq!(amend::free_name(&y, "COUNT"), "COUNT_2");
+    assert_eq!(said(amend::rename(&y, "A", "Enemy")), "A #define uses Enemy. Change it in the text");
+    // There and back is the same text.
+    let source = "struct A { struct Player *p; int Hero; void (*f)(Player *Hero); };\nstruct Player { int a; };\nenum E { Boss };";
+    for name in ["Hero", "Boss", "Fresh"] {
+        let there = amend::rename(&read(source), "Player", name).unwrap();
+        assert_eq!(&**amend::rename(&there.new, name, "Player").unwrap().new.source(), source, "{name}");
+    }
 }
 
 #[test]
@@ -448,22 +585,27 @@ fn made(s: &mut u32) -> String {
     let end = ["\n", "\r\n"][next(s, 2) as usize];
     let room = ["    ", "\t", " "][next(s, 3) as usize];
     let mut out = format!("// Notes: struct A {{ int x; }};{end}struct Small {{ int a, b; char c; }};{end}");
-    let packed = next(s, 5) == 0;
+    let form = next(s, 5);
+    // Of a base that is packed already this parser and compilers think differently.
+    let packed = form < 3 && next(s, 5) == 0;
     if packed {
         out += &format!("#pragma pack(push, 1){end}");
     }
-    let form = next(s, 3);
-    out += ["struct A {", "typedef struct _A {", "typedef struct A {"][form as usize];
+    out += ["struct A {", "typedef struct _A {", "typedef struct A {", "struct A : Small {", "class A { public: virtual void f();"][form as usize];
     let line = next(s, 6) == 0;
     out += if line { " " } else { end };
     for i in 0..1 + next(s, 9) {
-        let mut said = match next(s, 9) {
+        let mut said = match next(s, 13) {
             0 => format!("BYTE unknown_n{i}[{}];", 1 + next(s, 16)),
             1 => format!("int a{i}, *b{i};"),
             2 => format!("int a{i} : 3, b{i} : 9;"),
             3 => format!("struct {{ char x; {} y; }} n{i};", ["int", "double"][next(s, 2) as usize]),
             4 => format!("union {{ int u{i}; float v{i}; }};"),
             5 => format!("void (*f{i})(int, char *);"),
+            6 => format!("struct {{ char x; {} y; }} *n{i};", ["int", "double"][next(s, 2) as usize]),
+            7 => format!("struct Node{i} {{ char x; struct {{ short z; int y; }} *q; }} *n{i};"),
+            8 => format!("int a{i}, /* in{i} */ *b{i};"),
+            9 if !line => format!("int a{i}, // c{i}a{end}{room}  // own {i}{end}{room}  b{i};"),
             _ => {
                 let t = TYPES[next(s, 9) as usize].0;
                 t.strip_suffix("[3]").map_or_else(|| format!("{t} f{i};"), |t| format!("{t} f{i}[3];"))
@@ -471,20 +613,24 @@ fn made(s: &mut u32) -> String {
         };
         said = said.replace("unknown_n", "pad_n");
         if line {
-            out += &format!("{said}{}", [" ", " /* c */ "][next(s, 2) as usize]);
+            out += &format!("{said}{}", [" ".to_string(), format!(" /* c{i}. */ ")][next(s, 2) as usize]);
             continue;
         }
         if next(s, 5) == 0 {
             out += &format!("{room}// above {i}{end}");
         }
-        out += &format!("{room}{said}{}{end}", ["", " // c", " /* c */", "  "][next(s, 4) as usize]);
+        out += &format!("{room}{said}{}{end}", ["".to_string(), format!(" // c{i}."), format!(" /* c{i}. */"), "  ".into()][next(s, 4) as usize]);
     }
-    out += ["};", "} A;", "} A, *PA;"][form as usize];
+    let open = next(s, 6) == 0;
+    if open {
+        out += &format!("{}char data[];{}", if line { "" } else { room }, if line { " " } else { end });
+    }
+    out += ["};", "} A;", "} A, *PA;", "};", "};"][form as usize];
     out += end;
     if packed {
         out += &format!("#pragma pack(pop){end}");
     }
-    out += &["".to_string(), format!("struct P {{ char c; A a; int d; }};{end}"), format!("struct P {{ A *a; }};{end}")][next(s, 3) as usize];
+    out += &["".to_string(), format!("struct P {{ char c; A a; int d; }};{end}"), format!("struct P {{ A *a; }};{end}")][if open { 2 } else { next(s, 3) as usize }];
     out + "struct Broken { Nope x; };" + ["", end][next(s, 2) as usize]
 }
 
@@ -493,6 +639,10 @@ fn worked_out(c: &Class, op: &Op) -> Option<Laid> {
     let (mut f, mut size) = laid(c);
     let first = c.pieces.iter().filter(|p| p.what != What::Gap && p.what != What::Unknown);
     let cut = |at: u32| first.clone().any(|p| p.offset < at && p.offset + p.size > at);
+    // Bases and the table stay in front.
+    let low = first.clone().filter(|p| p.what != What::Field).map(|p| p.offset + p.size).max().unwrap_or(0);
+    // Nothing comes behind an array of any length.
+    let open = f.iter().find(|x| x.1 == 0).map_or(u32::MAX, |x| x.0);
     let shift = |f: &mut Vec<(u32, u32, String)>, from: u32, by: i64| {
         for x in f.iter_mut().filter(|x| x.0 >= from) {
             let new = (x.0 as i64 + by) as u32;
@@ -504,7 +654,7 @@ fn worked_out(c: &Class, op: &Op) -> Option<Laid> {
     };
     match op {
         Op::Insert { at, len } => {
-            if *at > size || cut(*at) {
+            if *at > size || cut(*at) || *at < low || *at > open {
                 return None;
             }
             shift(&mut f, *at, *len as i64);
@@ -512,24 +662,25 @@ fn worked_out(c: &Class, op: &Op) -> Option<Laid> {
         }
         Op::Remove { from, len } => {
             let end = (from + len).min(size);
-            if *from >= size || cut(*from) || cut(end) || *from == 0 && end == size {
+            if *from >= size || cut(*from) || cut(end) || *from == 0 && end == size || *from < low {
                 return None;
             }
-            f.retain(|x| x.0 < *from || x.0 >= end);
+            f.retain(|x| x.0 < *from || x.0 >= end || (x.0, x.1) == (*from, 0));
             shift(&mut f, end, -((end - from) as i64));
             size -= end - from;
         }
         Op::Unknown { from, len } => {
             let end = (from + len).min(size);
-            if *from >= size || cut(*from) || cut(end) {
+            if *from >= size || cut(*from) || cut(end) || *from < low {
                 return None;
             }
-            f.retain(|x| x.0 < *from || x.0 >= end);
+            f.retain(|x| x.0 < *from || x.0 >= end || (x.0, x.1) == (*from, 0));
         }
         Op::Resize(n) => {
-            if *n == 0 || f.iter().any(|x| x.0 + x.1 > *n) {
+            if *n == 0 || f.iter().any(|x| x.0 + x.1 > *n && (x.0, x.1) != (size, 0)) || *n < low || *n > size && open < size {
                 return None;
             }
+            shift(&mut f, size, *n as i64 - size as i64);
             size = *n;
         }
         Op::Rename { at, name } => f.iter_mut().find(|x| x.2 == at.name)?.2 = name.clone(),
@@ -537,6 +688,7 @@ fn worked_out(c: &Class, op: &Op) -> Option<Laid> {
         Op::Type { at, ty, over } => {
             let n = TYPES.iter().find(|t| t.0 == ty)?.1;
             let i = f.iter().position(|x| x.2 == at.name)?;
+            let mut own = f.remove(i);
             if n > at.len && f.iter().any(|x| x.0 >= at.offset + at.len && x.0 < at.offset + n) {
                 match over {
                     Over::Refuse => return None,
@@ -547,7 +699,8 @@ fn worked_out(c: &Class, op: &Op) -> Option<Laid> {
                     }
                 }
             }
-            f[i].1 = n;
+            own.1 = n;
+            f.insert(i, own);
             // Where it grows by itself, it ends where C ends it, which the test takes as it is.
             if at.offset + n > size {
                 size = u32::MAX;
@@ -563,6 +716,99 @@ fn unpacked(text: &str) -> String {
     text.replace("#pragma pack(push, 1)\r\n", "").replace("#pragma pack(push, 1)\n", "").replace("\r\n#pragma pack(pop)", "").replace("\n#pragma pack(pop)", "")
 }
 
+/// The class `A` and something to do with it.
+fn any_op(y: &Yours, case: u32, step: u32, s: &mut u32) -> (std::sync::Arc<Class>, Op) {
+    let c = y.class("A").unwrap_or_else(|e| panic!("{e}\n{}", y.source()));
+    assert_eq!(c.locked, None, "{}", y.source());
+    let fields: Vec<&Piece> = c.pieces.iter().filter(|p| p.what == What::Field && !p.name.is_empty()).collect();
+    // Mostly at the ends of pieces, else nearly everything would be refused.
+    let place = |s: &mut u32| if next(s, 4) == 0 { next(s, c.size + 2) } else { c.pieces[next(s, c.pieces.len() as u32) as usize].offset };
+    let row = |s: &mut u32| fields.get(next(s, fields.len().max(1) as u32) as usize).map(|p| at(p.offset, p.size, &p.name));
+    let from = place(s);
+    let op = match (next(s, 9), row(s)) {
+        (0, _) => Op::Insert { at: from, len: 1 + next(s, 24) },
+        (1, _) => Op::Remove { from, len: 1 + next(s, 24) },
+        (2, _) => Op::Remove { from, len: place(s).saturating_sub(from).max(1) },
+        (3, _) => Op::Unknown { from, len: place(s).saturating_sub(from).max(1) },
+        (4, _) => Op::Resize(place(s) + next(s, 24)),
+        (5, Some(at)) => Op::Rename { at, name: format!("r{case}_{step}") },
+        (6, Some(at)) => Op::Comment { at, text: ["", "new", "*/ int evil; /*", "end \\"][next(s, 4) as usize].into() },
+        (_, Some(at)) if fields.iter().any(|p| p.name == at.name && p.bits.is_none()) => Op::Type { at, ty: TYPES[next(s, 9) as usize].0.into(), over: [Over::Refuse, Over::Cover, Over::Shift][next(s, 3) as usize] },
+        _ => Op::Insert { at: from, len: 8 },
+    };
+    (c, op)
+}
+
+/// The type at the end of pointers and arrays.
+fn led_to<'a>(y: &'a Yours, ty: &Type) -> Option<&'a Def> {
+    match ty {
+        Type::Pointer(t) | Type::Array(t, _) => led_to(y, t),
+        Type::Named(n) => y.types().get(n),
+        _ => None,
+    }
+}
+
+/// Where everything is in a type, without the bytes that a change may write out.
+fn places(d: &Def) -> (u32, u32, Vec<(u32, String)>) {
+    let fields = match &d.kind {
+        Kind::Struct(f) | Kind::Union(f) => f.iter().filter(|f| !f.name.starts_with("unknown_")).map(|f| (f.offset, f.name.to_string())).collect(),
+        _ => vec![],
+    };
+    (d.size, d.align, fields)
+}
+
+/// That nothing outside of the class is different, nor what it points to, nor a comment that is not
+/// about something that went away.
+fn nothing_else(y: &Yours, a: &Amended, op: &Op, want: &Laid) -> Result<(), String> {
+    let (c, new) = (y.class("A").unwrap(), a.new.class("A").unwrap());
+    let own = |n: &str| matches!(n, "A" | "_A" | "PA") || n.contains("::") || n.starts_with("Node");
+    for d in y.types().libs[0].defs.iter().filter(|d| !own(&d.name) && !matches!(d.kind, Kind::Alias(_)) && !a.also.iter().any(|n| **n == *d.name)) {
+        let is = a.new.types().get(&d.name).map(places);
+        if is != Some(places(d)) {
+            return Err(format!("{} was {:?} and is {is:?}", d.name, places(d)));
+        }
+    }
+    let kept = |name: &str| if let Op::Rename { at, name: to } = op && at.name == name { Some(to.clone()) } else { want.0.iter().any(|x| x.2 == name).then(|| name.into()) };
+    let typed = |name: &str| matches!(op, Op::Type { at, .. } if at.name == name);
+    let source = &a.new.source()[new.range.clone()];
+    for p in c.pieces.iter().filter(|p| p.what == What::Field && !p.name.is_empty()) {
+        let Some(q) = kept(&p.name).and_then(|n| new.pieces.iter().find(|q| q.name == n)) else { continue };
+        if let Some(d) = led_to(y, &p.ty).filter(|d| !typed(&p.name) && d.name.starts_with(['N', 'A']) && &*d.name != "A" && matches!(p.ty, Type::Pointer(_))) {
+            let is = led_to(&a.new, &q.ty).map(places);
+            if is != Some(places(d)) {
+                return Err(format!("what {} leads to was {:?} and is {is:?}", p.name, places(d)));
+            }
+        }
+        if !q.comment.contains(&p.comment) && !matches!(op, Op::Comment { .. }) {
+            return Err(format!("{:?} of {} is {:?}", p.comment, p.name, q.comment));
+        }
+    }
+    let gone = match op {
+        Op::Remove { from, len } => *from..from + len,
+        Op::Resize(n) => *n..u32::MAX,
+        _ => 0..0,
+    };
+    for p in c.pieces.iter().filter(|p| p.what == What::Unknown && (gone.is_empty() || p.offset + p.size <= gone.start || p.offset >= gone.end)) {
+        if !source.contains(&p.comment) {
+            return Err(format!("{:?} of {} is gone", p.comment, p.name));
+        }
+    }
+    // Those on lines of their own, and those inside of a statement, which are in front of what they are about.
+    let old = &y.source()[c.range.clone()];
+    for (i, _) in old.match_indices("/* in") {
+        let (said, rest) = old[i..].split_at(old[i..].find("*/").unwrap() + 2);
+        let about = rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').find(|w| !w.is_empty() && c.pieces.iter().any(|p| p.name == *w));
+        if about.is_some_and(|n| kept(n).is_some()) && !source.contains(said) {
+            return Err(format!("{said} is gone"));
+        }
+    }
+    let lines = |s: &str| s.lines().map(|l| l.trim().to_string()).filter(|l| l.starts_with("// above") || l.starts_with("// own")).collect::<Vec<_>>();
+    if lines(old) != lines(source) {
+        return Err(format!("{:?} are {:?}", lines(old), lines(source)));
+    }
+    Ok(())
+}
+
 #[test]
 fn any_change_gives_what_the_arithmetic_says() {
     let (mut done, mut refused, mut stuck) = (0, 0, vec![]);
@@ -571,31 +817,15 @@ fn any_change_gives_what_the_arithmetic_says() {
         let source = made(&mut seed);
         let mut y = yours(&source);
         for step in 0..1 + next(&mut seed, 4) {
-            let c = y.class("A").unwrap_or_else(|e| panic!("{e}\n{}", y.source()));
-            assert_eq!(c.locked, None, "{}", y.source());
-            let s = &mut seed;
-            let fields: Vec<&Piece> = c.pieces.iter().filter(|p| p.what == What::Field && !p.name.is_empty()).collect();
-            // Mostly at the ends of pieces, else nearly everything would be refused.
-            let place = |s: &mut u32| if next(s, 4) == 0 { next(s, c.size + 2) } else { c.pieces[next(s, c.pieces.len() as u32) as usize].offset };
-            let row = |s: &mut u32| fields.get(next(s, fields.len().max(1) as u32) as usize).map(|p| at(p.offset, p.size, &p.name));
-            let from = place(s);
-            let op = match (next(s, 9), row(s)) {
-                (0, _) => Op::Insert { at: from, len: 1 + next(s, 24) },
-                (1, _) => Op::Remove { from, len: 1 + next(s, 24) },
-                (2, _) => Op::Remove { from, len: place(s).saturating_sub(from).max(1) },
-                (3, _) => Op::Unknown { from, len: place(s).saturating_sub(from).max(1) },
-                (4, _) => Op::Resize(place(s) + next(s, 24)),
-                (5, Some(at)) => Op::Rename { at, name: format!("r{case}_{step}") },
-                (6, Some(at)) => Op::Comment { at, text: ["", "new", "*/ int evil; /*", "end \\"][next(s, 4) as usize].into() },
-                (_, Some(at)) if fields.iter().any(|p| p.name == at.name && p.bits.is_none()) => Op::Type { at, ty: TYPES[next(s, 9) as usize].0.into(), over: [Over::Refuse, Over::Cover, Over::Shift][next(s, 3) as usize] },
-                _ => Op::Insert { at: from, len: 8 },
-            };
+            let (c, op) = any_op(&y, case, step, &mut seed);
             let want = worked_out(&c, &op);
             let told = || format!("case {case}, {op:?}\n{}", y.source());
             let a = match amend::amend(&y, "A", std::slice::from_ref(&op), &Expect::default()) {
                 Ok(a) => a,
                 Err(e) => {
-                    if want.is_some() {
+                    // One that has a base is as large as its alignment wants, which nothing lowers.
+                    let odd = c.pieces.iter().any(|p| matches!(p.what, What::Base | What::Table)) && want.as_ref().is_some_and(|w| !w.1.is_multiple_of(c.align));
+                    if want.is_some() && !odd {
                         stuck.push(format!("{e}: {}", told()));
                     }
                     refused += 1;
@@ -611,8 +841,8 @@ fn any_change_gives_what_the_arithmetic_says() {
             let (old, now) = (unpacked(&y.source()[..c.range.start]), unpacked(&a.new.source()[..new.range.start]));
             assert_eq!(old, now, "{}", told());
             assert_eq!(unpacked(&y.source()[c.range.end..]).trim_start(), unpacked(&a.new.source()[new.range.end..]).trim_start(), "{}", told());
-            for l in y.source().lines().filter(|l| l.trim().starts_with("// above")) {
-                assert!(a.new.source().lines().any(|n| n == l), "{l}: {}\n{}", told(), a.new.source());
+            if let Err(e) = nothing_else(&y, &a, &op, &want) {
+                panic!("{e}: {}\n{}", told(), a.new.source());
             }
             assert_eq!(y.source().contains('\r'), a.new.source().replace("\r\n", "").contains('\n') ^ true && a.new.source().contains('\r'), "{}\n{:?}", told(), a.new.source());
             for name in ["Small", "P"] {
@@ -644,6 +874,75 @@ fn any_change_gives_what_the_arithmetic_says() {
     assert!(done > 2000 && stuck.len() * 50 < done, "{done} {}", stuck.len());
 }
 
+/// What stands in the text afterwards means the same to the compiler of Microsoft, packing and all.
+#[test]
+fn a_compiler_agrees() {
+    let Some(mut cl) = cc::windows_registry::find("x86_64-pc-windows-msvc", "cl.exe") else { return eprintln!("NOT TESTED: no cl.exe") };
+    let mut all = String::from("#include <stddef.h>\ntypedef unsigned char BYTE;\n");
+    let mut check = |space: String, y: &Yours, names: &[&str]| {
+        all += &format!("namespace {space} {{\n{}\n", y.source().replace("struct Broken { Nope x; };", ""));
+        for name in names {
+            let Ok(c) = y.class(name) else { continue };
+            all += &format!("static_assert(sizeof({name}) == {} && __alignof({name}) == {}, \"{name}\");\n", c.size, c.align);
+            for p in c.pieces.iter().filter(|p| p.what == What::Field && !p.name.is_empty() && p.bits.is_none()) {
+                all += &format!("static_assert(offsetof({name}, {}) == {}, \"{name}.{}\");\n", p.name, p.offset, p.name);
+                for q in p.inner.iter().filter(|q| q.what == What::Field) {
+                    all += &format!("static_assert(offsetof({name}, {}.{}) == {}, \"{name}.{}.{}\");\n", p.name, q.name, q.offset, p.name, q.name);
+                }
+                if let Some(d) = led_to(y, &p.ty).filter(|d| matches!(p.ty, Type::Pointer(_)) && d.name.starts_with(['N', 'A']) && &*d.name != "A") {
+                    all += &format!("static_assert(sizeof(*{name}::{}) == {} && __alignof(decltype(*{name}::{})) == {}, \"*{name}.{}\");\n", p.name, d.size, p.name, d.align, p.name);
+                }
+            }
+        }
+        all += "}\n";
+    };
+    let base = "struct B { double x; };\nstruct A : B {\n    int a;\n    int b;\n};\nstruct P { char c; A d; };\n";
+    let table = "class A { public: virtual void f();\n    int a;\n    int b;\n};\nstruct P { char c; A d; };\n";
+    for (i, source) in [base, table].into_iter().enumerate() {
+        let a = change(source, "A", &[Op::Insert { at: 8, len: 1 }, Op::Insert { at: 0xD, len: 7 }]).unwrap();
+        assert!(a.new.source().contains("pack(push, 1)"));
+        check(format!("made{i}"), &a.new, &["A", "P"]);
+    }
+    // A few that are rare: what a pointer leads to in what a pointer leads to, and an end that alignment makes.
+    let deep = "struct A {\n    char a;\n    int b;\n    union { char k[5]; struct { char x; double y; } *u; } *p;\n    struct Node { char x; struct { short z; int y; } *q; Node *next; } *n[2];\n    char c;\n    char data[];\n};\n";
+    let a = change(deep, "A", &[Op::Insert { at: 4, len: 1 }, Op::Remove { from: 0x28, len: 1 }]).unwrap();
+    assert!(a.new.source().contains("pack(push, 1)"), "{}", a.new.source());
+    check("deep".into(), &a.new, &["A"]);
+    let (mut n, mut packed) = (0, 0);
+    for case in 0..600 {
+        let mut seed = 90_000 + case;
+        let mut y = yours(&made(&mut seed));
+        let before = y.source().matches("pack(push").count();
+        for step in 0..3 {
+            let (_, op) = any_op(&y, case, step, &mut seed);
+            if let Ok(a) = amend::amend(&y, "A", &[op], &Expect::default()) {
+                y = a.new;
+            }
+        }
+        // An array of any length alone is no class for it.
+        if y.class("A").unwrap().pieces.iter().filter(|p| p.what != What::Gap).all(|p| p.size == 0) {
+            continue;
+        }
+        n += 1;
+        packed += (y.source().matches("pack(push").count() > before) as u32;
+        check(format!("c{case}"), &y, &["A", "P", "Small"]);
+    }
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("amend-{}.cpp", std::process::id()));
+    std::fs::write(&path, &all).unwrap();
+    let out = cl.args(["/nologo", "/Zs", "/W0", "/std:c++17", "/permissive-"]).arg(&path).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = all.lines().collect();
+    let first: Vec<String> = said.lines().filter(|l| l.contains("error")).take(12).map(|l| {
+        let at: usize = l.split(['(', ')']).nth(1).and_then(|n| n.split(',').next()?.parse().ok()).unwrap_or(1);
+        let from = (0..at.min(lines.len())).rev().find(|&i| lines[i].starts_with("namespace")).unwrap_or(0);
+        format!("{l}\n{}", lines[from..at.min(lines.len())].join("\n"))
+    }).collect();
+    let _ = std::fs::remove_file(&path);
+    println!("{n} texts compiled, {packed} of them packed by a change");
+    assert!(out.status.success(), "{}\n{said:.300}", first.join("\n\n"));
+    assert!(packed > 50);
+}
+
 /// All that can be asked of a text, whatever it is.
 fn worn_out(source: &str) -> usize {
     let mut done = 0;
@@ -658,6 +957,18 @@ fn worn_out(source: &str) -> usize {
                 let row = at(p.offset, p.size, &p.name);
                 ops.push(vec![Op::Type { at: row.clone(), ty: "int".into(), over: Over::Cover }]);
                 ops.push(vec![Op::Rename { at: row.clone(), name: "fresh".into() }, Op::Comment { at: at(p.offset, p.size, "fresh"), text: "x".into() }]);
+            }
+            // Places that no class has.
+            for (o, len) in [(u32::MAX, 0), (u32::MAX, u32::MAX), (0, u32::MAX), (c.size, u32::MAX), (1 << 31, 1), (u32::MAX - 1, 4)] {
+                let at = |name: &str| At { offset: o, len, name: name.into() };
+                let first = c.pieces.first().map_or("", |p| &p.name);
+                let all = [Op::Insert { at: o, len }, Op::Remove { from: o, len }, Op::Unknown { from: o, len }, Op::Resize(o), Op::Resize(len), Op::Fields(vec![New { offset: o, ty: "int".into(), name: "x".into(), comment: "y".into() }])];
+                let rows = ["", first].into_iter().flat_map(|n| [Op::Comment { at: at(n), text: "x".into() }, Op::Rename { at: at(n), name: "x".into() }].into_iter().chain([Over::Refuse, Over::Cover, Over::Shift].map(|over| Op::Type { at: at(n), ty: "int".into(), over })));
+                for op in all.into_iter().chain(rows) {
+                    // Each is refused or done, and what is done is checked by `amend` itself.
+                    let _ = amend::amend(&y, n, &[op], &Expect { size: None, pieces: vec![] });
+                }
+                assert!(amend::amend(&y, n, &[], &Expect { size: None, pieces: vec![(o, len, "nobody".into())] }).is_err());
             }
             for ops in ops.iter().take(40) {
                 let Ok(a) = amend::amend(&y, n, ops, &Expect::default()) else { continue };
@@ -726,6 +1037,21 @@ fn a_flood_of_braces_is_survived_quickly() {
         let _ = amend::create(&y, "Fresh", 8);
         println!("{what:?} {n} after {:?}", begun.elapsed());
     }
+    // Thousands of names in one statement, and of statements on one line.
+    let names = |n: usize, with: &str| (0..n).map(|i| format!("a{i}{with}")).collect::<String>();
+    let holes = |n: usize, end: &str| (0..n).map(|i| format!("char a{i}; int b{i};{end}")).collect::<String>();
+    for (what, all) in [("names", format!("struct A {{ int {} last; }};", names(10_000, ", "))), ("names with comments", format!("struct A {{ int {} last; }};", names(10_000, ", /* c */ "))), ("names on lines", format!("struct A {{ int {} last; }};", names(10_000, ", // c\n"))), ("pointers", format!("struct A {{ int {} *last; }};", names(10_000, ", *"))), ("holes", format!("struct A {{\n{}}};", holes(5_000, "\n"))), ("holes on one line", format!("struct A {{ {} }};", holes(5_000, " ")))] {
+        let y = yours(&all);
+        let c = y.class("A").unwrap();
+        assert!(c.pieces.len() >= 10_000, "{what}: {}", c.pieces.len());
+        let expect = Expect { size: Some(c.size), pieces: c.pieces.iter().map(|p| (p.offset, p.size, p.name.clone())).collect() };
+        let p = &c.pieces[if what.starts_with("holes") { 0 } else { 5 }];
+        let rename = amend::amend(&y, "A", &[Op::Rename { at: at(p.offset, p.size, &p.name), name: "fresh".into() }], &expect);
+        println!("{what}: {} bytes, renamed after {:?}", all.len(), begun.elapsed());
+        assert!(rename.is_ok());
+        assert!(amend::amend(&y, "A", &[Op::Insert { at: p.offset + p.size, len: 1 }], &expect).is_ok());
+        println!("{what}: packed after {:?}", begun.elapsed());
+    }
     assert!(begun.elapsed().as_secs() < 60, "{:?}", begun.elapsed());
 }
 
@@ -770,6 +1096,26 @@ fn how_long_it_takes() {
         let usual = median(best(&mut || { std::hint::black_box(amend::amend(&y, "Class250", &op, &Expect::default()).unwrap()); }));
         let packs = median(best(&mut || { std::hint::black_box(amend::amend(&y, "Class250", &[Op::Insert { at: 8, len: 1 }], &Expect::default()).unwrap()); }));
         let rename = median(best(&mut || { std::hint::black_box(amend::rename(&y, "Class250", "Hero").unwrap()); }));
+        // One large class of holes, all of its rows chosen at once.
+        let mut large = "struct A {\n".to_string();
+        let mut i = 0;
+        // Nobody reads more than 65536 names in one, holes among them.
+        while large.len() < kb.min(256) * 1024 {
+            large += &format!("    char flag{i}; // set\n    int value{i};\n");
+            i += 1;
+        }
+        large += "};\n";
+        let y = Yours::read(&large, &known, 8);
+        let alone = median(best(&mut || { std::hint::black_box(Yours::read(&large, &known, 8)); }));
+        let apart = median(best(&mut || { std::hint::black_box(Yours::read(&large, &known, 8).class("A").unwrap()); }));
+        let c = y.class("A").unwrap();
+        let expect = Expect { size: Some(c.size), pieces: c.pieces.iter().map(|p| (p.offset, p.size, p.name.clone())).collect() };
+        let one = median(best(&mut || { std::hint::black_box(amend::amend(&y, "A", &[ty(0, 1, "flag0", "bool", Over::Refuse)], &expect).unwrap()); }));
+        let holes = median(best(&mut || { std::hint::black_box(amend::amend(&y, "A", &[Op::Insert { at: 4, len: 1 }], &expect).unwrap()); }));
+        let rows: Vec<Op> = c.pieces.iter().filter(|p| p.size == 4).map(|p| ty(p.offset, 4, &p.name, "float", Over::Refuse)).collect();
+        let all = std::time::Instant::now();
+        amend::amend(&y, "A", &rows, &expect).unwrap();
+        println!("         one class of {} fields: read {:.2} and taken apart {:.2}, one row {:.2} ({:.2}), with packing {:.2} ({:.2}), {} rows at once {:.1}", 2 * i, alone.0, apart.0, one.0, one.1, holes.0, holes.1, rows.len(), all.elapsed().as_secs_f64() * 1000.0);
         println!("{:5} KB: read {:.2} ms (worst {:.2}), amend {:.2} ({:.2}), with packing {:.2} ({:.2}), rename {:.2} ({:.2})", text.len() / 1024, read.0, read.1, usual.0, usual.1, packs.0, packs.1, rename.0, rename.1);
     }
 }

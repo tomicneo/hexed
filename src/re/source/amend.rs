@@ -14,6 +14,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
+    rc::Rc,
     sync::{Arc, OnceLock},
 };
 
@@ -78,6 +79,8 @@ pub struct Yours {
     bodies: Arc<[Body]>,
     /// By the names that the text gives them. Several with one name are a mistake.
     index: Arc<HashMap<Arc<str>, Vec<usize>>>,
+    /// What the text calls a macro, once somebody asks.
+    macros: Arc<OnceLock<HashSet<String>>>,
 }
 
 /// A class in the text.
@@ -104,6 +107,18 @@ struct Node {
     from: Option<(usize, usize)>,
     inner: Vec<Node>,
     union: bool,
+    far: Option<Box<Far<Node>>>,
+}
+
+/// A structure that is spelled out behind a pointer, as in `struct { int x; } *list;`. It is no part of
+/// the bytes of the class, but the packing of the class is its own as well.
+struct Far<T> {
+    parts: Vec<T>,
+    union: bool,
+    size: u32,
+    align: u32,
+    /// Whether all of it could be matched with the text.
+    fine: bool,
 }
 
 /// A statement in the body of a structure.
@@ -233,7 +248,7 @@ impl Yours {
         }
         let lib = Arc::new(lib);
         let types = Types { libs: std::iter::once(lib.clone()).chain(known.libs.iter().cloned()).collect() };
-        Self { source: source.into(), lib, types, problems: problems.into(), bodies: bodies.into(), index: Arc::new(index) }
+        Self { source: source.into(), lib, types, problems: problems.into(), bodies: bodies.into(), index: Arc::new(index), macros: Arc::default() }
     }
 
     pub fn source(&self) -> &Arc<str> {
@@ -257,6 +272,21 @@ impl Yours {
     /// A class by one of its names. One that is locked is there to look at.
     pub fn class(&self, name: &str) -> Result<Arc<Class>, Refusal> {
         self.taken_apart(name).map(|r| r.class.clone())
+    }
+
+    /// Whether a `#define` has this name, so that C reads something else there.
+    fn is_macro(&self, name: &str) -> bool {
+        let find = || {
+            let mut out = HashSet::new();
+            parts(&self.source, |r, _| {
+                let line = self.source[r].trim_start_matches('#').trim_start();
+                if let Some(rest) = line.strip_prefix("define").filter(|r| r.starts_with([' ', '\t'])).map(str::trim_start) {
+                    out.insert(rest[..rest.bytes().take_while(|b| is_word(*b)).count()].to_string());
+                }
+            }, |_, _| {});
+            out
+        };
+        self.macros.get_or_init(find).contains(name)
     }
 
     /// The same types without those of the user.
@@ -342,6 +372,8 @@ impl Yours {
             }
         }
         let first = from.iter().position(Option::is_some).unwrap_or(all.len());
+        // Of the statements with several names, taken apart once for all of them.
+        let mut lists: HashMap<usize, Option<Declarators>> = HashMap::new();
         let mut out: Vec<Node> = Vec::with_capacity(all.len());
         let mut end = 0;
         for (i, f) in all.iter().enumerate() {
@@ -360,29 +392,38 @@ impl Yours {
             *fine &= from[i].is_some() || what != What::Field;
             let mut inner = vec![];
             let mut union = false;
+            let mut far = None;
             let mut decl = 0..0;
             let mut comment = String::new();
             if let Some((s, n)) = from[i] {
                 let stmt = &stmts[s];
                 decl = stmt.range.clone();
-                comment = if stmt.names.len() < 2 { remark(&text[stmt.note.clone()]) } else { declarators(text, stmt).and_then(|d| Some(remark(&text[d.list.get(n)?.1.clone()]))).unwrap_or_default() };
+                comment = if stmt.names.len() < 2 { remark(&text[stmt.note.clone()]) } else { lists.entry(s).or_insert_with(|| declarators(text, stmt)).as_ref().and_then(|d| Some(remark(&text[d.list.get(n)?.1.clone()]))).unwrap_or_default() };
                 if stmt.kind.is_some() {
                     if let Type::Named(n) = leaf(&f.ty) && self.lib.get(n).is_some() {
                         own.insert(n.clone());
                     }
-                    if let (Some(b), Type::Named(n)) = (&stmt.body, element(&f.ty)) && let Some(d) = self.lib.get(n) {
-                        union = matches!(d.kind, Kind::Union(_));
-                        inner = self.nodes(d, &stmt.inner, base + f.offset, inherits(&text[stmt.range.start..b.start]), own, fine);
-                        // Several names have these members in common.
-                        if stmt.names.len() > 1 {
-                            inner.iter_mut().for_each(Node::lock);
+                    if let (Some(b), Type::Named(n)) = (&stmt.body, leaf(&f.ty)) && let Some(d) = self.lib.get(n) {
+                        let cpp = inherits(&text[stmt.range.start..b.start]);
+                        let one = matches!(d.kind, Kind::Union(_));
+                        if matches!(element(&f.ty), Type::Named(_)) {
+                            union = one;
+                            inner = self.nodes(d, &stmt.inner, base + f.offset, cpp, own, fine);
+                            // Several names have these members in common.
+                            if stmt.names.len() > 1 {
+                                inner.iter_mut().for_each(Node::lock);
+                            }
+                        } else {
+                            let mut fine = true;
+                            let parts = self.nodes(d, &stmt.inner, 0, cpp, own, &mut fine);
+                            far = Some(Box::new(Far { parts, union: one, size: d.size, align: d.align, fine }));
                         }
                     }
                 }
             }
             let locked = (what != What::Field && what != What::Unknown || f.name.is_empty() || from[i].is_none() || f.ty == Type::Function).then_some(TEXT);
             let piece = Piece { what, offset: base + f.offset, size, ty: f.ty.clone(), bits: f.bits, name: f.name.to_string(), comment, decl, inner: vec![], locked };
-            out.push(Node { piece, from: from[i], inner, union });
+            out.push(Node { piece, from: from[i], inner, union, far });
         }
         if def.size > end {
             out.push(gap(base + end, def.size - end));
@@ -398,7 +439,7 @@ pub fn others(types: &Types) -> Types {
 
 fn gap(offset: u32, size: u32) -> Node {
     let ty = Type::Array(Box::new(Type::Prim(Prim::Int(1, false))), size);
-    Node { piece: Piece { what: What::Gap, offset, size, ty, bits: None, name: String::new(), comment: String::new(), decl: 0..0, inner: vec![], locked: None }, from: None, inner: vec![], union: false }
+    Node { piece: Piece { what: What::Gap, offset, size, ty, bits: None, name: String::new(), comment: String::new(), decl: 0..0, inner: vec![], locked: None }, from: None, inner: vec![], union: false, far: None }
 }
 
 impl Node {
@@ -455,6 +496,11 @@ fn remark(raw: &str) -> String {
     }
 }
 
+/// Two comments that belong to one field now.
+fn both(a: &str, b: &str) -> String {
+    if a.is_empty() || b.is_empty() || a == b { format!("{}{}", a, if a == b { "" } else { b }) } else { format!("{a}; {b}") }
+}
+
 /// A comment as it can stand on one line and be read back.
 fn clean(text: &str) -> String {
     let mut t: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
@@ -495,7 +541,7 @@ fn declarators(text: &str, stmt: &Stmt) -> Option<Declarators> {
             "," if depth == 0 => {
                 // What stands behind the comma at the end of the line is about the name before it.
                 let n = note(text, t.1.end);
-                let n = if blank(text, n.end) { n } else { t.1.end..t.1.end };
+                let n = if !n.is_empty() && blank(text, n.end) { n } else { t.1.end..t.1.end };
                 list.push((from..t.1.start, n.clone()));
                 let rest = &text[n.end..stmt.range.end];
                 from = n.end + rest.len() - rest.trim_start().len();
@@ -507,9 +553,54 @@ fn declarators(text: &str, stmt: &Stmt) -> Option<Declarators> {
     (list.len() == stmt.names.len()).then_some(Declarators { front, list })
 }
 
-/// Whether nothing follows on the line.
+/// Whether nothing follows on the line. It looks no further than it must, since a line can be long.
 fn blank(text: &str, at: usize) -> bool {
-    text[at..].split('\n').next().unwrap_or("").trim().is_empty()
+    let rest = text[at..].trim_start_matches(|c: char| c != '\n' && c.is_whitespace());
+    rest.is_empty() || rest.starts_with('\n')
+}
+
+/// The comments in a part of a text, each for itself.
+fn comments(text: &str, r: Range<usize>) -> Vec<Range<usize>> {
+    let mut out = vec![];
+    let mut look = |from: usize, to: usize| {
+        let mut at = from;
+        loop {
+            let rest = &text[at..to];
+            at = to - rest.trim_start().len();
+            let rest = &text[at..to];
+            let len = match rest.get(..2) {
+                Some("/*") => rest[2..].find("*/").map_or(rest.len(), |n| n + 4),
+                // A backslash takes the next line along.
+                Some("//") => rest.split_inclusive('\n').scan(true, |on, l| std::mem::replace(on, l.trim_end_matches(['\r', '\n']).ends_with('\\')).then_some(l.len())).sum(),
+                _ => return,
+            };
+            out.push(at..at + rest[..len].trim_end().len());
+            at += len;
+        }
+    };
+    let mut at = r.start;
+    declare::words(&text[r.clone()], |_, w| {
+        look(at, r.start + w.start);
+        at = r.start + w.end;
+    });
+    look(at, r.end);
+    out
+}
+
+/// Whether a comment has its lines for itself.
+fn alone_there(text: &str, c: &Range<usize>) -> bool {
+    indent(text, c.start).is_some() && blank(text, c.end)
+}
+
+/// A part of a declaration without the comments in it.
+fn bare(text: &str, r: Range<usize>) -> String {
+    let all = comments(text, r.clone());
+    if all.is_empty() {
+        return text[r].into();
+    }
+    let ends = std::iter::once(r.start).chain(all.iter().map(|c| c.end));
+    let starts = all.iter().map(|c| c.start).chain([r.end]);
+    ends.zip(starts).map(|(a, b)| text[a..b].trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// Behind pointers and arrays.
@@ -578,7 +669,7 @@ pub fn free_name(y: &Yours, base: &str) -> String {
     declare::words(&y.source, |w, _| {
         names.insert(w);
     });
-    let free = |n: &str| y.types.get(n).is_none() && !names.contains(n) && !builtin(n);
+    let free = |n: &str| y.types.get(n).is_none() && !names.contains(n) && !builtin(n) && !y.is_macro(n);
     if free(&base) {
         return base;
     }
@@ -627,9 +718,12 @@ fn can_be_field(name: &str) -> bool {
     probe.class("hexed_probe").is_ok_and(|c| c.locked.is_none() && c.pieces.len() == 2 && c.pieces[0].name == name)
 }
 
-fn check_name(name: &str) -> Result<(), Refusal> {
+fn check_name(y: &Yours, name: &str) -> Result<(), Refusal> {
     if !valid(name) || !can_be_field(name) {
         return said(format!("{name} cannot be a name. Use letters, digits and _"));
+    }
+    if y.is_macro(name) {
+        return said(format!("A #define is called {name}"));
     }
     Ok(())
 }
@@ -641,6 +735,9 @@ fn check_class_name(y: &Yours, name: &str) -> Result<(), Refusal> {
     }
     if y.lib.get(name).is_some() || y.index.contains_key(name) || builtin(name) {
         return said(format!("There is a {name} already"));
+    }
+    if y.is_macro(name) {
+        return said(format!("A #define is called {name}"));
     }
     if !probe() {
         return said(format!("{name} cannot be a name"));
@@ -667,6 +764,7 @@ struct Slot {
     align: u32,
     inner: Vec<Slot>,
     union: bool,
+    far: Option<Rc<Far<Slot>>>,
 }
 
 impl Slot {
@@ -678,6 +776,10 @@ impl Slot {
     }
     fn fixed(&self) -> bool {
         matches!(self.piece.what, What::Base | What::Table)
+    }
+    /// An array of any length, as at the end of a structure.
+    fn open(&self) -> bool {
+        self.piece.size == 0 && !self.loose() && !self.fixed()
     }
     fn covers(&self, r: &Range<u32>) -> bool {
         self.piece.offset < r.end && self.end() > r.start
@@ -694,7 +796,7 @@ impl Slot {
     fn unknown(offset: u32, size: u32) -> Self {
         let mut piece = gap(offset, size).piece;
         piece.what = What::Unknown;
-        Self { piece, from: None, was: None, said: Some(bytes("BYTE", size)), auto: true, fresh: true, align: 1, inner: vec![], union: false }
+        Self { piece, from: None, was: None, said: Some(bytes("BYTE", size)), auto: true, fresh: true, align: 1, inner: vec![], union: false, far: None }
     }
     /// Unknown bytes that are fewer or more now.
     fn resize(&mut self, size: u32) {
@@ -876,7 +978,8 @@ impl<'a> Work<'a> {
                     n += 1;
                     end = end.max(p.offset + p.size);
                 }
-                out.push(Slot { piece: p.clone(), from: node.from, was, said: None, auto: gap || top && node.from.is_some() && automatic(&p.name, p.offset), fresh: false, align: alignment(types, &p.ty), inner: slots(types, &node.inner, false), union: node.union });
+                let far = node.far.as_ref().map(|f| Rc::new(Far { parts: slots(types, &f.parts, false), union: f.union, size: f.size, align: f.align, fine: f.fine }));
+                out.push(Slot { piece: p.clone(), from: node.from, was, said: None, auto: gap || top && node.from.is_some() && automatic(&p.name, p.offset), fresh: false, align: alignment(types, &p.ty), inner: slots(types, &node.inner, false), union: node.union, far });
             }
             out
         }
@@ -922,7 +1025,7 @@ impl<'a> Work<'a> {
         }
         let end = at.offset.checked_add(at.len).ok_or(Refusal::Stale)?;
         if at.name.is_empty() {
-            return loose(&self.slots, &(at.offset..end)).ok_or_else(|| match self.slots.iter().find(|s| s.covers(&(at.offset..end.max(at.offset + 1)))) {
+            return loose(&self.slots, &(at.offset..end)).ok_or_else(|| match self.slots.iter().find(|s| s.covers(&(at.offset..end.max(at.offset.saturating_add(1))))) {
                 Some(s) if s.fixed() || s.piece.name.is_empty() && !s.loose() => Refusal::Locked(TEXT),
                 _ => Refusal::Stale,
             });
@@ -1043,7 +1146,7 @@ impl<'a> Work<'a> {
 
     fn field(&self, t: &Typed, offset: u32, from: Option<(usize, usize)>) -> Slot {
         let piece = Piece { what: What::Field, offset, size: t.size, ty: t.ty.clone(), bits: None, name: String::new(), comment: String::new(), decl: 0..0, inner: vec![], locked: None };
-        Slot { piece, from, was: None, said: Some(t.said.clone()), auto: true, fresh: true, align: t.align, inner: vec![], union: false }
+        Slot { piece, from, was: None, said: Some(t.said.clone()), auto: true, fresh: true, align: t.align, inner: vec![], union: false, far: None }
     }
 
     /// Unknown bytes with a name or a comment, as one number where that works.
@@ -1063,7 +1166,7 @@ impl<'a> Work<'a> {
         let t = self.typed(ty)?;
         // Behind the end there is nothing to find.
         if at.name.is_empty() && at.offset >= self.size && !self.read.class.union {
-            return self.put(at.offset, 0, &t, over);
+            return self.put(at.offset, 0, &t, over, None);
         }
         let path = self.find(at)?;
         let (slots, union, _) = self.home(&path);
@@ -1077,7 +1180,9 @@ impl<'a> Work<'a> {
             false => (s.piece.offset, s.piece.size),
         };
         if path.len() == 1 && !union {
-            return self.put(o, len, &t, over);
+            // An array of any length has no bytes to be found by.
+            let old = s.open().then(|| slots.remove(i));
+            return self.put(o, len, &t, over, old);
         }
         // In here nothing around it may notice.
         let room = if s.loose() { s.end() - o } else { len };
@@ -1086,7 +1191,7 @@ impl<'a> Work<'a> {
         }
         let old = if s.loose() && !union { carve(slots, i, o..o + t.size) } else { i };
         let (from, was) = (slots[old].from, slots[old].piece.clone());
-        let mut new = Slot { piece: Piece { what: What::Field, offset: was.offset, size: t.size, ty: t.ty, bits: None, name: was.name.clone(), comment: was.comment, decl: 0..0, inner: vec![], locked: None }, from, was: None, said: Some(t.said), auto: false, fresh: true, align: t.align, inner: vec![], union: false };
+        let mut new = Slot { piece: Piece { what: What::Field, offset: was.offset, size: t.size, ty: t.ty, bits: None, name: was.name.clone(), comment: was.comment, decl: 0..0, inner: vec![], locked: None }, from, was: None, said: Some(t.said), auto: false, fresh: true, align: t.align, inner: vec![], union: false, far: None };
         if was.what != What::Field && !union {
             (new.piece.name, new.auto) = (String::new(), true);
         }
@@ -1097,22 +1202,23 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// Lay a type over a row of the class itself.
-    fn put(&mut self, o: u32, len: u32, t: &Typed, over: Over) -> Result<(), Refusal> {
+    /// Lay a type over a row of the class itself, or over `old`, which is not among the slots any more.
+    fn put(&mut self, o: u32, len: u32, t: &Typed, over: Over, old: Option<Slot>) -> Result<(), Refusal> {
         let end = o as u64 + t.size as u64;
         if end > LARGEST {
             return said(HUGE);
         }
         let (end, row) = (end as u32, o + len);
-        if end > row && let Some(s) = self.slots.iter().find(|s| !s.loose() && s.piece.size > 0 && s.piece.offset >= row && s.piece.offset < end) {
+        let hit = |s: &Slot| !s.loose() && s.piece.offset >= row && s.piece.offset < end;
+        if end > row && let Some(s) = self.slots.iter().find(|s| hit(s)) {
             match over {
                 Over::Refuse => return Err(Refusal::Covers { name: s.called(), offset: s.piece.offset }),
                 Over::Shift => self.insert(row, end - row)?,
-                Over::Cover => {}
+                Over::Cover => self.slots.retain(|s| !(s.open() && hit(s))),
             }
         }
         // What the row was called and what was said about it stays.
-        let old = self.slots.iter().find(|s| !s.loose() && s.piece.offset == o && s.piece.size > 0).map(|s| (s.piece.name.clone(), s.piece.comment.clone(), s.auto, s.from));
+        let old = old.as_ref().or_else(|| self.slots.iter().find(|s| !s.loose() && s.piece.offset == o && s.piece.size > 0)).map(|s| (s.piece.name.clone(), s.piece.comment.clone(), s.auto, s.from));
         let grown = end > self.size;
         if grown {
             self.grow(end);
@@ -1144,12 +1250,11 @@ impl<'a> Work<'a> {
         }
         for s in &self.slots[i + 1..j] {
             new.from = new.from.or(s.from);
-            if new.piece.comment.is_empty() {
-                new.piece.comment = s.piece.comment.clone();
-            }
+            new.piece.comment = both(&new.piece.comment, &s.piece.comment);
         }
         if let Some((name, comment, auto, from)) = old {
-            (new.piece.comment, new.from) = (comment, from);
+            // The named row itself is unknown by now and has no comment, so these are of what it covers.
+            (new.piece.comment, new.from) = (both(&comment, &new.piece.comment), from);
             if !auto {
                 (new.piece.name, new.auto) = (name, false);
             }
@@ -1196,10 +1301,10 @@ impl<'a> Work<'a> {
                 return Err(if s.fixed() { Refusal::Locked(TEXT) } else { Refusal::Covers { name: s.called(), offset: s.piece.offset } });
             }
             if !new.name.is_empty() && fine.insert(&new.name) {
-                check_name(&new.name)?;
+                check_name(self.y, &new.name)?;
             }
             let len = r.end.min(self.size).saturating_sub(r.start);
-            self.put(r.start, len, &t, Over::Refuse)?;
+            self.put(r.start, len, &t, Over::Refuse, None)?;
             let Some(s) = self.slots.iter_mut().find(|s| !s.loose() && s.piece.offset == r.start && s.piece.size > 0) else { return Err(Refusal::Stale) };
             if !new.name.is_empty() {
                 s.piece.name = unused(&new.name, &names);
@@ -1207,9 +1312,7 @@ impl<'a> Work<'a> {
                 names.insert(s.piece.name.clone());
             }
             let comment = clean(&new.comment);
-            if !comment.is_empty() {
-                s.piece.comment = comment;
-            }
+            s.piece.comment = both(&s.piece.comment, &comment);
         }
         Ok(())
     }
@@ -1219,7 +1322,7 @@ impl<'a> Work<'a> {
         let path = self.find(at)?;
         let i = path[path.len() - 1];
         if !name.is_empty() {
-            check_name(name)?;
+            check_name(self.y, name)?;
             let mut names = self.names(&path);
             names.remove(&self.home(&path).0[i].piece.name);
             if names.contains(name) {
@@ -1364,7 +1467,7 @@ impl<'a> Work<'a> {
         if len == self.size {
             return said("Nothing would be left of it");
         }
-        if let Some(i) = self.slots.iter().position(|s| s.loose() && s.piece.offset <= r.start && s.end() >= r.end && s.piece.size > len) {
+        if let Some(i) = self.slots.iter().position(|s| s.loose() && s.piece.offset <= r.start && s.end() >= r.end && s.piece.size > len).filter(|_| !self.slots.iter().any(|s| s.open() && s.piece.offset > r.start && s.piece.offset < r.end)) {
             let s = &mut self.slots[i];
             s.fresh = true;
             s.resize(s.piece.size - len);
@@ -1375,7 +1478,8 @@ impl<'a> Work<'a> {
                     carve(&mut self.slots, i, at..end);
                 }
             }
-            self.slots.retain(|s| !(r.contains(&s.piece.offset) && s.end() <= r.end));
+            // One of any length that only begins here is not in it.
+            self.slots.retain(|s| !(r.contains(&s.piece.offset) && s.end() <= r.end) || s.open() && s.piece.offset == r.start);
         }
         for s in self.slots.iter_mut().filter(|s| s.piece.offset >= r.end) {
             s.shift(-(len as i64));
@@ -1392,11 +1496,22 @@ impl<'a> Work<'a> {
         if n >= self.size {
             return self.insert(self.size, n - self.size);
         }
-        let lost = self.slots.iter().find(|s| !s.loose() && s.end() > n);
+        // An array of any length at the very end moves with it, as it does when the class grows.
+        let lost = self.slots.iter().find(|s| !s.loose() && s.end() > n && !(s.open() && s.piece.offset == self.size));
         if let Some(s) = lost {
             return said(format!("{} at +{:X} would be lost. Remove it first", s.called(), s.piece.offset));
         }
         self.remove(n, self.size - n)
+    }
+
+    /// Nothing can come behind an array of any length, unless that was so before.
+    fn ends_well(&self) -> Result<(), Refusal> {
+        let last = self.read.nodes.iter().filter(|n| n.piece.what != What::Gap).count().checked_sub(1);
+        let Some(i) = self.slots.iter().position(|s| s.open() && s.was.is_some_and(|w| Some(w.0) == last)) else { return Ok(()) };
+        match self.slots[i + 1..].iter().any(|s| s.piece.what != What::Gap) && !self.read.class.union {
+            true => Err(Refusal::Covers { name: self.slots[i].called(), offset: self.slots[i].piece.offset }),
+            false => Ok(()),
+        }
     }
 
     /// Give names to those that have none, and new ones to those whose name says another offset.
@@ -1532,6 +1647,8 @@ struct Around<'a> {
     /// The size before the change.
     was: u32,
     align: u32,
+    /// Its alignment is written down, so that packing does not lower it.
+    firm: bool,
 }
 
 /// How the line is ended that `at` is on.
@@ -1542,8 +1659,8 @@ fn ending(text: &str, at: usize) -> &'static str {
 
 /// The space in front of `at`, if nothing else is there on its line.
 fn indent(text: &str, at: usize) -> Option<&str> {
-    let line = &text[text[..at].rfind('\n').map_or(0, |n| n + 1)..at];
-    line.trim().is_empty().then_some(line)
+    let before = text[..at].trim_end_matches(|c: char| c != '\n' && c.is_whitespace());
+    (before.is_empty() || before.ends_with('\n')).then(|| &text[before.len()..at])
 }
 
 /// The space that the line of `at` begins with.
@@ -1556,10 +1673,23 @@ impl Pen<'_> {
     /// The lines to be, with unknown bytes wherever alignment alone would not leave a hole.
     fn lines(&self, a: &Around, slots: &[Slot]) -> Result<Vec<Slot>, Stuck> {
         let mut out: Vec<Slot> = vec![];
+        // Made once, since there can be a hole at every line.
+        let mut used: Option<HashSet<String>> = None;
+        let mut filler = |r: Range<u32>| {
+            let used = used.get_or_insert_with(|| {
+                let mut all = HashSet::new();
+                spoken(slots, &mut all);
+                all
+            });
+            let mut s = Slot::unknown(r.start, r.len() as u32);
+            s.piece.name = unused(&format!("unknown_{:X}", r.start - a.base), used);
+            used.insert(s.piece.name.clone());
+            s
+        };
         if a.union {
             out.extend(slots.iter().filter(|s| s.piece.what != What::Gap).cloned());
             if self.tight && let Some(g) = slots.iter().find(|s| s.piece.what == What::Gap) {
-                out.push(self.filler(a, a.base..g.end(), slots));
+                out.push(filler(a.base..g.end()));
             }
             return Ok(out);
         }
@@ -1578,8 +1708,12 @@ impl Pen<'_> {
             if !kept && !shares {
                 let hole = offset.checked_sub(at).ok_or(Stuck::Loosen)?;
                 let natural = (at - a.base).next_multiple_of(own) + a.base;
+                // The parser packs neither bases nor the table, compilers do.
+                if s.fixed() && self.packs() && (hole > 0 || !a.firm) {
+                    return Err(Stuck::Loosen);
+                }
                 if hole > 0 && (self.tight || natural != offset) {
-                    out.push(self.filler(a, at..offset, slots));
+                    out.push(filler(at..offset));
                 }
                 if !(offset - a.base).is_multiple_of(own) && !self.tight {
                     return Err(Stuck::Loosen);
@@ -1597,7 +1731,12 @@ impl Pen<'_> {
         let natural = (at - a.base).next_multiple_of(align) + a.base;
         let untouched = !self.tight && a.size == a.was && slots.iter().all(|s| s.said.is_none() && !s.fresh && s.was.is_none_or(|w| w.1 == s.piece.offset));
         if at < end && !untouched && (self.tight || natural != end) {
-            out.push(self.filler(a, at..end, slots));
+            // Behind an array of any length nothing can stand, so there the alignment has to make the end.
+            match out.last().is_some_and(Slot::open) {
+                true if a.firm && natural == end => {}
+                true => return Err(Stuck::Loosen),
+                false => out.push(filler(at..end)),
+            }
         }
         if !untouched && !self.tight && !a.size.is_multiple_of(align) {
             return Err(Stuck::Loosen);
@@ -1605,12 +1744,9 @@ impl Pen<'_> {
         Ok(out)
     }
 
-    fn filler(&self, a: &Around, r: Range<u32>, slots: &[Slot]) -> Slot {
-        let mut used = HashSet::new();
-        spoken(slots, &mut used);
-        let mut s = Slot::unknown(r.start, r.len() as u32);
-        s.piece.name = unused(&format!("unknown_{:X}", r.start - a.base), &used);
-        s
+    /// Whether this puts packing where there was other.
+    fn packs(&self) -> bool {
+        self.tight && self.pack != 1
     }
 
     fn level(&mut self, a: &Around, nodes: Option<&[Node]>, slots: &[Slot]) -> Result<(), Stuck> {
@@ -1623,7 +1759,8 @@ impl Pen<'_> {
                 _ => groups.push((from, vec![l])),
             }
         }
-        let gone: BTreeSet<usize> = nodes.unwrap_or(&[]).iter().filter_map(|n| Some(n.from?.0)).filter(|s| !groups.iter().any(|g| g.0 == Some(*s))).collect();
+        let there: HashSet<usize> = groups.iter().filter_map(|g| g.0).collect();
+        let gone: BTreeSet<usize> = nodes.unwrap_or(&[]).iter().filter_map(|n| Some(n.from?.0)).filter(|s| !there.contains(s)).collect();
         for s in gone {
             self.erase(&a.stmts[s]);
         }
@@ -1672,27 +1809,65 @@ impl Pen<'_> {
         self.out.push((at..to, text));
     }
 
-    /// Take a statement away, with its line if that is empty then.
+    /// Take a statement away, with its line if that is empty then. Comments on lines of their own stay.
     fn erase(&mut self, stmt: &Stmt) {
-        self.out.push((alone(self.text, stmt.range.start..stmt.range.end.max(stmt.note.end)), String::new()));
+        let r = stmt.range.start..stmt.range.end.max(stmt.note.end);
+        let mut lines = vec![];
+        self.aside(self.own_lines(stmt, stmt.range.clone()), &mut lines);
+        if lines.is_empty() {
+            self.out.push((alone(self.text, r), String::new()));
+        } else {
+            self.exchange(r, &lines, margin(self.text, stmt.range.start));
+        }
+    }
+
+    /// The comments in a part of a statement that have their lines for themselves. Those in the body of
+    /// a structure go with that.
+    fn own_lines(&self, stmt: &Stmt, r: Range<usize>) -> Vec<Range<usize>> {
+        if stmt.body.is_some() { vec![] } else { comments(self.text, r).into_iter().filter(|c| alone_there(self.text, c)).collect() }
+    }
+
+    /// Put comments from inside a statement on lines of their own. Gives those that can stand in front of
+    /// the next declaration.
+    fn aside(&self, all: Vec<Range<usize>>, lines: &mut Vec<String>) -> String {
+        let mut front = String::new();
+        for c in all {
+            let said = &self.text[c.clone()];
+            if !alone_there(self.text, &c) && said.starts_with("/*") && !said.contains('\n') {
+                front += said;
+                front.push(' ');
+                continue;
+            }
+            if !front.is_empty() {
+                lines.push(std::mem::take(&mut front).trim_end().into());
+            }
+            lines.push(said.into());
+        }
+        front
+    }
+
+    /// Lines in place of a statement. A comment at either end must not be taken for that of a neighbour.
+    fn exchange(&mut self, r: Range<usize>, lines: &[String], room: &str) {
+        let end = ending(self.text, r.end);
+        let mut text = lines.join(&format!("{end}{room}"));
+        if text.starts_with('/') && indent(self.text, r.start).is_none() {
+            text = format!("{end}{room}{text}");
+        }
+        let only = |l: &String| comments(l, 0..l.len()).first().is_some_and(|c| c.len() == l.len());
+        if lines.last().is_some_and(only) && !blank(self.text, r.end) {
+            text += &format!("{end}{room}");
+        }
+        self.out.push((r, text));
     }
 
     /// Another type for the only name of a statement. Comments inside of it are the user's, so they stay.
     fn retype(&mut self, stmt: &Stmt, s: &Slot) {
-        let mut kept = String::new();
-        if stmt.body.is_none() && s.piece.what == What::Field {
-            let mut at = stmt.range.start;
-            declare::words(&self.text[stmt.range.clone()], |_, r| {
-                let between = self.text[at..stmt.range.start + r.start].trim();
-                if !between.is_empty() {
-                    kept += between;
-                    kept += &if between.contains("//") { format!("{}{}", ending(self.text, at), margin(self.text, stmt.range.start)) } else { " ".into() };
-                }
-                at = stmt.range.start + r.end;
-            });
-        }
+        let field = s.piece.what == What::Field && stmt.body.is_none();
+        let mut lines = vec![];
+        let front = self.aside(if field { comments(self.text, stmt.range.clone()) } else { self.own_lines(stmt, stmt.range.clone()) }, &mut lines);
         let bare = Slot { piece: Piece { comment: String::new(), ..s.piece.clone() }, ..s.clone() };
-        self.out.push((stmt.range.clone(), kept + &self.line(&bare, false)));
+        lines.push(front + &self.line(&bare, false));
+        self.exchange(stmt.range.clone(), &lines, margin(self.text, stmt.range.start));
         self.remark(stmt.range.end, &stmt.note, &s.piece.comment);
     }
 
@@ -1740,8 +1915,17 @@ impl Pen<'_> {
             self.out.extend(found);
         }
         if let (Some(b), Some(s)) = (&stmt.body, own.first()) && !s.inner.is_empty() {
-            let around = Around { stmts: &stmt.inner, front: b.start + 1, room: room(self.text, &stmt.inner, stmt.range.start), union: s.union, base: s.piece.offset, size: element_size(s), was: element_size(s), align: s.align.min(self.pack) };
+            let around = Around { stmts: &stmt.inner, front: b.start + 1, room: room(self.text, &stmt.inner, stmt.range.start), union: s.union, base: s.piece.offset, size: element_size(s), was: element_size(s), align: s.align.min(self.pack), firm: false };
             self.level(&around, None, &s.inner)?;
+        }
+        // What a pointer leads to stays as it is, whatever the class around it needs.
+        if let (Some(b), Some(far)) = (&stmt.body, own.first().and_then(|s| s.far.clone())) && self.packs() {
+            if !far.fine {
+                return Err(Stuck::Loosen);
+            }
+            let around = Around { stmts: &stmt.inner, front: b.start + 1, room: room(self.text, &stmt.inner, stmt.range.start), union: far.union, base: 0, size: far.size, was: far.size, align: far.align, firm: true };
+            self.level(&around, None, &far.parts)?;
+            self.demand(stmt.range.start..b.start, far.align)?;
         }
         Ok(true)
     }
@@ -1750,25 +1934,62 @@ impl Pen<'_> {
     fn apart(&mut self, stmt: &Stmt, group: &[&Slot], room: &str) -> Result<(), Stuck> {
         let text = self.text;
         let d = declarators(text, stmt).ok_or(Stuck::Never)?;
-        let front = &text[d.front.clone()];
+        let front = format!("{} ", bare(text, d.front.clone()).trim_end());
         if group.iter().any(|s| s.from.is_some() && s.said.is_none()) && front.contains('{') {
             return Err(Stuck::Never);
         }
-        let end = ending(text, stmt.range.end);
         let to = stmt.range.end.max(stmt.note.end);
-        let mut out = vec![];
+        let mut lines = vec![];
+        let mut lead = self.aside(if stmt.body.is_some() { vec![] } else { comments(text, d.front.clone()) }, &mut lines);
+        let there: HashSet<usize> = group.iter().filter_map(|s| Some(s.from?.1)).collect();
+        let mut gone: BTreeSet<usize> = (0..d.list.len()).filter(|i| !there.contains(i)).collect();
         for (n, s) in group.iter().enumerate() {
             let block = n + 1 == group.len() && !blank(text, to);
-            match s.from {
-                Some((_, i)) if s.said.is_none() => {
-                    let (r, at) = (d.list[i].0.clone(), stmt.names[i].clone());
-                    let said = Some((format!("{front}{}", &text[r.start..at.start]), text[at.end..r.end].trim_end().to_string()));
-                    out.push(self.line(&Slot { said, ..(*s).clone() }, block));
-                }
-                _ => out.push(self.line(s, block)),
+            let Some((_, i)) = s.from else {
+                lines.push(std::mem::take(&mut lead) + &self.line(s, block));
+                continue;
+            };
+            let later = gone.split_off(&i);
+            for j in std::mem::replace(&mut gone, later) {
+                self.aside(self.own_lines(stmt, d.list[j].0.clone()), &mut lines);
             }
+            let (r, at) = (d.list[i].0.clone(), stmt.names[i].clone());
+            let all = if s.piece.what == What::Field { comments(text, r.clone()) } else { self.own_lines(stmt, r.clone()) };
+            let stays = s.said.is_none() && all.iter().all(|c| text[c.clone()].starts_with("/*") && !text[c.clone()].contains('\n') && !alone_there(text, c));
+            if !stays {
+                lead += &self.aside(all, &mut lines);
+            }
+            let line = match s.said {
+                Some(_) => self.line(s, block),
+                None => {
+                    let said = |r: Range<usize>| if stays { text[r].to_string() } else { bare(text, r) };
+                    self.line(&Slot { said: Some((format!("{front}{}", said(r.start..at.start)), said(at.end..r.end).trim_end().to_string())), ..(*s).clone() }, block)
+                }
+            };
+            lines.push(std::mem::take(&mut lead) + &line);
         }
-        self.out.push((stmt.range.start..to, out.join(&format!("{end}{room}"))));
+        for j in gone {
+            self.aside(self.own_lines(stmt, d.list[j].0.clone()), &mut lines);
+        }
+        self.exchange(stmt.range.start..to, &lines, room);
+        Ok(())
+    }
+
+    /// Ask for an alignment that packing does not lower, in front of the name of a structure.
+    fn demand(&mut self, head: Range<usize>, align: u32) -> Result<(), Stuck> {
+        let (mut after, mut asked) = (None, false);
+        let mut before = ["", ""];
+        declare::words(&self.text[head.clone()], |w, r| {
+            if after.is_none() && declare::KINDS.contains(&w) {
+                after = Some(head.start + r.end);
+            }
+            asked |= matches!(before, ["align" | "alignas", "("]) && w.parse() == Ok(align);
+            before = [before[1], w];
+        });
+        let at = after.ok_or(Stuck::Never)?;
+        if align > 1 && !asked {
+            self.out.push((at..at, format!(" __declspec(align({align}))")));
+        }
         Ok(())
     }
 }
@@ -1830,8 +2051,11 @@ impl Work<'_> {
         let mut pen = Pen { text, renamed: &self.renamed, pack: r.pack, tight, out: vec![] };
         // Asked for by the class itself, not by what is in it.
         let inner = r.nodes.iter().filter(|n| n.piece.what != What::Gap).map(|n| lowered(alignment(&self.y.types, &n.piece.ty), r.pack)).max().unwrap_or(1);
-        let around = Around { stmts: &r.level, front: r.body.start + 1, room: room(text, &r.level, range.start), union: r.class.union, base: 0, size: self.size, was: r.class.size, align: if r.class.align > inner { r.class.align } else { 1 } };
+        let around = Around { stmts: &r.level, front: r.body.start + 1, room: room(text, &r.level, range.start), union: r.class.union, base: 0, size: self.size, was: r.class.size, align: align.unwrap_or(if r.class.align > inner { r.class.align } else { 1 }), firm: align.is_some() };
         pen.level(&around, Some(&r.nodes), &self.slots)?;
+        if let Some(n) = align {
+            pen.demand(range.start..r.body.start, n)?;
+        }
         let mut edits = pen.out;
         let end = ending(text, range.start);
         if tight && r.pack != 1 {
@@ -1843,16 +2067,6 @@ impl Work<'_> {
             let n = note(text, range.end);
             let at = if blank(text, n.end) { n.end } else { range.end };
             edits.push((at..at, format!("{end}#pragma pack(pop){}", if blank(text, at) { "" } else { end })));
-        }
-        if let Some(n) = align {
-            let mut after = None;
-            declare::words(&text[range.start..r.body.start], |w, r| {
-                if after.is_none() && declare::KINDS.contains(&w) {
-                    after = Some(range.start + r.end);
-                }
-            });
-            let at = after.ok_or(Stuck::Never)?;
-            edits.push((at..at, format!(" __declspec(align({n}))")));
         }
         spliced(text, edits).ok_or(Stuck::Never)
     }
@@ -1972,6 +2186,19 @@ fn untouched(old: &Yours, new: &Yours, class: &Read, now: &Read) -> Result<(Vec<
     let (was, is) = (ledger(&old.lib), ledger(&new.lib));
     let mut own = class.own.clone();
     own.insert(class.class.name.as_str().into());
+    // One that is spelled out in the class can be held by others too, which the class itself says nothing about.
+    let shrank = |n: &&Arc<str>| matches!(numberless(n), Cow::Borrowed(_)) && old.lib.get(n).zip(new.lib.get(n)).is_some_and(|(a, b)| (a.size, a.align) != (b.size, b.align));
+    fn held<'a>(types: &'a Types, ty: &'a Type) -> Option<&'a Arc<str>> {
+        match types.strip(ty) {
+            Type::Named(n) => Some(n),
+            Type::Array(t, _) | Type::Counted(t, _) => held(types, t),
+            _ => None,
+        }
+    }
+    let shrunk: HashSet<&Arc<str>> = class.own.iter().filter(shrank).collect();
+    if !shrunk.is_empty() && old.lib.defs.iter().filter(|d| !own.contains(&d.name)).flat_map(fields).any(|f| held(&old.types, &f.ty).is_some_and(|n| shrunk.contains(n))) {
+        return Err(Bad::Others);
+    }
     let mut around: Option<HashSet<Arc<str>>> = None;
     let mut also = vec![];
     let mut moved = false;
@@ -2036,7 +2263,11 @@ impl Work<'_> {
                 // The parser calls a type that is spelled out in here after its field.
                 let inside = |ty: &Type, own: &HashSet<Arc<str>>| matches!(leaf(ty), Type::Named(n) if own.contains(n));
                 let inside = w.said.is_none() && inside(&a.ty, old.1) && inside(&b.ty, new.1);
-                (a.what, a.offset, a.size, a.bits) == (b.what, b.offset, b.size, b.bits) && a.name == b.name && a.comment == b.comment && (ruled || inside || alike((old.0, &a.ty), (new.0, &b.ty))) && go(&w.inner, &g.inner, old, new, renamed)
+                let far = match (&w.far, &g.far) {
+                    (Some(x), Some(y)) => (x.size, x.align, x.union, x.fine) == (y.size, y.align, y.union, y.fine) && go(&x.parts, &y.parts, old, new, renamed),
+                    (x, y) => x.is_none() && y.is_none(),
+                };
+                far && (a.what, a.offset, a.size, a.bits) == (b.what, b.offset, b.size, b.bits) && a.name == b.name && a.comment == b.comment && (ruled || inside || alike((old.0, &a.ty), (new.0, &b.ty))) && go(&w.inner, &g.inner, old, new, renamed)
             })
         }
         now.class.locked.is_none() && now.class.size == self.size && now.class.union == self.read.class.union && go(&self.slots, &now.nodes, (&self.y.types, &self.read.own), (&new.types, &now.own), &self.renamed)
@@ -2057,7 +2288,10 @@ impl Work<'_> {
     fn finish(self) -> Result<Amended, Refusal> {
         let done = |new: Yours, also| Ok(Amended { new, size: self.size, also });
         for tight in [false, true] {
-            let text = match self.write(tight, None) {
+            // Compilers pack bases and the table as well, so there the alignment has to be asked for. Bytes
+            // behind an array of any length are there because of it.
+            let firm = tight && self.read.pack != 1 && self.slots.iter().any(|s| s.fixed() || s.open() && s.end() < self.size);
+            let text = match self.write(tight, firm.then_some(self.read.class.align)) {
                 Ok(t) => t,
                 Err(Stuck::Loosen) => continue,
                 Err(Stuck::Never) => return Err(Refusal::Locked(TEXT)),
@@ -2073,7 +2307,7 @@ impl Work<'_> {
                 Err(Bad::Problem(p)) => return Err(Refusal::Said(p)),
                 Err(_) => continue,
             };
-            if let Ok(text) = self.write(tight, Some(self.read.class.align)) {
+            if !firm && let Ok(text) = self.write(tight, Some(self.read.class.align)) {
                 let new = self.y.again(&text);
                 if let Ok((also, _)) = self.verify(&new) {
                     return done(new, also);
@@ -2100,21 +2334,51 @@ pub fn amend(old: &Yours, class: &str, ops: &[Op], expect: &Expect) -> Result<Am
     for op in ops {
         work.apply(op)?;
     }
+    work.ends_well()?;
     work.settle_names();
     work.finish()
 }
 
 fn as_seen(class: &Class, expect: &Expect) -> bool {
-    fn there(pieces: &[Piece], path: &str, want: &(u32, u32, String)) -> bool {
-        let (offset, size, name) = want;
-        pieces.iter().any(|p| {
-            let own = if path.is_empty() || p.name.is_empty() { format!("{path}{}", p.name) } else { format!("{path}.{}", p.name) };
-            let loose = matches!(p.what, What::Unknown | What::Gap) && (name.is_empty() || by_offset(name).is_some());
-            let within = p.offset <= *offset && p.offset as u64 + p.size as u64 >= *offset as u64 + *size as u64;
-            (p.offset, p.size) == (*offset, *size) && (own == *name || p.name == *name) || loose && within || there(&p.inner, &own, want)
-        })
+    /// What there is, put so that thousands of rows can be looked up in it.
+    #[derive(Default)]
+    struct Seen<'a> {
+        named: HashSet<(u32, u32, Cow<'a, str>)>,
+        /// Unknown bytes: where they begin and end.
+        loose: Vec<(u32, u64)>,
     }
-    expect.size.is_none_or(|s| s == class.size) && expect.pieces.iter().all(|w| there(&class.pieces, "", w))
+    fn go<'a>(pieces: &'a [Piece], path: &str, out: &mut Seen<'a>) {
+        for p in pieces {
+            let own = if path.is_empty() || p.name.is_empty() { format!("{path}{}", p.name) } else { format!("{path}.{}", p.name) };
+            if matches!(p.what, What::Unknown | What::Gap) {
+                out.loose.push((p.offset, p.offset as u64 + p.size as u64));
+            }
+            go(&p.inner, &own, out);
+            out.named.insert((p.offset, p.size, p.name.as_str().into()));
+            if own != p.name {
+                out.named.insert((p.offset, p.size, own.into()));
+            }
+        }
+    }
+    if expect.size.is_some_and(|s| s != class.size) {
+        return false;
+    }
+    if expect.pieces.is_empty() {
+        return true;
+    }
+    let mut seen = Seen::default();
+    go(&class.pieces, "", &mut seen);
+    // Each with the furthest end of all that begin no later, so that one look says whether any reaches far enough.
+    seen.loose.sort_unstable();
+    let mut far = 0;
+    for l in &mut seen.loose {
+        far = l.1.max(far);
+        l.1 = far;
+    }
+    expect.pieces.iter().all(|(offset, size, name)| {
+        let within = || seen.loose[..seen.loose.partition_point(|l| l.0 <= *offset)].last().is_some_and(|l| l.1 >= *offset as u64 + *size as u64);
+        seen.named.contains(&(*offset, *size, name.as_str().into())) || (name.is_empty() || by_offset(name).is_some()) && within()
+    })
 }
 
 // ---- whole classes
@@ -2147,6 +2411,14 @@ pub fn append(old: &Yours, text: &str) -> Result<Amended, Refusal> {
         return said(format!("There is a {n} already"));
     }
     let source = &*old.source;
+    // What it declares by itself has to be there afterwards as well, or it stands where nobody reads it.
+    let alone = parse::lenient("Yours", text, old.lib.ptr, &old.types).0;
+    let wanted: Vec<&Arc<str>> = alone.defs.iter().filter(|d| !made_up(d) && !d.name.contains("::")).map(|d| &d.name).collect();
+    // Another type of this name would be in its place wherever it is spoken of.
+    let code = Code::of(source);
+    if let Some(n) = wanted.iter().find(|n| old.lib.get(n).is_none() && old.types.get(n).zip(alone.get(n)).is_some_and(|(a, b)| !same_def(a, b, true, &same)) && code.speaks_of(n)) {
+        return said(another(n));
+    }
     let end = ending(source, 0);
     let own = text.replace("\r\n", "\n").replace('\n', end);
     let rest = source.trim_end_matches(['\r', '\n']);
@@ -2167,7 +2439,8 @@ pub fn append(old: &Yours, text: &str) -> Result<Amended, Refusal> {
     for (all, line) in [last, first] {
         let new = old.again(&all);
         let problem = new_problem(old, &new, &same).map(|p| told(p, line));
-        let read = bodies.iter().all(|names| names.iter().any(|n| new.lib.get(n).is_some()));
+        let heard = || parse::lenient("Yours", &format!("{all}{end}struct hexed_probe {{ int a; }};"), old.lib.ptr, &old.known()).0.get("hexed_probe").is_some();
+        let read = bodies.iter().all(|names| names.iter().any(|n| new.lib.get(n).is_some())) && wanted.iter().all(|n| new.lib.get(n).is_some()) && (!wanted.is_empty() || heard());
         if problem.is_none() && read && kept(old, &new, &|_| false, &same) && packs(&all) == packs(source) {
             let size = bodies.iter().flatten().find_map(|n| new.class(n).ok()).map_or(0, |c| c.size);
             return Ok(Amended { new, size, also: vec![] });
@@ -2246,31 +2519,18 @@ pub fn rename(old: &Yours, class: &str, new: &str) -> Result<Amended, Refusal> {
     let Some(body) = old.bodies.iter().find(|b| b.decl.range == read.class.range) else { return Err(Refusal::Stale) };
     // `typedef struct player { ... } PLAYER;` is one name for C and for people.
     let names: Vec<&str> = std::iter::once(&*was).chain(body.decl.names.iter().map(|n| &text[n.clone()]).filter(|n| **n != *was && n.eq_ignore_ascii_case(&was))).collect();
-    let mut toks: Vec<(Ink, Range<usize>)> = vec![];
-    let mut using = None;
-    let mut directives = vec![];
-    parts(text, |r, _| directives.push(r), |ink, r| toks.push((ink, r)));
-    for r in directives {
-        let line = text[r].trim_start_matches('#').trim_start();
-        let kind = &line[..line.bytes().take_while(|b| is_word(*b)).count()];
-        if line.split(|c: char| !c.is_ascii() || !is_word(c as u8)).any(|w| names.contains(&w)) {
-            using.get_or_insert(kind);
-        }
-    }
-    if let Some(kind) = using {
+    let code = Code::of(text);
+    if let Some(kind) = code.directive(&names) {
         return said(format!("A #{kind} uses {was}. Change it in the text"));
     }
-    // Names of fields and constants that are the same word.
-    let mut others: HashSet<usize> = HashSet::new();
-    for d in declare::declarations(text).0 {
-        let Some(b) = d.body.clone() else { continue };
-        if is_enum(text, &d) {
-            others.extend(declare::constant_places(text, b).into_iter().map(|r| r.start));
-            continue;
-        }
-        others.extend(declare::members(text, b).into_iter().map(|m| m.at.start));
+    if let Some(kind) = code.directive(&[new]) {
+        return said(format!("A #{kind} uses {new}. Change it in the text"));
     }
-    let edits = spoken_of(text, &toks, &names, &others).into_iter().map(|r| (r, new.to_string())).collect();
+    // Afterwards nobody could tell the two apart.
+    if code.speaks_of(new) {
+        return said(another(new));
+    }
+    let edits = code.spoken_of(&names).into_iter().map(|r| (r, new.to_string())).collect();
     let Some(source) = spliced(text, edits) else { return said(MOVED) };
     let now = old.again(&source);
     // `Player::pos` is what the parser calls a structure inside.
@@ -2300,42 +2560,82 @@ pub fn rename(old: &Yours, class: &str, new: &str) -> Result<Amended, Refusal> {
     Ok(Amended { new: now, size: read.class.size, also: vec![] })
 }
 
-/// Where words are that mean the type of one of these names. `others` begin those that do not.
-fn spoken_of(text: &str, toks: &[(Ink, Range<usize>)], names: &[&str], others: &HashSet<usize>) -> Vec<Range<usize>> {
-    let word = |i: usize| toks.get(i).map_or("", |t| &text[t.1.clone()]);
-    let mut out = vec![];
-    let (mut braces, mut parentheses, mut brackets, mut typedef) = (0i32, 0i32, 0i32, false);
-    for (i, (ink, r)) in toks.iter().enumerate() {
-        match (ink, word(i)) {
-            (Ink::Sign, "{") => braces += 1,
-            (Ink::Sign, "}") => braces -= 1,
-            (Ink::Sign, "(") => parentheses += 1,
-            (Ink::Sign, ")") => parentheses -= 1,
-            (Ink::Sign, "[") => brackets += 1,
-            (Ink::Sign, "]") => brackets -= 1,
-            (Ink::Sign, ";") if braces == 0 => typedef = false,
-            (_, "typedef") if braces == 0 => typedef = true,
-            _ => {}
+fn another(name: &str) -> String {
+    format!("Your types use another {name} already")
+}
+
+/// The words of a text and what they are.
+struct Code<'a> {
+    text: &'a str,
+    toks: Vec<(Ink, Range<usize>)>,
+    directives: Vec<Range<usize>>,
+    /// Where names of fields and constants begin.
+    others: HashSet<usize>,
+}
+
+impl<'a> Code<'a> {
+    fn of(text: &'a str) -> Self {
+        let (mut toks, mut directives) = (vec![], vec![]);
+        parts(text, |r, _| directives.push(r), |ink, r| toks.push((ink, r)));
+        let mut others = HashSet::new();
+        for d in declare::declarations(text).0 {
+            let Some(b) = d.body.clone() else { continue };
+            if is_enum(text, &d) {
+                others.extend(declare::constant_places(text, b).into_iter().map(|r| r.start));
+            } else {
+                others.extend(declare::members(text, b).into_iter().map(|m| m.at.start));
+            }
         }
-        if *ink != Ink::Name || !names.contains(&word(i)) || others.contains(&r.start) {
-            continue;
-        }
-        let before = |n: usize| i.checked_sub(n).map_or("", word);
-        let next = word(i + 1);
-        let modifier = |w: &str| declare::KINDS.contains(&w) || matches!(w, "const" | "volatile" | "typename" | "explicit" | "inline" | "virtual" | "static" | "friend" | "extern" | "constexpr" | "mutable" | "typedef" | "public" | "private" | "protected" | "new" | "return");
-        // Something of a type stands in front of it, so it is a name.
-        let named = i > 0 && (matches!(before(1), "*" | "&") || matches!(toks[i - 1].0, Ink::Name | Ink::Keyword) && !modifier(before(1)));
-        let not = matches!(before(1), "." | "->" | "::")
-            || parentheses > 0 && named && matches!(next, "," | ")" | "=" | "[")
-            || before(4) == "LIST_ENTRY" && before(3) == "(" && before(1) == ","
-            || brackets > 0 && before(1) != "(" && !declare::KINDS.contains(&before(1))
-            || named && next == "(" && word(i + 2) != "*"
-            || braces == 0 && parentheses == 0 && !typedef && (named || before(1) == "}") && matches!(next, ";" | "," | "=" | "[");
-        if !not {
-            out.push(r.clone());
-        }
+        Self { text, toks, directives, others }
     }
-    out
+
+    /// What kind of directive has one of these words in it.
+    fn directive(&self, names: &[&str]) -> Option<&'a str> {
+        self.directives.iter().map(|r| self.text[r.clone()].trim_start_matches('#').trim_start()).find(|l| l.split(|c: char| !c.is_ascii() || !is_word(c as u8)).any(|w| names.contains(&w))).map(|l| &l[..l.bytes().take_while(|b| is_word(*b)).count()])
+    }
+
+    fn speaks_of(&self, name: &str) -> bool {
+        !self.spoken_of(&[name]).is_empty()
+    }
+
+    /// Where words are that mean the type of one of these names.
+    fn spoken_of(&self, names: &[&str]) -> Vec<Range<usize>> {
+        let (toks, others) = (&self.toks, &self.others);
+        let word = |i: usize| toks.get(i).map_or("", |t| &self.text[t.1.clone()]);
+        let mut out = vec![];
+        let (mut braces, mut parentheses, mut brackets, mut typedef) = (0i32, 0i32, 0i32, false);
+        for (i, (ink, r)) in toks.iter().enumerate() {
+            match (ink, word(i)) {
+                (Ink::Sign, "{") => braces += 1,
+                (Ink::Sign, "}") => braces -= 1,
+                (Ink::Sign, "(") => parentheses += 1,
+                (Ink::Sign, ")") => parentheses -= 1,
+                (Ink::Sign, "[") => brackets += 1,
+                (Ink::Sign, "]") => brackets -= 1,
+                (Ink::Sign, ";") if braces == 0 => typedef = false,
+                (_, "typedef") if braces == 0 => typedef = true,
+                _ => {}
+            }
+            if *ink != Ink::Name || !names.contains(&word(i)) || others.contains(&r.start) {
+                continue;
+            }
+            let before = |n: usize| i.checked_sub(n).map_or("", word);
+            let next = word(i + 1);
+            let modifier = |w: &str| declare::KINDS.contains(&w) || matches!(w, "const" | "volatile" | "typename" | "explicit" | "inline" | "virtual" | "static" | "friend" | "extern" | "constexpr" | "mutable" | "typedef" | "public" | "private" | "protected" | "new" | "return");
+            // Something of a type stands in front of it, so it is a name.
+            let named = i > 0 && (matches!(before(1), "*" | "&") || matches!(toks[i - 1].0, Ink::Name | Ink::Keyword) && !modifier(before(1)));
+            let not = matches!(before(1), "." | "->" | "::")
+                || parentheses > 0 && named && matches!(next, "," | ")" | "=" | "[")
+                || before(4) == "LIST_ENTRY" && before(3) == "(" && before(1) == ","
+                || brackets > 0 && before(1) != "(" && !declare::KINDS.contains(&before(1))
+                || named && next == "(" && word(i + 2) != "*"
+                || braces == 0 && parentheses == 0 && !typedef && (named || before(1) == "}") && matches!(next, ";" | "," | "=" | "[");
+            if !not {
+                out.push(r.clone());
+            }
+        }
+        out
+    }
 }
 
 /// The words of an expression with their places. What is in quotes is none.
