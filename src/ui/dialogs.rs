@@ -706,8 +706,8 @@ fn group(c: Cmd) -> usize {
         DebugRun | DebugAttach | DebugPause | DebugStop | DebugDetach | DebugRestart | StepInto | StepOver | StepOut | RunToCursor | ToggleBreakpoint | ShowNext | ToggleDebugPanel | FocusDebugPanel | LogHere | Condition | LookBack | LookAhead | Record | RunUntil
         | WhereFrom | ThisIsInput | GoOnHere | RunOut | RunToNew | FlipBranch | Skip | Hold | KeepValue | Learn | NewRound | Forget | CompareModule | ModuleAsFile | BreakOnWrite
         | BreakOnUse | StopAtAll | LogAll => 5,
-        Explain | WhyStopped | Assistant | AllowOnce | Deny | Rename | InterpretAs | TypeFromUse | AddNote | LoadSymbols | DownloadSymbols | Xrefs | Bookmark | Signature | UniqueSignature | Compare | EndCompare | ToggleEndian => 3,
-        Show(_) | CodeInMiddle | AssistantSetup | ToggleLeft | ToggleRight | ToggleToolbar | ToggleGutter | ToggleStructures | StructureNames | Columns(_) | Preferences | Theme | NextTheme | FullLight | Shortcuts => 4,
+        Explain | WhyStopped | Assistant | AllowOnce | Deny | Rename | InterpretAs | TypeFromUse | AddNote | LoadSymbols | DownloadSymbols | Xrefs | Bookmark | Signature | UniqueSignature | Compare | EndCompare | ToggleEndian | ClassHere | NewClass | ImportClasses | ExportClasses | WhoWrites | WhoUses | WorkOutFields => 3,
+        Show(_) | CodeInMiddle | AssistantSetup | Classes | ToggleLeft | ToggleRight | ToggleToolbar | ToggleGutter | ToggleStructures | StructureNames | Columns(_) | Preferences | Theme | NextTheme | FullLight | Shortcuts => 4,
     }
 }
 

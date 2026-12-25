@@ -31,9 +31,9 @@ use std::{path::PathBuf, sync::Arc};
 
 mod bar;
 pub mod kept;
-mod lists;
-mod names;
-mod panel;
+pub(in crate::ui) mod lists;
+pub(in crate::ui) mod names;
+pub(in crate::ui) mod panel;
 mod registers;
 mod stack;
 mod start;
@@ -204,7 +204,7 @@ fn armed(view: &View) -> bool {
 
 /// The breakpoints that are kept between runs.
 fn lasting(view: &View) -> Vec<Breakpoint> {
-    view.breakpoints.iter().filter(|b| !b.spec.once).map(|b| b.spec.clone()).collect()
+    view.breakpoints.iter().filter(|b| !b.spec.once && !b.spec.quiet).map(|b| b.spec.clone()).collect()
 }
 
 fn field_id() -> Id {
@@ -513,7 +513,7 @@ impl Debugger {
         let view = self.view();
         let alike = |t: Trigger| t.runs() == trigger.runs();
         if let Some(v) = view.as_ref().filter(|v| v.alive()) {
-            if let Some(b) = v.breakpoints.iter().find(|b| alike(b.spec.trigger) && same(&b.spec.place, &place, Some(v))) {
+            if let Some(b) = v.breakpoints.iter().find(|b| !b.spec.quiet && alike(b.spec.trigger) && same(&b.spec.place, &place, Some(v))) {
                 return Some(Command::RemoveBreakpoint(b.id));
             }
         } else if let Some(i) = self.breakpoints.iter().position(|b| alike(b.trigger) && same(&b.place, &place, None)) {
@@ -540,6 +540,7 @@ impl Debugger {
                 let there = !space.replaced(v);
                 v.breakpoints
                     .iter()
+                    .filter(|b| !b.spec.quiet)
                     .filter_map(|b| Some(Mark { va: address(space, &b.spec.place, Some(v))?, trigger: b.spec.trigger, on: there && b.spec.enabled && b.error.is_empty(), conditional: !b.spec.condition.is_empty(), logs: b.spec.then == Then::Log }))
                     .collect()
             }

@@ -312,7 +312,7 @@ fn watchable(r: &Range<u64>, armed: &[Armed]) -> Result<u8, &'static str> {
     free_register(armed).map(|()| n as u8)
 }
 
-pub(super) fn free_register(armed: &[Armed]) -> Result<(), &'static str> {
+pub(in crate::ui) fn free_register(armed: &[Armed]) -> Result<(), &'static str> {
     let used = armed.iter().filter(|b| b.spec.enabled && b.spec.trigger.slot().is_some()).count();
     if used < 4 { Ok(()) } else { Err("All four hardware breakpoints are in use") }
 }

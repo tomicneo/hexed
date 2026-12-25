@@ -10,6 +10,7 @@ mod resource;
 mod survey;
 
 pub use code::{compares, debug_check};
+pub use layout::plausible;
 
 use super::{
     image::{Arch, Image},

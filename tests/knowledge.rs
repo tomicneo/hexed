@@ -203,6 +203,47 @@ fn a_name_of_the_user_changes_nothing_but_the_name() {
     assert_eq!(sig(&k).map(|s| (s.name.as_str(), s.origin)), Some(("my_open", Origin::Seen)));
 }
 
+/// What the user says about types leaves the image as it is, and everything else comes out the same.
+#[test]
+fn types_alone_are_put_together_like_everything() {
+    let (game, mut store) = (busy(), Store::default());
+    for _ in 0..2 {
+        store_call(&mut store, &game, Kinds::of(Kinds::TEXT));
+    }
+    let shown = Shown::file(&game);
+    let seen = digest(&store, &shown, &game);
+    let member = Symbol { raw: Some("?open@Widget@@QEAA_NH@Z".into()), ..symbol("Widget::open", CALLEE, Source::Debug, "bool (int)") };
+    let facts = Facts { starts: [LIKES + 0x1000].into(), warning: Some("It is another build".into()), ..debug(vec![member, symbol("other", 0x1200, Source::Debug, "")]) };
+    let mut project = Project::default();
+    project.names.insert(LIKES + CALLEE as u64, "my_open".into());
+    project.names.insert(LIKES + 0x1200, String::new());
+    project.modules.insert(LIKES + 0x5000, "late.dll".into());
+    let whole = |p: &Project| know::assemble(shown.snap.len(), Some(&shown.image), Arch::X64, &facts, Some(&seen), p);
+    let old = whole(&project);
+    // The line in the middle cannot be read, and the types around it can be used all the same.
+    project.source = "struct Player {\n    int health;\n};\nstruct Wrong { NO_SUCH_TYPE x; };\nstruct Party {\n    Player all[4];\n};\n".into();
+    project.types.insert(0x3000, ("Party".into(), "g_party".into()));
+    project.notes.insert(0x3000, "a note".into());
+    project.protos.insert(LIKES + 0x1200, "int hurt(Player *p, int by)".into());
+    project.holds.insert((LIKES + 0x1200, 1), vec![(0..8, "Player".into())]);
+    project.slots.insert((LIKES + 0x1200, -8), ("n".into(), "int".into()));
+    project.vars.insert(LIKES + 0x1200, vec![]);
+    let (a, b) = (whole(&project), know::retype(&old, shown.snap.len(), Some(&shown.image), Arch::X64, &facts, Some(&seen), &project));
+    assert!(Arc::ptr_eq(old.image.as_ref().unwrap(), b.image.as_ref().unwrap()));
+    let libs = |k: &Knowledge| k.types.libs.iter().map(|l| (l.name.clone(), l.defs.clone())).collect::<Vec<_>>();
+    assert!(libs(&a) == libs(&b));
+    assert_eq!((a.marks.all(), &a.notes, &a.error, &a.warning), (b.marks.all(), &b.notes, &b.error, &b.warning));
+    assert_eq!((&a.sigs, &a.holds, &a.slots, &a.vars, &a.starts), (&b.sigs, &b.holds, &b.slots, &b.vars, &b.starts));
+    let symbols = |k: &Knowledge| format!("{:?}", k.image.as_ref().unwrap().symbols);
+    assert_eq!(symbols(&a), symbols(&b));
+    // And there was something to compare.
+    assert!(b.error.starts_with("line 4: ") && b.types.get("Wrong").is_none_or(|d| d.size == 0), "{}", b.error);
+    assert_eq!((b.types.get("Player").map(|d| d.size), b.types.get("Party").map(|d| d.size)), (Some(4), Some(16)));
+    assert!(b.marks.all().iter().any(|m| m.range == (0x3000..0x3010)));
+    assert_eq!(b.sigs.get(&(LIKES + CALLEE as u64)).map(|s| (s.name.as_str(), s.origin)), Some(("my_open", Origin::Known)));
+    assert_eq!(b.sigs.len(), 2);
+}
+
 /// The memory of a program shows several files, far from each other.
 #[test]
 fn every_file_in_memory_is_known_by_what_was_seen_of_it() {

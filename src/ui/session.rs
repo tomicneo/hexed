@@ -4,6 +4,7 @@ use super::{
     app::App,
     change,
     chrome::Offer,
+    classes::{self, Home, commit::Touched},
     commands::Cmd,
     debug::{self, Origin, Space},
     dialogs::Dialog,
@@ -30,7 +31,7 @@ use crate::{
     },
 };
 use eframe::egui::Context;
-use std::{collections::HashMap, ops::Range, path::Path, sync::Arc};
+use std::{borrow::Cow, cell::Cell, collections::{BTreeMap, HashMap}, ops::Range, path::Path, sync::Arc};
 
 /// What the app remembers about the program being debugged.
 #[derive(Default)]
@@ -298,7 +299,7 @@ impl Set {
     fn of(app: &App) -> Self {
         let view = app.debug.view().filter(|v| v.alive());
         let all: Vec<_> = match &view {
-            Some(v) => v.breakpoints.iter().map(|b| (b.id as usize, b.spec.clone())).collect(),
+            Some(v) => v.breakpoints.iter().filter(|b| !b.spec.quiet).map(|b| (b.id as usize, b.spec.clone())).collect(),
             None => app.debug.breakpoints.iter().cloned().enumerate().collect(),
         };
         let mut set = Self { view, by: HashMap::new() };
@@ -424,7 +425,7 @@ fn there(app: &App, d: &Doc, selected: Range<u64>) -> Vec<(Option<u32>, Breakpoi
     match app.debug.view().filter(|v| v.alive()) {
         Some(v) => {
             let at = |b: &crate::dbg::Armed| b.address.and_then(|a| space.find(a, &v)).or_else(|| debug::address(space, &b.spec.place, Some(&v)));
-            v.breakpoints.iter().filter(|b| hit(b.spec.trigger, at(b))).map(|b| (Some(b.id), b.spec.clone())).collect()
+            v.breakpoints.iter().filter(|b| !b.spec.quiet && hit(b.spec.trigger, at(b))).map(|b| (Some(b.id), b.spec.clone())).collect()
         }
         None => app.debug.breakpoints.iter().filter(|b| hit(b.trigger, debug::address(space, &b.place, None))).map(|b| (None, b.clone())).collect(),
     }
@@ -450,7 +451,7 @@ pub(super) fn unset(app: &mut App, place: &Place, trigger: Trigger) -> bool {
     };
     match &view {
         Some(v) => {
-            let gone: Vec<_> = v.breakpoints.iter().filter(|b| hit(&b.spec)).map(|b| b.id).collect();
+            let gone: Vec<_> = v.breakpoints.iter().filter(|b| !b.spec.quiet && hit(&b.spec)).map(|b| b.id).collect();
             gone.iter().for_each(|id| app.send(Command::RemoveBreakpoint(*id)));
             !gone.is_empty()
         }
@@ -555,6 +556,29 @@ impl Scope for Still<'_> {
     fn call(&self, _: &Func, _: &Value) -> Option<Value> {
         None
     }
+}
+
+/// Whether a question leads to the same place in another run: it needs no register and no variable, and
+/// starts from a module.
+pub(super) fn lasts(asking: &Asking, ask: &Ask) -> bool {
+    /// Remembers whether a module was asked for.
+    struct Heard<'a>(Still<'a>, Cell<bool>);
+    impl Scope for Heard<'_> {
+        fn name(&self, name: &str) -> Option<Value> {
+            let v = self.0.name(name);
+            self.1.set(self.1.get() || v.is_some());
+            v
+        }
+        fn read(&self, va: u64, out: &mut [u8]) -> usize {
+            self.0.read(va, out)
+        }
+        fn call(&self, what: &Func, x: &Value) -> Option<Value> {
+            self.0.call(what, x)
+        }
+    }
+    let here = asking.here();
+    let heard = Heard(Still(&here, true), Cell::new(false));
+    matches!(ask.value(&heard), Ok(Value::Number { .. })) && heard.1.get()
 }
 
 /// Where to watch for what a question reads, if it is something in memory. A way that needs no
@@ -822,6 +846,65 @@ fn field(docs: &[Doc], modules: &[Module], e: &Entry) -> Option<(String, u32)> {
         };
         Some((d.know.held(ip, register)?.to_string(), by))
     })
+}
+
+/// Whether a project says of this what it said before the change, or after it for taking it back.
+fn stands(p: &Project, t: &Touched, back: bool) -> bool {
+    fn now<'a, T>(was: &'a T, is: &'a T, back: bool) -> &'a T {
+        if back { is } else { was }
+    }
+    match t {
+        Touched::Source(a, b) => p.source == *now(a, b, back),
+        Touched::Type(at, a, b) => p.types.get(at) == now(a, b, back).as_ref(),
+        Touched::Object(a, b) => now(a, b, back).as_ref().is_none_or(|o| p.objects.contains(o)),
+        Touched::Hold(at, a, b) => p.holds.get(at).map_or(&[][..], |h| h) == &now(a, b, back)[..],
+        Touched::Slot(at, a, b) => p.slots.get(at).cloned().unwrap_or_default() == *now(a, b, back),
+        Touched::Var(at, a, b) => p.vars.get(at).map_or(&[][..], |v| v) == &now(a, b, back)[..],
+        Touched::Proto(at, a, b) => p.protos.get(at).map_or("", |t| t) == now(a, b, back),
+        Touched::Loose(a, b) => {
+            let said = now(a, b, back);
+            p.loose.iter().find(|l| (l.rva, l.exact, l.kind) == (said.rva, said.exact, said.kind)).map_or("", |l| &l.text) == said.text
+        }
+        Touched::Kept(a, b) => p.kept.contains(now(a, b, back)),
+        // Those are not in the project.
+        Touched::Point(..) => true,
+    }
+}
+
+/// Make one change that `stands` was asked about.
+fn touch(p: &mut Project, t: &Touched, back: bool) {
+    fn put<K: Ord, V>(all: &mut BTreeMap<K, V>, at: K, v: Option<V>) {
+        match v {
+            Some(v) => _ = all.insert(at, v),
+            None => _ = all.remove(&at),
+        }
+    }
+    fn ends<T: Clone>(was: &T, is: &T, back: bool) -> (T, T) {
+        if back { (is.clone(), was.clone()) } else { (was.clone(), is.clone()) }
+    }
+    match t {
+        Touched::Source(a, b) => p.source = ends(a, b, back).1,
+        Touched::Type(at, a, b) => put(&mut p.types, *at, ends(a, b, back).1),
+        Touched::Object(a, b) => {
+            let (from, to) = ends(a, b, back);
+            match (from.and_then(|o| p.objects.iter().position(|x| *x == o)), to) {
+                (Some(i), Some(o)) => p.objects[i] = o,
+                (Some(i), None) => _ = p.objects.remove(i),
+                (None, Some(o)) => p.objects.push(o),
+                (None, None) => {}
+            }
+        }
+        Touched::Hold(at, a, b) => put(&mut p.holds, *at, Some(ends(a, b, back).1).filter(|h| !h.is_empty())),
+        Touched::Slot(at, a, b) => put(&mut p.slots, *at, Some(ends(a, b, back).1).filter(|s| *s != Default::default())),
+        Touched::Var(at, a, b) => put(&mut p.vars, *at, Some(ends(a, b, back).1).filter(|v| !v.is_empty())),
+        Touched::Proto(at, a, b) => put(&mut p.protos, *at, Some(ends(a, b, back).1).filter(|t| !t.is_empty())),
+        Touched::Loose(a, b) => live::keep_loose(p, ends(a, b, back).1),
+        Touched::Kept(a, b) => {
+            let (from, to) = ends(a, b, back);
+            p.kept.iter_mut().filter(|k| **k == from).for_each(|k| k.clone_from(&to));
+        }
+        Touched::Point(..) => {}
+    }
 }
 
 /// Carry out one correction.
@@ -1168,6 +1251,9 @@ impl App {
     }
 
     pub(super) fn correct_in(&mut self, i: usize, ctx: &Context, action: Action) {
+        if let Action::SetSource(source) = action {
+            return classes::commit::typed(self, ctx, i, source);
+        }
         let view = self.debug.view();
         let Some(doc) = self.docs.get_mut(i) else { return };
         if let Some(l) = &mut doc.live {
@@ -1204,6 +1290,71 @@ impl App {
         open.or_else(|| self.settings.projects.iter().find(|(p, _)| same_path(p, path)).map(|p| p.1))
     }
 
+    /// The project that has these classes. A file about which nothing was said has an empty one.
+    pub(super) fn project_at(&self, home: &Home) -> Option<Cow<'_, Project>> {
+        let doc = |id: &u64| self.docs.iter().find(|d| d.id == *id);
+        match home {
+            Home::Doc(id) => doc(id).map(|d| Cow::Borrowed(&d.project)),
+            Home::File(path) => Some(self.project_of(path).map_or_else(|| Cow::Owned(Project::default()), Cow::Borrowed)),
+            Home::Own(id) => doc(id)?.live.as_ref().map(|l| Cow::Borrowed(&l.own)),
+        }
+    }
+
+    /// Change classes and objects. Every view sees it at once, names and types are put together after a pause.
+    /// With `back` it is undone. `false`: something is not as it was before by now, and nothing is changed.
+    pub(super) fn edit_classes(&mut self, ctx: &Context, touched: &[(Home, Touched)], back: bool) -> bool {
+        let point = |app: &App, b: &Breakpoint| Set::of(app).by.into_values().flatten().find(|(_, x)| Breakpoint { lowered: b.lowered.clone(), ..x.clone() } == *b).map(|x| x.0);
+        let as_before = |(home, t): &(Home, Touched)| match t {
+            Touched::Point(was, is) => point(self, if back { is } else { was }).is_some(),
+            t => self.project_at(home).is_some_and(|p| stands(&p, t, back)),
+        };
+        if !touched.iter().all(as_before) {
+            return false;
+        }
+        for (home, t) in touched {
+            if let Touched::Point(was, is) = t {
+                let (from, to) = if back { (is, was) } else { (was, is) };
+                if let Some(n) = point(self, from) {
+                    exchange(self, n, to.clone());
+                }
+                continue;
+            }
+            let doc = match home {
+                Home::Doc(id) => self.docs.iter_mut().find(|d| d.id == *id),
+                Home::File(path) => self.docs.iter_mut().find(|d| d.buffer.path.as_ref().is_some_and(|p| same_path(p, path))),
+                Home::Own(id) => {
+                    if let Some(l) = self.docs.iter_mut().find(|d| d.id == *id).and_then(|d| d.live.as_mut()) {
+                        touch(&mut l.own, t, back);
+                    }
+                    continue;
+                }
+            };
+            match (doc, home) {
+                (Some(d), _) => {
+                    touch(&mut d.project, t, back);
+                    if t.described() {
+                        d.reassemble_soon(ctx);
+                    }
+                }
+                (None, Home::File(path)) => self.edit_file(ctx, path, |p| touch(p, t, back)),
+                _ => {}
+            }
+        }
+        self.copy_corrections(ctx, touched.iter().any(|t| t.1.described()));
+        true
+    }
+
+    /// Bring what the memory document has of the projects up to date, without describing anything anew.
+    pub(super) fn copy_corrections(&mut self, ctx: &Context, described: bool) {
+        let Some(view) = self.debug.view().filter(|v| v.alive()) else { return };
+        let Some(i) = self.docs.iter().position(|d| Some(d.id) == self.debug.memory_doc) else { return };
+        let Some(p) = self.docs[i].live.as_ref().map(|l| l.corrected(&view, &|p| self.project_of(p).cloned())) else { return };
+        self.docs[i].project = p;
+        if described {
+            self.docs[i].reassemble_soon(ctx);
+        }
+    }
+
     /// Breakpoints to keep with the file `name`. Those in files that are not open go with
     /// the program that was started.
     pub(super) fn breakpoints_of(&self, d: &Doc) -> Vec<Breakpoint> {
@@ -1216,7 +1367,7 @@ impl App {
             Place::Path(_) => started || b.line.is_some(),
             Place::Anywhere => started,
         };
-        self.debug.breakpoints.iter().filter(mine).cloned().collect()
+        self.debug.breakpoints.iter().filter(|b| !b.quiet).filter(mine).cloned().collect()
     }
 }
 

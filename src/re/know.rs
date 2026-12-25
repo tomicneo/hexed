@@ -56,6 +56,22 @@ pub struct Project {
     pub learn: bool,
     /// Where the files are that the PDB names. `beside` stays empty here.
     pub roots: super::source::Roots,
+    /// Objects that are open among the classes, in the order of their tabs.
+    pub objects: Vec<Object>,
+}
+
+/// Something in memory that is one of a class.
+#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Object {
+    /// A type expression. Empty while nobody has said what it is.
+    pub ty: String,
+    /// An `Ask`, written so that it is found again in the next run if that is possible.
+    pub at: String,
+    /// What the tab is called, if not like its class.
+    pub name: String,
+    /// Set for a place that means nothing in another run.
+    pub pid: Option<u32>,
 }
 
 pub type Vars = BTreeMap<u64, Vec<(Storage, String, String)>>;
@@ -244,51 +260,82 @@ fn seen_sig(name: String, args: &[Kinds], value: Kinds) -> Option<Sig> {
     (known > 0 || sig.ret != Form::Any).then_some(sig)
 }
 
+/// What the user's names cover. It still says what others call it and what it takes.
+struct Covered<'a>(BTreeMap<u64, Vec<&'a Symbol>>);
+
+impl<'a> Covered<'a> {
+    fn new(headers: Option<&'a Arc<Image>>, facts: &'a Facts, project: &Project) -> Self {
+        let mut covered: BTreeMap<u64, Vec<&Symbol>> = BTreeMap::new();
+        if project.names.values().any(|n| !n.is_empty()) {
+            let all = facts.debug.symbols.iter().chain(headers.iter().flat_map(|i| &i.symbols)).chain(&facts.found.symbols);
+            for s in all.filter(|s| project.names.get(&s.va).is_some_and(|n| !n.is_empty())) {
+                covered.entry(s.va).or_default().push(s);
+            }
+        }
+        Self(covered)
+    }
+    fn at(&self, va: u64) -> impl Iterator<Item = &'a Symbol> {
+        self.0.get(&va).into_iter().flatten().copied()
+    }
+}
+
 /// `seen` is what running the file has shown, as far as all sightings agree. It says more than
 /// hexed can work out, and less than the file, its debug information or the user.
 pub fn assemble(len: u64, headers: Option<&Arc<Image>>, arch: Arch, facts: &Facts, seen: Option<&Digest>, project: &Project) -> Knowledge {
-    let ptr = ptr(headers.map_or(arch, |i| i.arch));
-    let bits = ptr as u32 * 8;
-    let seen = seen.zip(headers);
+    let covered = Covered::new(headers, facts, project);
+    let image = headers.map(|i| pictured(i, facts, seen, project, &covered));
+    typed(image, len, headers, arch, facts, seen, project, &covered)
+}
+
+/// The same with the image of `old`, which is most of the work in a large program. Only for when the
+/// headers, facts, sightings, names and modules are those that `old` was made from.
+pub fn retype(old: &Knowledge, len: u64, headers: Option<&Arc<Image>>, arch: Arch, facts: &Facts, seen: Option<&Digest>, project: &Project) -> Knowledge {
+    typed(old.image.clone(), len, headers, arch, facts, seen, project, &Covered::new(headers, facts, project))
+}
+
+/// The image with everybody's names and the modules the user told of.
+fn pictured(headers: &Arc<Image>, facts: &Facts, seen: Option<&Digest>, project: &Project, covered: &Covered) -> Arc<Image> {
+    let ptr = ptr(headers.arch);
     // Collected, so that the list of all symbols is made in the right size at once.
-    let ran: Vec<Symbol> = seen.map_or(vec![], |(d, _)| {
+    let ran: Vec<Symbol> = seen.map_or(vec![], |d| {
         let symbol = |(&va, s): (&u64, &Slot)| {
             let to = if s.file.is_empty() { "this file" } else { &s.file };
             Symbol { name: s.name.clone(), va, size: ptr as u32, source: Source::Seen, detail: format!("calls through it went to {to}"), ..Default::default() }
         };
         d.slots.iter().map(symbol).collect()
     });
-    // What the user's names cover still says what others call it and what it takes.
-    let mut covered: BTreeMap<u64, Vec<&Symbol>> = BTreeMap::new();
-    if project.names.values().any(|n| !n.is_empty()) {
-        let all = facts.debug.symbols.iter().chain(headers.iter().flat_map(|i| &i.symbols)).chain(&facts.found.symbols);
-        for s in all.filter(|s| project.names.get(&s.va).is_some_and(|n| !n.is_empty())) {
-            covered.entry(s.va).or_default().push(s);
-        }
-    }
-    let covered = |va: u64| covered.get(&va).into_iter().flatten().copied();
-    let image = headers.map(|i| {
-        let user = project.names.iter().map(|(&va, name)| {
-            // The library is asked for its own name.
-            let raw = covered(va).find(|s| s.kind == SymbolKind::Import).map(|s| s.raw.clone().unwrap_or_else(|| s.name.as_str().into()));
-            Symbol { name: name.clone(), kind: SymbolKind::Symbol, va, source: Source::User, raw, ..Default::default() }
-        });
-        // Few before many, which spares sorting a pass over the many.
-        let mut image = i.with_symbols(ran.into_iter().chain(facts.found.symbols.iter().chain(&facts.debug.symbols).cloned()).chain(user).collect());
-        for (&start, name) in &project.modules {
-            // As far as the memory around it goes, or the next one the user named.
-            let next = project.modules.range((Excluded(start), Unbounded)).next().map_or(u64::MAX, |n| *n.0);
-            let end = i.extent(start).min(next);
-            image = image.with_module(Module { name: name.clone(), range: start..end, why: "You said so".into() }, vec![]);
-        }
-        Arc::new(image)
+    let user = project.names.iter().map(|(&va, name)| {
+        // The library is asked for its own name.
+        let raw = covered.at(va).find(|s| s.kind == SymbolKind::Import).map(|s| s.raw.clone().unwrap_or_else(|| s.name.as_str().into()));
+        Symbol { name: name.clone(), kind: SymbolKind::Symbol, va, source: Source::User, raw, ..Default::default() }
     });
+    // Few before many, which spares sorting a pass over the many.
+    let mut image = headers.with_symbols(ran.into_iter().chain(facts.found.symbols.iter().chain(&facts.debug.symbols).cloned()).chain(user).collect());
+    for (&start, name) in &project.modules {
+        // As far as the memory around it goes, or the next one the user named.
+        let next = project.modules.range((Excluded(start), Unbounded)).next().map_or(u64::MAX, |n| *n.0);
+        let end = headers.extent(start).min(next);
+        image = image.with_module(Module { name: name.clone(), range: start..end, why: "You said so".into() }, vec![]);
+    }
+    Arc::new(image)
+}
+
+/// Everything beside the image: types, what sits where, and what functions take.
+#[allow(clippy::too_many_arguments)]
+fn typed(image: Option<Arc<Image>>, len: u64, headers: Option<&Arc<Image>>, arch: Arch, facts: &Facts, seen: Option<&Digest>, project: &Project, covered: &Covered) -> Knowledge {
+    let ptr = ptr(headers.map_or(arch, |i| i.arch));
+    let bits = ptr as u32 * 8;
     let mut types = Types { libs: facts.debug.types.iter().cloned().chain([win32::lib(ptr), recognise::lib(ptr)]).collect() };
     let mut error = String::new();
     if !project.source.trim().is_empty() {
         match parse::c("Yours", &project.source, ptr, &types) {
             Ok(lib) => types.libs.insert(0, Arc::new(lib)),
-            Err(e) => error = e,
+            // One line that cannot be read does not take away all the others.
+            Err(e) => {
+                error = e;
+                let lib = parse::lenient("Yours", &project.source, ptr, &types).0;
+                types.libs.insert(0, Arc::new(lib));
+            }
         }
     }
     let mut marks: Vec<Mark> = facts.marks.iter().chain(&facts.debug.marks).chain(&facts.found.marks).cloned().collect();
@@ -303,14 +350,14 @@ pub fn assemble(len: u64, headers: Option<&Arc<Image>>, arch: Arch, facts: &Fact
     notes.extend(project.notes.clone());
     let mut sigs = Sigs::new();
     for (&va, name) in &project.names {
-        let sig = covered(va).find_map(|s| described(s, &types, bits).or_else(|| call::windows(&s.name, bits)));
+        let sig = covered.at(va).find_map(|s| described(s, &types, bits).or_else(|| call::windows(&s.name, bits)));
         sigs.extend(sig.map(|s| (va, Arc::new(Sig { name: name.clone(), ..s }))));
     }
-    if let (Some((d, _)), Some(image)) = (seen, &image) {
+    if let (Some(d), Some(image)) = (seen, &image) {
         let mut symbol = walk(image);
         for &va in d.args.keys().chain(d.values.keys()).collect::<BTreeSet<_>>() {
             let known = symbol(va);
-            if known.into_iter().chain(covered(va)).any(|s| is_described(s, bits)) {
+            if known.into_iter().chain(covered.at(va)).any(|s| is_described(s, bits)) {
                 continue;
             }
             // As `image.name_at` would say, which takes longer than all the rest.

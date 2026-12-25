@@ -16,6 +16,7 @@ mod golang;
 mod hash;
 mod itanium;
 mod known;
+pub mod live_rtti;
 mod rtti;
 mod rust;
 mod tables;

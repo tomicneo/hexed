@@ -8,6 +8,7 @@ use crate::{
     re::{assemble, call, disasm, patch, types},
     ui::{
         app::App,
+        classes::{self, commit},
         debug::{self, Origin},
         dialogs::Dialog,
         doc::{Action, Bookmark, Doc},
@@ -686,28 +687,39 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
         }
         "declare_types" => {
             let (i, new) = (file(app)?, a.text("source").unwrap_or_default().trim().to_string());
-            let old = app.docs[i].project.source.clone();
-            let replace = a.flag("replace") == Some(true);
-            let all = if replace || old.trim().is_empty() { new.clone() } else { format!("{}\n\n{new}", old.trim_end()) };
-            let title = if replace { "Replace the declared types" } else { "Declare types" };
-            let (shown, id) = (whole(&new), app.docs[i].id);
-            let lost = replace && !old.trim().is_empty();
+            let (id, replace) = (app.docs[i].id, a.flag("replace") == Some(true));
+            let lost = replace && !app.docs[i].project.source.trim().is_empty();
+            let (title, shown) = (if replace { "Replace the declared types" } else { "Declare types" }, whole(&new));
+            let unread = |why: &str| Answer::error(format!("Not declared, since they cannot be read: {why}"));
             let deed = Deed::new(title, move |app, ctx| {
-                app.correct_in(i, ctx, Action::SetSource(all));
-                let mut old = Some(old);
+                // Another one may have its place by now.
+                let Some(i) = app.docs.iter().position(|d| d.id == id) else { return Next::Done(Answer::error("The file was closed")) };
+                let mut old = Some(app.docs[i].project.source.clone());
+                if replace {
+                    app.correct_in(i, ctx, Action::SetSource(new.clone()));
+                } else {
+                    let more = classes::Act::Append { doc: Some(id), text: new.clone() };
+                    if let Err(why) = commit::planned(app, id, &more) {
+                        return Next::Done(unread(&why));
+                    }
+                    commit::act(app, ctx, more);
+                }
                 Next::Wait(Box::new(move |app, ctx| {
-                    // Another one may have its place by now.
                     let Some(i) = app.docs.iter().position(|d| d.id == id) else { return Some(Answer::error("The file was closed")) };
                     if app.docs[i].describing() {
                         return None;
                     }
                     let why = app.docs[i].know.error.clone();
-                    if why.is_empty() {
+                    // What was added has been read already, and the rest is no fault of it.
+                    if why.is_empty() || !replace {
                         return Some(Answer::ok("Declared. Use them with `read_type` and `set_type`"));
                     }
-                    // Those that worked before are worth more than those that do not.
-                    app.correct_in(i, ctx, Action::SetSource(old.take().unwrap_or_default()));
-                    Some(Answer::error(format!("Not declared, since they cannot be read: {why}")))
+                    // Those that worked before are worth more than those that do not, unless somebody has
+                    // changed them since.
+                    if app.docs[i].project.source == new {
+                        app.correct_in(i, ctx, Action::SetSource(old.take().unwrap_or_default()));
+                    }
+                    Some(unread(&why))
                 }))
             });
             let deed = deed.line("In C", shown);

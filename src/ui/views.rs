@@ -7,7 +7,7 @@ use super::{
     anim,
     app::App,
     assistant,
-    chrome,
+    chrome, classes,
     commands::Cmd,
     debug::{self, Tab},
     dialogs::{self, Dialog},
@@ -140,6 +140,7 @@ impl View {
             View::Source => "Source",
             View::Pseudo => "Pseudocode",
             View::Assistant => "Assistant",
+            View::Classes => "Classes",
             _ => self.panel().map(Panel::label).or(self.tab().map(Tab::label)).unwrap_or_default(),
         }
     }
@@ -153,6 +154,7 @@ impl View {
             View::Source => ph::FILE_CODE,
             View::Pseudo => ph::BRACKETS_CURLY,
             View::Assistant => ph::SPARKLE,
+            View::Classes => ph::CUBE,
             _ => self.panel().map(Panel::icon).or(self.tab().map(Tab::icon)).unwrap_or_default(),
         }
     }
@@ -287,6 +289,10 @@ impl App {
 
     /// The file a pane shows, if that is open.
     pub(super) fn file_of(&self, p: &Pane) -> Option<u64> {
+        // So that drawing, keys and commands are all about the same one.
+        if p.view == View::Classes {
+            return classes::subject(self);
+        }
         if matches!(p.hold, Hold::Follow | Hold::Leads) { self.doc() } else { self.docs.iter().find(|d| is_of(&p.hold, d)) }.map(|d| d.id)
     }
 
@@ -344,7 +350,8 @@ impl App {
     }
 
     /// Bring what the pins say about files up to date, and forget the places of panes that are gone.
-    pub(super) fn tend_panes(&mut self) {
+    pub(super) fn tend_panes(&mut self, ctx: &Context) {
+        classes::tend(self, ctx);
         let docs = &self.docs;
         self.panes.holds(|h| {
             if let Some(d) = docs.iter().find(|d| is_of(h, d))
@@ -478,7 +485,8 @@ impl App {
                 // In a text some keys mean something else, and in a list they are about the chosen row.
                 let text = matches!(pane.view, View::Source | View::Pseudo) && matches!(action, Action::Run(cmd) if source::does(app, ctx, &pane, cmd));
                 let row = matches!(action, Action::Run(cmd) if symbols::does(app, ctx, pane.view, cmd));
-                if !text && !row {
+                let class = matches!(action, Action::Run(cmd) if classes::does(app, ctx, &pane, cmd));
+                if !text && !row && !class {
                     app.act(ctx, action);
                 }
             });
@@ -487,7 +495,7 @@ impl App {
 
     /// Whether something is open that takes all keys.
     pub(super) fn overlay(&self) -> bool {
-        self.dialog.is_some() || self.palette.open || self.debug.start.is_some() || self.assistant.setup.is_some()
+        self.dialog.is_some() || self.palette.open || self.debug.start.is_some() || self.assistant.setup.is_some() || self.classes.share.is_some()
     }
 
     /// Whether `f` has the keyboard only as long as nothing else wants it.
@@ -554,6 +562,7 @@ impl App {
         }
         debug::start(ctx, &mut self.debug, &mut self.settings, &mut actions);
         assistant::setup(self, ctx);
+        classes::overlays(self, ctx, &mut actions);
         actions
     }
 
@@ -626,7 +635,7 @@ impl App {
                 }
                 None => {
                     let last = &app.views.away[kind as usize];
-                    let usual = |v: &View| if last.is_empty() { (kind != Kind::Side || *v == View::Structure) && !matches!(v, View::Source | View::Pseudo | View::Assistant) } else { last.contains(v) };
+                    let usual = |v: &View| if last.is_empty() { (kind != Kind::Side || *v == View::Structure) && !matches!(v, View::Source | View::Pseudo | View::Assistant | View::Classes) } else { last.contains(v) };
                     if all.iter().any(usual) {
                         all.retain(usual);
                     } else {
@@ -760,7 +769,7 @@ impl Host for App {
             // A value with some of what it means.
             Kind::Debug if matches!(v, View::Registers | View::Stack | View::Variables) => vec2(255.0, 90.0),
             Kind::Debug => vec2(230.0, 90.0),
-            Kind::Detail if matches!(v, View::Source | View::Pseudo | View::Assistant) => vec2(300.0, 110.0),
+            Kind::Detail if matches!(v, View::Source | View::Pseudo | View::Assistant | View::Classes) => vec2(300.0, 110.0),
             _ => vec2(240.0, 110.0),
         }
     }
@@ -789,8 +798,8 @@ impl Host for App {
 
     fn hold(&self, v: View) -> Hold {
         // The views of the program share the field a value is typed into, so there is one of each. And there is
-        // one conversation.
-        let Some(d) = self.doc().filter(|_| v.kind() != Kind::Debug && v != View::Assistant) else { return Hold::Follow };
+        // one conversation. The classes have tabs instead, and one selection.
+        let Some(d) = self.doc().filter(|_| v.kind() != Kind::Debug && !matches!(v, View::Assistant | View::Classes)) else { return Hold::Follow };
         if !of_place(v) {
             return Hold::File(doc_ref(d));
         }
@@ -823,6 +832,9 @@ impl Host for App {
             let memory = self.docs.iter().find(|d| Some(d.id) == self.debug.memory_doc);
             // Its lists begin where the title does.
             debug::area(ui, rect.with_min_x(rect.left() + 6.0), tab, &mut self.debug, memory, &mut actions);
+        } else if let Some(id) = self.file_of(p).filter(|_| p.view == View::Classes) {
+            let mut u = child(ui, rect, rect, p.view);
+            self.lend(p, id, |app| classes::show(app, &mut u, rect, &mut actions));
         } else if let Some(id) = self.file_of(p) {
             self.lend(p, id, |app| app.view(ui, rect, p, &mut actions));
         }
@@ -836,6 +848,7 @@ impl Host for App {
             View::Source | View::Pseudo => ctx.memory_mut(|m| m.request_focus(source::text_id(p.view))),
             View::Disassembly => ctx.memory_mut(|m| m.request_focus(dock::listing_id())),
             View::Assistant => assistant::enter(self),
+            View::Classes => classes::enter(self, ctx),
             View::Search => {
                 if let Some(i) = self.file_of(p).and_then(|id| self.at(id)) {
                     self.docs[i].search.focus = true;
@@ -856,7 +869,7 @@ impl Host for App {
                 (self.views.front, self.views.awake) = (window, true);
             }
             for f in ctx.input(|i| i.raw.dropped_files.clone()) {
-                self.open(ctx, f.path().to_path_buf());
+                self.dropped(ctx, f.path());
             }
             let waiting = std::mem::take(&mut self.views.asked);
             self.keys(ctx, pane);

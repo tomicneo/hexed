@@ -116,6 +116,18 @@ pub enum Cmd {
     /// What the assistant asks for.
     AllowOnce,
     Deny,
+    /// Go to the classes.
+    Classes,
+    /// What is at the cursor, as an object among them.
+    ClassHere,
+    NewClass,
+    ImportClasses,
+    ExportClasses,
+    /// Of the field chosen there.
+    WhoWrites,
+    WhoUses,
+    /// Of the class that is shown.
+    WorkOutFields,
     /// Of a type or variable, or the line of an instruction.
     Definition,
     /// Of the function at the cursor, or back to its instructions.
@@ -168,6 +180,7 @@ pub enum By {
     Source,
     Trail,
     Assistant,
+    Classes,
 }
 
 /// Which set of shortcuts is in use.
@@ -229,6 +242,8 @@ impl Def {
             Goto => &["jump to"],
             Xrefs => &["xrefs", "cross references"],
             Assistant | AssistantSetup | Explain => &["ai", "chat", "claude", "gpt", "llm"],
+            Classes | ClassHere | NewClass | ImportClasses | ExportClasses | WorkOutFields => &["reclass", "struct"],
+            WhoWrites | WhoUses => &["what writes", "what accesses", "reclass"],
             _ => &[],
         }
     }
@@ -248,6 +263,7 @@ pub fn owner(cmd: Cmd) -> By {
         Definition | Pseudocode => By::Source,
         CountFromHere | NextSibling | PrevSibling => By::Trail,
         Assistant | AssistantSetup | Explain | WhyStopped | AllowOnce | Deny => By::Assistant,
+        Classes | ClassHere | NewClass | ImportClasses | ExportClasses | WhoWrites | WhoUses | WorkOutFields => By::Classes,
         _ => By::App,
     }
 }
@@ -291,6 +307,7 @@ const SINGLE: &[(&str, &str, Cmd)] = &[
     ("Where this came from", "w", Cmd::WhereFrom),
     ("Record this function", "r", Cmd::Record),
     ("Count from here", ".", Cmd::CountFromHere),
+    ("Open as a class", "o", Cmd::ClassHere),
     ("This list", "?", Cmd::Shortcuts),
 ];
 
@@ -368,7 +385,7 @@ pub fn all() -> Vec<Def> {
     let cs = Modifiers::COMMAND.plus(Modifiers::SHIFT);
     let mut v = vec![];
     let mut add = |cmd, name: &str, icon, key: Option<(Modifiers, Key)>| {
-        let global = matches!(cmd, Assistant | AssistantSetup | AllowOnce | Deny | DebugAttach | Palette | Open | Preferences | Theme | NextTheme | FullLight | Shortcuts | ToggleLeft | ToggleRight | ToggleToolbar);
+        let global = matches!(cmd, Classes | Assistant | AssistantSetup | AllowOnce | Deny | DebugAttach | Palette | Open | Preferences | Theme | NextTheme | FullLight | Shortcuts | ToggleLeft | ToggleRight | ToggleToolbar);
         // These would take a key away from whoever is typing.
         let anywhere = !matches!(cmd, Undo | Redo | SelectAll | Back | Forward | NextSibling | PrevSibling | Follow | UniqueSignature | Nop | Transform | Rename | AddNote | ToggleInsert);
         let keys = |k: Option<(Modifiers, Key)>| k.map(|(m, k)| KeyboardShortcut::new(m, k));
@@ -454,6 +471,14 @@ pub fn all() -> Vec<Def> {
     add(AssistantSetup, "Set up the assistant…", ph::SHIELD_CHECK, None);
     add(AllowOnce, "Allow what the assistant asks", ph::CHECK, Some((cs, Key::Y)));
     add(Deny, "Deny what the assistant asks", ph::PROHIBIT, Some((cs, Key::N)));
+    add(Classes, "Go to classes", ph::CUBE, Some((CTRL, Key::M)));
+    add(ClassHere, "Open as a class", ph::CUBE, Some((cs, Key::M)));
+    add(NewClass, "New class", ph::PLUS, None);
+    add(ImportClasses, "Import classes from ReClass…", ph::DOWNLOAD_SIMPLE, None);
+    add(ExportClasses, "Export classes…", ph::EXPORT, None);
+    add(WhoWrites, "Find out who writes this field", ph::PENCIL_SIMPLE_LINE, None);
+    add(WhoUses, "Find out who uses this field", ph::EYE, None);
+    add(WorkOutFields, "Work out its fields", ph::BRACKETS_CURLY, None);
     add(CodeInMiddle, "Put code in the middle", ph::CODE, None);
     add(Definition, "Show definition", ph::BOOK_OPEN_TEXT, Some((NONE, Key::F12)));
     add(Pseudocode, "Show pseudocode", ph::BRACKETS_CURLY, Some((CTRL, Key::F5)));

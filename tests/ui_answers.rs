@@ -63,7 +63,7 @@ fn seen(h: &H) -> String {
 }
 
 /// Those that open a dialog of Windows.
-const ASKS_WINDOWS: [Cmd; 6] = [Cmd::Open, Cmd::Save, Cmd::SaveAs, Cmd::LoadSymbols, Cmd::SaveSelection, Cmd::Compare];
+const ASKS_WINDOWS: [Cmd; 7] = [Cmd::Open, Cmd::Save, Cmd::SaveAs, Cmd::LoadSymbols, Cmd::SaveSelection, Cmd::Compare, Cmd::ImportClasses];
 
 /// Every `of`th command from `from` on, with this file or none.
 fn all_answer(file: Option<&[u8]>, from: usize, of: usize) {

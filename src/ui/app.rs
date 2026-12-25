@@ -1,6 +1,6 @@
 //! The application: owns the open files, lays out the window and carries out commands.
 use super::{
-    assistant, change, chrome,
+    assistant, change, chrome, classes,
     commands::{self, By, Cmd},
     debug::{self, Debugger, Space},
     dialogs::{Answer, Dialog},
@@ -54,6 +54,8 @@ enum Purpose {
     Symbols(u64),
     /// A file that the PDB of this document names.
     Source(u64, String),
+    /// Classes of ReClass.
+    Classes,
 }
 
 pub(super) struct Compare {
@@ -80,6 +82,7 @@ pub struct App {
     pub views: Views,
     pub source: source::State,
     pub assistant: assistant::State,
+    pub classes: classes::State,
     /// The most recent actions carried out, for tests to look at.
     pub actions: Vec<Action>,
     pub(super) toasts: Vec<chrome::Toast>,
@@ -127,6 +130,7 @@ impl App {
             views: Views::default(),
             source: Default::default(),
             assistant,
+            classes: Default::default(),
             actions: vec![],
             toasts: vec![],
             next_id: 1,
@@ -330,6 +334,7 @@ impl App {
         match purpose {
             Purpose::Open => self.open(ctx, path),
             Purpose::Compare => self.load(ctx, path, true),
+            Purpose::Classes => classes::import(self, ctx, &path),
             Purpose::Source(id, file) => source::found(self, ctx, id, &file, &path),
             Purpose::Symbols(id) => {
                 if let Some(d) = self.docs.iter_mut().find(|d| d.id == id) {
@@ -353,6 +358,11 @@ impl App {
         }
     }
 
+    /// Ask for a file of ReClass to take classes from.
+    pub(super) fn pick_classes(&mut self, ctx: &Context) {
+        self.pick(ctx, Purpose::Classes);
+    }
+
     fn pick(&mut self, ctx: &Context, purpose: Purpose) {
         if self.picker.is_some() {
             return;
@@ -365,11 +375,14 @@ impl App {
             _ => None,
         };
         let saving = name.is_some();
-        let symbols = matches!(purpose, Purpose::Symbols(_));
+        let (symbols, classes) = (matches!(purpose, Purpose::Symbols(_)), matches!(purpose, Purpose::Classes));
         let choose = move || {
             let mut d = rfd::FileDialog::new();
             if symbols {
                 d = d.add_filter("Program database", &["pdb"]);
+            }
+            if classes {
+                d = d.add_filter("Classes of ReClass", &["rcnet", "reclass"]);
             }
             if let Some(dir) = dir {
                 d = d.set_directory(dir);
@@ -581,7 +594,7 @@ impl App {
             if matches!(d.cmd, Cmd::Copy | Cmd::Paste) || (self.docs.is_empty() && !d.global) {
                 continue;
             }
-            if typing && (!d.anywhere || d.cmd == Cmd::ToggleBreakpoint && self.debug.watches(ctx)) {
+            if typing && (!d.anywhere || d.cmd == Cmd::ToggleBreakpoint && (self.debug.watches(ctx) || self.classes.watching(ctx))) {
                 continue;
             }
             if ctx.input_mut(|i| i.consume_shortcut(&d.shortcut().unwrap())) {
@@ -628,6 +641,7 @@ impl App {
             By::Source => source::run(self, ctx, cmd),
             By::Trail => trail::run(self, ctx, cmd),
             By::Assistant => assistant::run(self, ctx, cmd),
+            By::Classes => classes::run(self, ctx, cmd),
         };
         if done {
             return;
@@ -896,6 +910,7 @@ impl App {
             Action::PullOut(i) => self.pull_out(i),
             Action::CompareWith(i) => self.start_compare(i),
             Action::Debug(c) => self.send(c),
+            Action::Class(a) => classes::act(self, ctx, a),
             Action::Look(_) | Action::WhereFrom(_) | Action::Input(_) => moment::act(self, ctx, action),
             Action::GotoSpot(..) | Action::Stop { .. } | Action::SetPoint(..) | Action::SetProto(..) | Action::SetSlot { .. } | Action::SetVar { .. } | Action::SetHolds { .. } | Action::KeepNote(..) => session::act(self, ctx, action),
             Action::PickCall(_) | Action::Keep(_) => debug::act(self, ctx, action),
@@ -995,6 +1010,11 @@ impl App {
         }
     }
 
+    /// A file was let go over a window.
+    pub(super) fn dropped(&mut self, ctx: &Context, path: &Path) {
+        if classes::takes(path) { classes::import(self, ctx, path) } else { self.open(ctx, path.to_path_buf()) }
+    }
+
     fn update_title(&mut self, ctx: &Context) {
         let t = self.doc().map_or("hexed".into(), |d| format!("{}{} - hexed", d.name, if d.buffer.dirty() { " *" } else { "" }));
         if t != self.title {
@@ -1027,7 +1047,7 @@ impl eframe::App for App {
         commands::set_hands(self.settings.hands);
         let mut actions = vec![];
         self.poll(&ctx, &mut actions);
-        self.tend_panes();
+        self.tend_panes(&ctx);
         if !self.panes.layout().windows.is_empty() {
             self.panes.monitors = panes::monitors(frame);
         }
@@ -1036,7 +1056,7 @@ impl eframe::App for App {
         self.views.front = self.panes.front();
         self.ask_for(None, actions);
         for f in ctx.input(|i| i.raw.dropped_files.clone()) {
-            self.open(&ctx, f.path().to_path_buf());
+            self.dropped(&ctx, f.path());
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             let count = self.docs.iter().filter(|d| d.buffer.dirty()).count();
@@ -1327,7 +1347,7 @@ pub(super) fn context_menu(resp: &egui::Response, doc: &mut Doc, actions: &mut V
         }
         item(ui, Cmd::Explain);
         // The last two are about a program's memory.
-        for c in [Cmd::Definition, Cmd::CountFromHere, Cmd::TypeFromUse, Cmd::WhereFrom, Cmd::ThisIsInput].into_iter().filter(|c| doc.live.is_some() || !matches!(c, Cmd::WhereFrom | Cmd::ThisIsInput)) {
+        for c in [Cmd::Definition, Cmd::CountFromHere, Cmd::TypeFromUse, Cmd::ClassHere, Cmd::WhereFrom, Cmd::ThisIsInput].into_iter().filter(|c| doc.live.is_some() || !matches!(c, Cmd::WhereFrom | Cmd::ThisIsInput)) {
             item(ui, c);
         }
         if doc.va(doc.view.cursor).is_some() {

@@ -12,13 +12,15 @@ use hexed::{
     re::{
         flow::Want,
         image::{Arch, Image, Symbol},
-        know::Knowledge,
+        know::{Knowledge, Object},
         smart::Probe,
+        source::amend::{At, Expect, Op},
         sym::Source,
         version::Differences,
     },
     ui::{
         App,
+        classes::{Act, For},
         commands::{self, Cmd},
         debug::{self, Debugger, Origin, Space, StandIn, Start, Tab},
         doc::{Action, Doc},
@@ -1655,7 +1657,7 @@ fn learning_goes_with_the_program() {
 #[test]
 fn every_command_and_action_is_safe_to_run() {
     // These open a window of the system, write files, use the clipboard or the network, or start something.
-    let not_here = |c: Cmd| matches!(c, Cmd::Open | Cmd::Save | Cmd::SaveAs | Cmd::SaveSelection | Cmd::Paste | Cmd::ExportPatches | Cmd::Compare | Cmd::LoadSymbols | Cmd::DownloadSymbols | Cmd::DebugRestart);
+    let not_here = |c: Cmd| matches!(c, Cmd::Open | Cmd::Save | Cmd::SaveAs | Cmd::SaveSelection | Cmd::Paste | Cmd::ExportPatches | Cmd::Compare | Cmd::LoadSymbols | Cmd::DownloadSymbols | Cmd::DebugRestart | Cmd::ImportClasses);
     let all = || commands::all().into_iter().map(|d| d.cmd).filter(move |c| !not_here(*c));
     let actions = || {
         let spot = Spot { module: 0, offset: 0x1490 };
@@ -1695,6 +1697,19 @@ fn every_command_and_action_is_safe_to_run() {
             Action::Trail(Hop::CopyExpression),
             Action::Trail(Hop::CopyC),
             Action::Trail(Hop::Keep),
+            Action::Class(Act::Append { doc: None, text: "struct Boss {\n    int health;\n};".into() }),
+            Action::Class(Act::Append { doc: Some(u64::MAX), text: "struct Boss { int health; };".into() }),
+            Action::Class(Act::Append { doc: None, text: "struct {".into() }),
+            Action::Class(Act::Open { at: "rcx".into(), ty: "Nobody".into() }),
+            Action::Class(Act::Open { at: "(((".into(), ty: String::new() }),
+            Action::Class(Act::Object { n: 7, was: Object::default(), now: None }),
+            Action::Class(Act::Change { class: "Nobody".into(), ops: vec![Op::Resize(8)], expect: Expect::default(), say: "" }),
+            Action::Class(Act::Create { name: "Class_1".into(), size: 0x40, to: For::Pointer { class: "Nobody".into(), at: At::default() }, then: vec![] }),
+            Action::Class(Act::RenameClass { old: "Nobody".into(), new: "Somebody".into() }),
+            Action::Class(Act::RemoveClass("Nobody".into())),
+            Action::Class(Act::Duplicate("Nobody".into())),
+            Action::Class(Act::Undo),
+            Action::Class(Act::Redo),
         ]
     };
     let mut nothing = app([1000.0, 700.0]);

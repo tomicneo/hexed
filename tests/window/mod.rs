@@ -311,3 +311,104 @@ pub fn furnish(d: &mut Doc) -> u64 {
     d.revision += 1;
     nt
 }
+
+/// A small program that stands, with objects in its memory.
+pub mod game {
+    use super::*;
+    use hexed::{
+        dbg::{Frame, Group, Memory, Module, Reason, Region, RegionKind, Register, Status, View as State},
+        ui::debug::StandIn,
+    };
+    use std::{
+        collections::{BTreeMap, HashMap},
+        sync::{Mutex, atomic::{AtomicBool, Ordering::Relaxed}},
+        thread::ThreadId,
+    };
+
+    pub const BASE: u64 = 0x1_4000_0000;
+    pub const CODE: u64 = BASE + 0x1000;
+    pub const DATA: u64 = BASE + 0x3000;
+    pub const HEAP: u64 = 0x21B_60A4_0000;
+
+    /// Memory that can change while somebody looks, and that a background job may have to wait for.
+    pub struct Fake(pub Mutex<BTreeMap<u64, Vec<u8>>>, pub AtomicBool, Mutex<HashMap<ThreadId, usize>>);
+    impl Memory for Fake {
+        fn read(&self, va: u64, out: &mut [u8]) -> usize {
+            *self.2.lock().unwrap().entry(std::thread::current().id()).or_default() += 1;
+            // Only the thread of the test has a name.
+            if self.1.load(Relaxed) && std::thread::current().name().is_none() {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            let all = self.0.lock().unwrap();
+            let Some((at, data)) = all.range(..=va).next_back().filter(|(at, d)| va < *at + d.len() as u64) else { return 0 };
+            let d = &data[(va - at) as usize..];
+            let n = d.len().min(out.len());
+            out[..n].copy_from_slice(&d[..n]);
+            n
+        }
+    }
+    impl Fake {
+        /// How often this thread has read, which in a test is the one that draws.
+        pub fn reads(&self) -> usize {
+            self.2.lock().unwrap().get(&std::thread::current().id()).copied().unwrap_or(0)
+        }
+        pub fn put(&self, va: u64, bytes: &[u8]) {
+            let mut all = self.0.lock().unwrap();
+            let (at, data) = all.range_mut(..=va).next_back().unwrap();
+            let at = (va - at) as usize;
+            data[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+    }
+
+    /// `hurt` takes health from a player, and `turn` calls it.
+    pub const HURT: [u8; 18] = [0x8B, 0x41, 0x18, 0x2B, 0xC2, 0x89, 0x41, 0x18, 0xF3, 0x0F, 0x10, 0x41, 0x0C, 0x85, 0xC0, 0x7F, 0x00, 0xC3];
+
+    /// A program that stands in `hurt`, with eight players of 48 bytes. The memory is opened as when a
+    /// program stops for the first time.
+    pub fn program() -> (H, Arc<Fake>) {
+        let mut code = vec![0xCC; 0x1000];
+        code[..18].copy_from_slice(&HURT);
+        // push rbx; mov rbx,rcx; movzx edx,word [rbx+1C]; call hurt; mov rax,[rbx+20]; pop rbx; ret
+        code[0x40..0x54].copy_from_slice(&[0x53, 0x48, 0x8B, 0xD9, 0x0F, 0xB7, 0x53, 0x1C, 0xE8, 0xB3, 0xFF, 0xFF, 0xFF, 0x48, 0x8B, 0x43, 0x20, 0x5B, 0xC3, 0xCC]);
+        let memory = Arc::new(Fake(Mutex::new([(CODE, code), (DATA, vec![0; 0x1000]), (HEAP, vec![0; 0x4000])].into()), AtomicBool::new(false), Mutex::default()));
+        memory.put(DATA + 0x10, &(HEAP + 0x100).to_le_bytes());
+        for i in 0..8 {
+            let at = HEAP + 0x100 + i * 0x40;
+            memory.put(at, &(DATA + 0x100).to_le_bytes());
+            memory.put(at + 8, &(i as u32).to_le_bytes());
+            memory.put(at + 0xC, &1.5f32.to_le_bytes());
+            memory.put(at + 0x18, &100u32.to_le_bytes());
+            memory.put(at + 0x20, &(HEAP + 0x100).to_le_bytes());
+        }
+        memory.put(HEAP + 0x2000, &100f32.to_le_bytes());
+        memory.put(HEAP + 0x2010, &100f64.to_le_bytes());
+        let region = |s: u64, n: u64, kind, write, exec| Region { range: s..s + n, kind, read: true, write, exec, guard: false };
+        let mut registers: Vec<Register> = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
+            .map(|n| Register { name: n, group: Group::General, value: if n == "rcx" { HEAP as u128 + 0x100 } else { 0 }, size: 8, changed: false })
+            .into();
+        registers.push(Register { name: "rip", group: Group::General, value: CODE as u128, size: 8, changed: true });
+        let view = State {
+            revision: 1,
+            stop: 1,
+            status: Status::Stopped(Reason::Step),
+            pid: 4242,
+            program: "C:/samples/game.exe".into(),
+            thread: 1,
+            threads: vec![hexed::dbg::Thread { id: 1, name: "Main thread".into(), ip: CODE, teb: 0, suspended: false, held: false, waits: None }],
+            registers,
+            frames: vec![Frame { ip: CODE, sp: 0x7_F000, ..Default::default() }],
+            modules: vec![Module { name: "game.exe".into(), path: "C:/samples/game.exe".into(), base: BASE, size: 0x5000, build: None }].into(),
+            regions: vec![region(CODE, 0x1000, RegionKind::Image, false, true), region(DATA, 0x1000, RegionKind::Image, true, false), region(HEAP, 0x4000, RegionKind::Heap, true, false)].into(),
+            ..Default::default()
+        };
+        let mut h = blank([1100.0, 860.0]);
+        h.state_mut().panes.edit(|l| {
+            l.show(View::Search);
+            l.close(View::Inspector.id()) | l.close(View::Disassembly.id())
+        });
+        h.state_mut().debug.state.stand_in = Some(StandIn::new(view, Some(memory.clone())));
+        settle(&mut h, 20);
+        assert!(doc(&h).live.is_some());
+        (h, memory)
+    }
+}

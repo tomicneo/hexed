@@ -1,0 +1,291 @@
+//! Classes over the memory of a program that is made by hand: where a change of them goes, and who sees it.
+//! PNGs go to `shots/know-classes-*.png`.
+mod dll;
+mod window;
+use hexed::{
+    dbg::{Armed, Breakpoint, Command, Module, Place, Reason, Status, Then, Trigger, View as State},
+    re::know::{Object, Project},
+    ui::{classes::{self, Act, Home}, debug::StandIn},
+};
+use std::path::{Path, PathBuf};
+use window::{game::*, *};
+
+const PLAYER: &str = "struct Player {\n    int64_t table;\n    int id;\n    float speed;\n    int64_t unknown;\n    int health;\n};";
+
+/// As its file would be kept, which there is none of here.
+fn kept(h: &H) -> Project {
+    h.state().settings.projects.get(Path::new("C:/samples/game.exe")).cloned().unwrap_or_default()
+}
+
+fn act(h: &mut H, a: Act) {
+    let ctx = h.ctx.clone();
+    h.state_mut().act(&ctx, Action::Class(a));
+}
+
+fn append(text: &str) -> Act {
+    Act::Append { doc: None, text: text.into() }
+}
+
+/// Go on with another view of the program.
+fn change(h: &mut H, f: impl FnOnce(&mut State)) {
+    let s = h.state_mut().debug.state.stand_in.as_mut().unwrap();
+    let mut v = (*s.view).clone();
+    v.revision += 1;
+    f(&mut v);
+    s.view = v.into();
+}
+
+fn size(h: &H, name: &str) -> Option<u32> {
+    doc(h).know.types.get(name).map(|d| d.size)
+}
+
+/// A program with one more module, whose file is open.
+fn with_library(h: &mut H) -> PathBuf {
+    let library = dll::Dll::new("own.dll", 2, 0x7FF0_0000_0000);
+    let folder = std::env::temp_dir().join(format!("hexed-classes-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("own.dll");
+    std::fs::write(&path, &library.file).unwrap();
+    let module = Module { path: path.clone(), ..library.module() };
+    change(h, |v| v.modules = v.modules.iter().cloned().chain([module]).collect());
+    h.state_mut().add(Buffer::open(&path).unwrap());
+    settle(h, 10);
+    folder
+}
+
+#[test]
+fn a_change_goes_where_the_program_keeps_it() {
+    let (mut h, _) = program();
+    let folder = with_library(&mut h);
+    assert_eq!((h.state().active, h.state().docs.len()), (1, 2), "the file of the library is in front");
+    let memory = doc(&h).id;
+    assert_eq!(classes::subject(h.state()), Some(memory));
+    assert_eq!(classes::home(h.state(), memory), Some(Home::File("C:/samples/game.exe".into())));
+    act(&mut h, Act::Open { at: format!("{:X}", DATA + 0x10), ty: String::new() });
+    act(&mut h, append(PLAYER));
+    let made = kept(&h);
+    assert!(made.source.contains("int health;"), "{}", made.source);
+    assert_eq!(made.objects, [Object { at: "\"game.exe\"+0x3010".into(), ..Default::default() }], "written so that it is found again");
+    // Neither its bytes nor what is known of it are another's.
+    let file = &h.state().docs[1];
+    assert!(file.project.is_empty() && !file.buffer.dirty(), "{:?}", file.project);
+    assert_eq!(h.state().active, 1, "and it stays in front");
+    settle(&mut h, 5);
+    assert!(h.state().docs[1].project.is_empty() && size(&h, "Player") == Some(32));
+    // A place on the heap means nothing in another run.
+    act(&mut h, Act::Open { at: format!("{:X}", HEAP + 0x100), ty: "Player".into() });
+    assert_eq!(kept(&h).objects[1], Object { ty: "Player".into(), at: format!("{:X}", HEAP + 0x100), pid: Some(4242), ..Default::default() });
+    // The same once more brings its tab up. One that is not what it was is left alone.
+    act(&mut h, Act::Open { at: "\"game.exe\"+0x3010".into(), ty: String::new() });
+    assert_eq!((kept(&h).objects.len(), h.state().classes.pane.tab.values().copied().collect::<Vec<_>>()), (2, vec![0]));
+    act(&mut h, Act::Object { n: 0, was: Object::default(), now: None });
+    assert_eq!(kept(&h).objects.len(), 2);
+    let was = kept(&h).objects[0].clone();
+    act(&mut h, Act::Object { n: 0, was, now: None });
+    assert_eq!(kept(&h).objects.len(), 1);
+    assert_eq!(h.state().classes.history.done.len(), 1, "only the class is a step");
+    drop(h);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn every_copy_is_new_at_once_and_the_rest_follows() {
+    let (mut h, _) = program();
+    act(&mut h, append(PLAYER));
+    // No frame has been drawn since.
+    assert!(doc(&h).project.source.contains("struct Player"));
+    assert_eq!(size(&h, "Player"), None);
+    assert!(h.state().busy() && doc(&h).describing() && doc(&h).activity().is_some());
+    h.step();
+    assert!(h.state().busy(), "it waits for more of them");
+    act(&mut h, append("struct Boss {\n    Player self;\n    int rage;\n};"));
+    // Both come with one description.
+    for _ in 0..2000 {
+        if size(&h, "Player").is_some() {
+            break;
+        }
+        assert!(h.state().busy());
+        std::thread::sleep(Duration::from_millis(2));
+        h.step();
+    }
+    assert_eq!((size(&h, "Player"), size(&h, "Boss")), (Some(32), Some(40)));
+    settle(&mut h, 1);
+    assert!(!h.state().busy() && !doc(&h).describing());
+    // What cannot be read is refused as a whole.
+    act(&mut h, append("struct Broken {\n    NO_SUCH_TYPE x;\n};"));
+    assert!(!doc(&h).project.source.contains("Broken") && !doc(&h).describing());
+    assert!(h.state().messages().last().unwrap().contains("NO_SUCH_TYPE"), "{:?}", h.state().messages());
+}
+
+#[test]
+fn typing_and_changing_a_class_both_survive() {
+    let (mut h, _) = program();
+    h.state_mut().panes.edit(|l| {
+        l.show(View::Types);
+        true
+    });
+    settle(&mut h, 20);
+    click(&mut h, "Your types");
+    let id = Id::unique(("types-source", doc(&h).id));
+    h.ctx.memory_mut(|m| m.request_focus(id));
+    h.step();
+    let write = |h: &mut H, text: &str| {
+        h.event(Event::Text(text.into()));
+        h.step();
+        h.step();
+    };
+    write(&mut h, "struct Mine {\n    int first;\n};\n");
+    assert!(doc(&h).project.source.contains("Mine") && doc(&h).describing(), "at once, but not read yet");
+    act(&mut h, append(PLAYER));
+    let both = |h: &H| ["Mine", "Player"].map(|n| doc(h).project.source.contains(n));
+    assert_eq!(both(&h), [true; 2]);
+    // The field has taken that over, with the caret where it was, so the next letters keep it.
+    h.step();
+    write(&mut h, "\nstruct Later {");
+    for _ in 0..3 {
+        assert!(doc(&h).describing(), "nobody has read it yet");
+        assert_eq!(both(&h), [true; 2]);
+        assert!(doc(&h).project.source.contains("struct Later {"), "it was turned back: {}", doc(&h).project.source);
+        h.step();
+    }
+    write(&mut h, "\n    int x;\n};\n");
+    settle(&mut h, 5);
+    assert_eq!((doc(&h).know.error.as_str(), size(&h, "Mine"), size(&h, "Player"), size(&h, "Later")), ("", Some(4), Some(32), Some(4)));
+    assert_eq!(kept(&h).source, doc(&h).project.source);
+    shot(&mut h, "classes-typed");
+}
+
+#[test]
+fn a_program_without_a_file_keeps_its_classes_while_it_runs() {
+    let (mut h, _) = program();
+    change(&mut h, |v| v.modules = [Module { path: PathBuf::new(), ..v.modules[0].clone() }].into());
+    settle(&mut h, 10);
+    let memory = doc(&h).id;
+    assert_eq!(classes::home(h.state(), memory), Some(Home::Own(memory)));
+    act(&mut h, append(PLAYER));
+    act(&mut h, Act::Open { at: "rcx".into(), ty: "Player".into() });
+    settle(&mut h, 5);
+    assert!(h.state().settings.projects.is_empty());
+    // Memory is laid out anew, so everything is described from the beginning.
+    let revision = doc(&h).revision;
+    change(&mut h, |v| {
+        v.stop += 1;
+        v.regions = v.regions[..2].iter().cloned().chain([hexed::dbg::Region { range: HEAP..HEAP + 0x3000, ..v.regions[2].clone() }]).collect();
+    });
+    settle(&mut h, 10);
+    let d = doc(&h);
+    assert!(d.revision > revision && size(&h, "Player") == Some(32));
+    assert_eq!(d.project.objects, [Object { ty: "Player".into(), at: "rcx".into(), pid: Some(4242), ..Default::default() }]);
+    assert!(d.live.as_ref().unwrap().own.source == d.project.source);
+}
+
+/// One broken line leaves everything else as it was.
+#[test]
+fn a_mistake_elsewhere_changes_nothing_here() {
+    let (mut h, _) = program();
+    let ctx = h.ctx.clone();
+    h.state_mut().act(&ctx, Action::SetSource(format!("struct Wrong {{\n    NO_SUCH_TYPE x;\n}};\n{PLAYER}")));
+    settle(&mut h, 3);
+    assert!(doc(&h).know.error.starts_with("line 2: "), "{}", doc(&h).know.error);
+    assert_eq!(size(&h, "Player"), Some(32));
+    act(&mut h, append("struct Boss {\n    Player self;\n};"));
+    settle(&mut h, 3);
+    assert_eq!(size(&h, "Boss"), Some(32));
+}
+
+/// A breakpoint that only counts for the classes belongs to nobody else.
+#[test]
+fn what_only_counts_is_never_taken_for_the_users() {
+    let (mut h, _) = program();
+    let place = || Place::Module("game.exe".into(), 0x3018);
+    let quiet = Breakpoint { quiet: true, trigger: Trigger::Write(4), then: Then::Log, ..Breakpoint::at(place()) };
+    let own = Breakpoint::at(Place::Module("game.exe".into(), 0x1040));
+    let armed = |id, spec| Armed { id, spec, address: None, hits: 0, error: String::new() };
+    change(&mut h, |v| v.breakpoints = vec![armed(1, quiet.clone()), armed(2, own.clone())]);
+    settle(&mut h, 5);
+    assert_eq!(h.state().debug.breakpoints, std::slice::from_ref(&own), "only the user's is kept");
+    // One of the user's at the same place is another one, and taking that away leaves this alone.
+    let ctx = h.ctx.clone();
+    h.state_mut().program.sent.clear();
+    h.state_mut().act(&ctx, Action::Stop { places: vec![(place(), Trigger::Write(4))], then: Then::Stop });
+    match &h.state().program.sent[..] {
+        [Command::AddBreakpoint(b)] => assert!(!b.quiet && b.then == Then::Stop),
+        sent => panic!("{sent:?}"),
+    }
+    let at = doc(&h).live.as_ref().unwrap().layout.offset(DATA + 0x18).unwrap();
+    go(&mut h, at..at + 4);
+    h.state_mut().program.sent.clear();
+    h.state_mut().run(&ctx, Cmd::ToggleBreakpoint);
+    let sent = &h.state().program.sent;
+    assert!(!sent.iter().any(|c| matches!(c, Command::RemoveBreakpoint(1) | Command::ChangeBreakpoint(1, _))), "{sent:?}");
+    // Even among those that are kept it would not go with the file.
+    h.state_mut().debug.breakpoints = vec![quiet, own.clone()];
+    let mut saved = Saved::default();
+    eframe::App::save(h.state_mut(), &mut saved);
+    assert!(!saved.0.contains("Write(4)"), "{}", saved.0);
+}
+
+/// What the app would write to the disk.
+#[derive(Default)]
+struct Saved(String);
+
+impl eframe::Storage for Saved {
+    fn get_string(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn set_string(&mut self, _: &str, value: String) {
+        self.0 += &value;
+    }
+    fn remove_string(&mut self, _: &str) {}
+    fn flush(&mut self) {}
+}
+
+#[test]
+fn an_empty_pane_says_how_to_begin() {
+    let (mut h, memory) = program();
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, Cmd::Classes);
+    settle(&mut h, 30);
+    assert_eq!(h.state().panes.keys_in(0).map(|p| p.view), Some(View::Classes));
+    let r = h.state().panes.rect(View::Classes.id()).unwrap().1;
+    assert!(r.width() > 300.0, "{r}");
+    shot(&mut h, "classes-empty");
+    // Keys that would change bytes elsewhere change none from here.
+    let reads = memory.reads();
+    h.state_mut().program.sent.clear();
+    for (m, k) in [(Modifiers::COMMAND, Key::Z), (Modifiers::COMMAND, Key::N), (Modifiers::COMMAND, Key::R), (Modifiers::NONE, Key::Delete), (Modifiers::NONE, Key::Num7)] {
+        h.key_press_modifiers(m, k);
+        settle(&mut h, 3);
+    }
+    assert!(!doc(&h).buffer.dirty() && h.state().program.sent.is_empty());
+    assert!(h.state().messages().contains(&"This is about bytes. Go to them first"), "{:?}", h.state().messages());
+    assert_eq!(memory.reads(), reads, "without an object there is nothing to read");
+    // And what stands at the cursor of the bytes gets a tab.
+    let at = doc(&h).live.as_ref().unwrap().layout.offset(DATA + 0x10).unwrap();
+    go(&mut h, at..at + 1);
+    h.state_mut().run(&ctx, Cmd::ClassHere);
+    assert_eq!(kept(&h).objects.iter().map(|o| o.at.as_str()).collect::<Vec<_>>(), ["\"game.exe\"+0x3010"]);
+}
+
+/// The document and the program end, and with them the memory that the classes were about.
+#[test]
+fn without_the_program_it_is_about_the_file() {
+    let mut h = blank([1100.0, 860.0]);
+    assert_eq!(classes::subject(h.state()), None);
+    act(&mut h, append(PLAYER));
+    assert_eq!(h.state().messages(), ["Open a file or start a program first"]);
+    h.state_mut().add(Buffer::from_vec(vec![0; 64]));
+    settle(&mut h, 10);
+    let id = doc(&h).id;
+    assert_eq!((classes::subject(h.state()), classes::home(h.state(), id)), (Some(id), Some(Home::Doc(id))));
+    act(&mut h, append(PLAYER));
+    settle(&mut h, 3);
+    assert_eq!(size(&h, "Player"), Some(32));
+    // While a program runs that has nothing to do with it, it is still about the file.
+    let (g, _) = program();
+    let view = State { status: Status::Stopped(Reason::Step), ..(*g.state().debug.view().unwrap()).clone() };
+    h.state_mut().debug.state.stand_in = Some(StandIn::new(view, Some(Arc::new(()))));
+    settle(&mut h, 5);
+    h.state_mut().active = 0;
+    assert_eq!(classes::subject(h.state()), Some(id));
+}

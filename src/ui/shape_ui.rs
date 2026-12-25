@@ -2,6 +2,7 @@
 //! both; what they need to know and carry out is here.
 use super::{
     app::App,
+    classes::Act,
     commands::Cmd,
     doc::{Action, Doc},
     dock, live,
@@ -24,6 +25,7 @@ use crate::{
         image::Image,
         seen::{Data, Kinds},
         shape::{self, Held, Touch, Way},
+        source::amend::{self, Yours},
         types::{Mark, Origin, Type, Types, parse},
     },
 };
@@ -383,7 +385,7 @@ pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
 }
 
 /// What the cursor is on and everything seen about it, ready to be followed through the code.
-fn learn(d: &Doc, look: &Look) -> Option<impl FnOnce() -> Option<Object> + Send + 'static + use<>> {
+pub(super) fn learn(d: &Doc, look: &Look) -> Option<impl FnOnce() -> Option<Object> + Send + 'static + use<>> {
     let image = d.image.clone().filter(|i| i.arch.is_x86())?;
     let (snap, know) = (d.buffer.snapshot(), d.know.clone());
     let here = d.focus();
@@ -465,7 +467,7 @@ fn learn(d: &Doc, look: &Look) -> Option<impl FnOnce() -> Option<Object> + Send 
 
 /// Every access to an object that was watched, recorded or learned. For an object without an end only
 /// its start is certain to be its own.
-fn seen(ev: &Evidence, at: u64, size: Option<u64>) -> Vec<Touch> {
+pub(super) fn seen(ev: &Evidence, at: u64, size: Option<u64>) -> Vec<Touch> {
     let end = at.saturating_add(size.unwrap_or(1));
     let mut out: Vec<Touch> = vec![];
     let mut add = |ip: u64, address: u64, size: u8, write: bool, kind: Kinds| {
@@ -506,8 +508,12 @@ fn seen(ev: &Evidence, at: u64, size: Option<u64>) -> Vec<Touch> {
 /// one as soon as the type is known.
 pub fn keep(doc: &mut Doc, name: &str) -> Vec<Action> {
     let Some(o) = &doc.narrow.object else { return vec![] };
-    let source = doc.project.source.trim_end();
-    let mut out = vec![Action::SetSource(if source.is_empty() { o.text.clone() } else { format!("{source}\n\n{}", o.text) })];
+    // Tried first: `kept` waits for a type that would never come.
+    let types = &doc.know.types;
+    if let Err(why) = amend::append(&Yours::read(&doc.project.source, &amend::others(types), types.ptr()), &o.text) {
+        return vec![Action::Error(why.to_string())];
+    }
+    let mut out = vec![Action::Class(Act::Append { doc: Some(doc.id), text: o.text.clone() })];
     for ((function, register), places) in &o.held {
         // What was said about other places of the same register stays.
         let mut at = doc.project.holds.get(&(*function, *register)).cloned().unwrap_or_default();

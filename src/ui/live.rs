@@ -69,6 +69,9 @@ pub struct Live {
     chosen: Option<PathBuf>,
     /// Corrections about memory that no file is behind. Everything is keyed by address.
     pub own: Project,
+    /// Where objects of the classes are right now: address, type and name. Nobody said that about the
+    /// place itself, so it is never kept, and gives way to what somebody did say.
+    placed: Vec<(u64, String, String)>,
 }
 
 /// Where a correction belongs.
@@ -115,6 +118,7 @@ pub fn open(id: u64, view: &View, memory: SharedMemory, options: Options, chosen
         moved: HashMap::new(),
         chosen,
         own: Project::default(),
+        placed: vec![],
     });
     learn(&mut doc, view, ctx);
     describe(&mut doc, view, &|_| None, ctx);
@@ -257,17 +261,26 @@ impl Live {
         }
     }
 
-    /// Everything the user said about the program and its modules, in this document's terms.
-    fn corrections(&self, view: &View, of: Projects) -> Project {
+    /// Say where objects of the classes are, while the program stands. Returns whether that is news, and then
+    /// the document needs `corrected` again.
+    pub fn place(&mut self, objects: Vec<(u64, String, String)>) -> bool {
+        let news = self.placed != objects;
+        self.placed = objects;
+        news
+    }
+
+    /// Everything the user said about the program and its modules, in this document's terms. It only
+    /// copies, so it can be asked for after each change.
+    pub fn corrected(&self, view: &View, of: Projects) -> Project {
         let at = |va: u64| self.layout.offset(va);
         let own = &self.own;
-        let mut out = Project { names: own.names.clone(), source: own.source.clone(), protos: own.protos.clone(), slots: own.slots.clone(), vars: own.vars.clone(), holds: own.holds.clone(), ..Default::default() };
+        let mut out = Project { names: own.names.clone(), source: own.source.clone(), protos: own.protos.clone(), slots: own.slots.clone(), vars: own.vars.clone(), holds: own.holds.clone(), objects: own.objects.clone(), ..Default::default() };
         out.types.extend(self.own.types.iter().filter_map(|(va, t)| Some((at(*va)?, t.clone()))));
         out.notes.extend(self.own.notes.iter().filter_map(|(va, t)| Some((at(*va)?, t.clone()))));
         for (i, m) in view.modules.iter().enumerate() {
             let Some(p) = of(&m.path) else { continue };
             if i == 0 {
-                (out.source, out.kept) = (p.source, p.kept);
+                (out.source, out.kept, out.objects) = (p.source, p.kept, p.objects);
             }
             let Some(Some(k)) = self.known.get(&m.path) else { continue };
             let slide = m.base.wrapping_sub(k.image.base);
@@ -288,6 +301,11 @@ impl Live {
             }
             out.types.extend(p.types.into_iter().filter_map(|(o, t)| Some((to(o)?, t))));
             out.notes.extend(p.notes.into_iter().filter_map(|(o, t)| Some((to(o)?, t))));
+        }
+        for (va, ty, name) in &self.placed {
+            if let Some(o) = at(*va) {
+                out.types.entry(o).or_insert_with(|| (ty.clone(), name.clone()));
+            }
         }
         out
     }
@@ -505,7 +523,7 @@ fn describe(doc: &mut Doc, view: &View, of: Projects, ctx: &Context) {
     let known: Vec<Known> = view.modules.iter().filter_map(|m| Some(Known { module: m.clone(), file: l.known.get(&m.path)?.clone()?, differs: differs(m) })).collect();
     let image = Arc::new(live::image(view, &l.layout, &known));
     let facts = live::facts(&l.layout, &known);
-    doc.project = l.corrections(view, of);
+    doc.project = l.corrected(view, of);
     doc.little_endian = true;
     doc.describe(ctx, image, facts);
 }

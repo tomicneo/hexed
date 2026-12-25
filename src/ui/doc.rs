@@ -31,7 +31,7 @@ use crate::{
 };
 use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
-use std::{ops::Range, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, ops::Range, path::PathBuf, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Pane {
@@ -87,6 +87,8 @@ pub enum Action {
     Note(u64, String),
     /// Replace the user's C declarations.
     SetSource(String),
+    /// Something with the classes. Handled by `classes::act`.
+    Class(super::classes::Act),
     /// Start debugging what the start dialog described.
     Launch(crate::dbg::Launch),
     Attach(u32),
@@ -475,8 +477,12 @@ pub struct Doc {
     /// `image` as the headers alone describe it.
     headers: Option<Arc<Image>>,
     facts: Option<Arc<Facts>>,
-    facts_job: Option<Job<(Arc<Facts>, Knowledge)>>,
-    know_job: Option<Job<Knowledge>>,
+    facts_job: Option<Job<(Arc<Facts>, Basis, Knowledge)>>,
+    know_job: Option<Job<(Basis, Knowledge)>>,
+    /// The last knowledge that was put together here, and what its image was made from.
+    made: Option<(Basis, Arc<Knowledge>)>,
+    /// When to take in what changed in `project` without anybody waiting for it.
+    project_due: Option<f64>,
     /// What running this build has shown.
     pub(super) seen: Option<Arc<Digest>>,
     /// The builds, where they begin, and the buffer generation it was last made for. `None`: there is
@@ -526,6 +532,28 @@ pub struct Doc {
     pub lines: source::Known,
 }
 
+/// What the image of the knowledge was made from. Most of what the user says changes none of it, and then
+/// the image can stay, which is most of the work in a large program.
+#[derive(Clone)]
+struct Basis {
+    headers: Option<Arc<Image>>,
+    facts: Option<Arc<Facts>>,
+    seen: Option<Arc<Digest>>,
+    names: BTreeMap<u64, String>,
+    modules: BTreeMap<u64, String>,
+}
+
+impl Basis {
+    fn same(&self, o: &Self) -> bool {
+        fn is<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+            a.as_ref().map(Arc::as_ptr) == b.as_ref().map(Arc::as_ptr)
+        }
+        is(&self.headers, &o.headers) && is(&self.facts, &o.facts) && is(&self.seen, &o.seen) && self.names == o.names && self.modules == o.modules
+    }
+}
+
+/// Seconds without another change of a class before names and types are put together again.
+const PAUSE: f64 = 0.35;
 /// Above this, analysis of an edited file would mean copying it on every pause.
 const REANALYSE_LIMIT: u64 = 128 << 20;
 /// Seconds without an edit before anything looks at the bytes again.
@@ -552,6 +580,8 @@ impl Doc {
             facts: None,
             facts_job: None,
             know_job: None,
+            made: None,
+            project_due: None,
             seen: None,
             seen_for: None,
             seen_job: None,
@@ -830,12 +860,13 @@ impl Doc {
     pub fn learn(&mut self, ctx: &Context) {
         let (snap, headers, arch, path) = (self.buffer.snapshot(), self.headers.clone(), self.arch().0, self.buffer.path.clone());
         let (opts, previous, project) = (self.symbols_from.clone(), self.facts.clone(), self.project.clone());
-        let seen = self.seen.clone();
-        self.know_job = None;
+        let (seen, mut basis) = (self.seen.clone(), self.basis());
+        (self.know_job, self.project_due) = (None, None);
         self.facts_job = Some(Job::spawn(Self::wake(ctx), move |t| {
             let facts = Arc::new(know::facts(&snap, headers.as_ref(), arch, path.as_deref(), &opts, previous.as_deref(), t));
             let know = know::assemble(snap.len(), headers.as_ref(), arch, &facts, seen.as_deref(), &project);
-            (facts, know)
+            basis.facts = Some(facts.clone());
+            (facts, basis, know)
         }));
     }
 
@@ -846,10 +877,28 @@ impl Doc {
     }
 
     pub(super) fn reassemble(&mut self, ctx: &Context) {
-        let (len, headers, arch, project) = (self.len(), self.headers.clone(), self.arch().0, self.project.clone());
-        let facts = self.facts.clone().unwrap_or_default();
-        let seen = self.seen.clone();
-        self.know_job = Some(Job::spawn(Self::wake(ctx), move |_| know::assemble(len, headers.as_ref(), arch, &facts, seen.as_deref(), &project)));
+        let (len, arch, project, basis) = (self.len(), self.arch().0, self.project.clone(), self.basis());
+        let old = self.made.as_ref().filter(|m| m.0.same(&basis)).map(|m| m.1.clone());
+        self.project_due = None;
+        self.know_job = Some(Job::spawn(Self::wake(ctx), move |_| {
+            let (headers, facts, seen) = (basis.headers.as_ref(), basis.facts.clone().unwrap_or_default(), basis.seen.as_deref());
+            let know = match old {
+                Some(old) => know::retype(&old, len, headers, arch, &facts, seen, &project),
+                None => know::assemble(len, headers, arch, &facts, seen, &project),
+            };
+            (basis, know)
+        }));
+    }
+
+    fn basis(&self) -> Basis {
+        Basis { headers: self.headers.clone(), facts: self.facts.clone(), seen: self.seen.clone(), names: self.project.names.clone(), modules: self.project.modules.clone() }
+    }
+
+    /// Take in what was changed in `project` once nothing more is changed for a moment. For classes, of
+    /// which each view sees the text at once.
+    pub(super) fn reassemble_soon(&mut self, ctx: &Context) {
+        self.project_due = Some(ctx.input(|i| i.time) + PAUSE);
+        ctx.request_repaint_after_secs(PAUSE as f32);
     }
 
     /// Take in what was seen of this file in other runs, and in this one when it is among `changed`. The
@@ -893,11 +942,12 @@ impl Doc {
         }
     }
 
-    fn accept(&mut self, mut know: Knowledge) {
+    fn accept(&mut self, basis: Basis, mut know: Knowledge) {
         know.locals = source::locals(&self.lines).or(know.locals);
         know.guesses = self.know.guesses.clone();
         self.image = know.image.clone().or(self.headers.clone());
         self.know = Arc::new(know);
+        self.made = Some((basis, self.know.clone()));
         self.revision += 1;
     }
 
@@ -982,17 +1032,24 @@ impl Doc {
             }
             self.learn(ctx);
         }
-        if let Some((facts, know)) = jobs::take(&mut self.facts_job) {
+        if let Some(at) = self.project_due {
+            if now >= at {
+                self.reassemble(ctx);
+            } else {
+                ctx.request_repaint_after_secs((at - now) as f32);
+            }
+        }
+        if let Some((facts, basis, know)) = jobs::take(&mut self.facts_job) {
             self.facts = Some(facts);
-            self.accept(know);
+            self.accept(basis, know);
             if self.know_job.is_some() {
                 // The user changed something while the facts were gathered.
                 self.reassemble(ctx);
             }
         } else if self.facts_job.is_none()
-            && let Some(know) = jobs::take(&mut self.know_job)
+            && let Some((basis, know)) = jobs::take(&mut self.know_job)
         {
-            self.accept(know);
+            self.accept(basis, know);
         }
         if let Some(r) = jobs::take(&mut self.download) {
             match r {
@@ -1124,7 +1181,7 @@ impl Doc {
         if let Some(j) = &self.facts_job {
             return Some(("Resolving names and types", p(&j.token)));
         }
-        (self.analysis_job.is_some() || self.know_job.is_some()).then_some(("Analysing", None))
+        (self.analysis_job.is_some() || self.know_job.is_some() || self.project_due.is_some()).then_some(("Analysing", None))
     }
 
     /// Whether anything about it is still being worked out, also what is not worth showing there.
@@ -1134,7 +1191,7 @@ impl Doc {
 
     /// Whether names and types are still being gathered, so that what is shown may be out of date.
     pub fn describing(&self) -> bool {
-        self.analysis_job.is_some() || self.facts_job.is_some() || self.know_job.is_some()
+        self.analysis_job.is_some() || self.facts_job.is_some() || self.know_job.is_some() || self.project_due.is_some()
     }
 
     /// Stop everything that might hold the file open.

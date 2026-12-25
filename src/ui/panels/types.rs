@@ -447,7 +447,7 @@ pub(super) fn tree(ui: &mut Ui, doc: &mut Doc, id: Id, nodes: &[Node], whole: Op
             let slot = Rect::from_min_max(pos2(right - room.max(90.0) - 6.0, rect.top() + 1.0), pos2(rect.right(), rect.bottom() - 1.0));
             text_at(ui, pos2(x, y), &n.name, theme::ui(12.5), TEXT(), slot.left() - x - 8.0);
             let f = whole.and_then(|m| field_of(&doc.know.types, &m.ty, m.range.start, n, 0));
-            match f.map(|f| edit_value(ui, slot, text, &doc.know.types, &f, doc.little_endian, true)) {
+            match f.map(|f| edit_value(ui, value_id(), slot, text, &doc.know.types, &f, doc.little_endian, true)) {
                 Some(Edit::Open) => {}
                 Some(Edit::Write(b)) => {
                     actions.push(Action::Write(n.range.start, b, "Value written"));
@@ -492,7 +492,7 @@ pub(super) fn tree(ui: &mut Ui, doc: &mut Doc, id: Id, nodes: &[Node], whole: Op
                     ui.painter().hline(edge..=right, y + 8.0, Stroke::new(1.0, LINE_STRONG()));
                     ui.ctx().set_cursor_icon(CursorIcon::Text);
                     if v.clicked() {
-                        begin(ui, &text);
+                        begin(ui, value_id(), &text);
                         edit = Some((r.path, text));
                     }
                 }
@@ -528,7 +528,7 @@ pub(super) fn tree(ui: &mut Ui, doc: &mut Doc, id: Id, nodes: &[Node], whole: Op
                 if let Some(text) = text
                     && menu_item(ui, ph::PENCIL_SIMPLE, "Edit value", "")
                 {
-                    begin(ui, &text);
+                    begin(ui, value_id(), &text);
                     edit = Some((r.path, text));
                 }
             }
@@ -674,6 +674,12 @@ pub(crate) fn spelled(types: &Types, ty: &Type, v: u64) -> Option<String> {
     }
 }
 
+/// The same for one of any size and kind, from its bytes in the order of memory.
+#[allow(dead_code, reason = "filled in by the parts")]
+pub(crate) fn spelled_bytes(_types: &Types, _f: &FieldType, _bytes: &[u8]) -> Option<String> {
+    None
+}
+
 /// `hex`: digits that make no decimal number are hexadecimal without saying so.
 fn number(s: &str, hex: bool) -> Option<i128> {
     let s = s.trim().replace(['_', ','], "");
@@ -687,7 +693,7 @@ fn number(s: &str, hex: bool) -> Option<i128> {
 
 /// Bytes for what was typed: a number, or for enums the constants' names joined with `|`. `hex` as in
 /// `number`.
-fn encode(types: &Types, f: &FieldType, text: &str, little: bool, hex: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn encode(types: &Types, f: &FieldType, text: &str, little: bool, hex: bool) -> Result<Vec<u8>, String> {
     let n = types.size_of(&f.0) as usize;
     let words: &[(Arc<str>, u64)] = match types.strip(&f.0) {
         Type::Named(t) => match types.get(t).map(|d| &d.kind) {
@@ -737,12 +743,13 @@ fn value_id() -> Id {
     panes::id("types-value")
 }
 
-/// Open the value field with everything selected.
-pub(crate) fn begin(ui: &Ui, text: &str) {
-    let mut st = TextEdit::load_state(ui.ctx(), value_id()).unwrap_or_default();
+/// Open the value field with everything selected. Each view has an `id` of its own for it, since two of
+/// them can be open.
+pub(crate) fn begin(ui: &Ui, id: Id, text: &str) {
+    let mut st = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
     st.cursor.set_char_range(Some(CCursorRange::select_all_str(text)));
-    TextEdit::store_state(ui.ctx(), value_id(), st);
-    ui.memory_mut(|m| m.request_focus(value_id()));
+    TextEdit::store_state(ui.ctx(), id, st);
+    ui.memory_mut(|m| m.request_focus(id));
 }
 
 pub(crate) enum Edit {
@@ -752,7 +759,8 @@ pub(crate) enum Edit {
 }
 
 /// `hex` as in `number`.
-pub(crate) fn edit_value(ui: &mut Ui, slot: Rect, text: &mut String, types: &Types, f: &FieldType, little: bool, hex: bool) -> Edit {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn edit_value(ui: &mut Ui, id: Id, slot: Rect, text: &mut String, types: &Types, f: &FieldType, little: bool, hex: bool) -> Edit {
     let bytes = encode(types, f, text, little, hex);
     let error = bytes.as_ref().err().filter(|_| !text.trim().is_empty());
     if error.is_some() {
@@ -762,7 +770,7 @@ pub(crate) fn edit_value(ui: &mut Ui, slot: Rect, text: &mut String, types: &Typ
     }
     let inner = slot.shrink2(vec2(7.0, 0.0));
     let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
-    let resp = child.add(TextEdit::singleline(text).id(value_id()).font(mono(11.5)).text_color(TEXT()).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).align(Align2::LEFT_CENTER).desired_width(inner.width()));
+    let resp = child.add(TextEdit::singleline(text).id(id).font(mono(11.5)).text_color(TEXT()).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).align(Align2::LEFT_CENTER).desired_width(inner.width()));
     if let Some(e) = error {
         resp.show_tooltip_text(egui::RichText::new(e).color(ERROR()));
     }
@@ -787,15 +795,13 @@ pub(crate) fn edit_value(ui: &mut Ui, slot: Rect, text: &mut String, types: &Typ
 // --------------------------------------------------------------- Your types
 
 const EXAMPLE: &str = "struct Player {\n    int health;\n    WCHAR name[16];\n    Player *next;\n};\n";
-/// How long typing must pause before the declarations are read.
-const PAUSE: f64 = 0.35;
-
 #[derive(Clone, Default)]
 struct Draft {
     text: String,
-    /// The declarations this draft started from or was last saved as.
-    saved: Option<String>,
-    changed_at: Option<f64>,
+    /// The declarations as they were seen last, and as they were sent last from here. Only what is
+    /// neither comes from somebody else.
+    seen: Option<String>,
+    sent: Option<String>,
     /// Name and size of the types that were read last without a mistake.
     list: Arc<Vec<(Arc<str>, u32)>>,
     list_for: Option<u64>,
@@ -804,31 +810,20 @@ struct Draft {
 pub(crate) fn yours(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
     let key = panes::id(("types-draft", doc.id));
     let mut d: Draft = ui.data(|m| m.get_temp(key)).unwrap_or_default();
-    if d.saved.as_ref() != Some(&doc.project.source) && d.changed_at.is_none() {
-        d.text.clone_from(&doc.project.source);
-        d.saved = Some(doc.project.source.clone());
+    let source = Some(&doc.project.source);
+    if d.seen.as_ref() != source {
+        if d.sent.as_ref() != source {
+            d.text.clone_from(&doc.project.source);
+            d.sent = None;
+        }
+        d.seen = source.cloned();
     }
-    let current = d.changed_at.is_none();
-    let error = if current { doc.know.error.clone() } else { String::new() };
+    // Until they are read again, what was wrong may be right by now.
+    let error = if doc.describing() { String::new() } else { doc.know.error.clone() };
     let (line, message) = template::located(&error);
 
     let id = panes::id(("types-source", doc.id));
-    let resp = template::editor(ui, id, &mut d.text, "Your types", EXAMPLE, line, !error.is_empty());
-    let now = ui.input(|i| i.time);
-    if resp.changed() {
-        d.changed_at = Some(now);
-    }
-    if let Some(t) = d.changed_at {
-        if now - t >= PAUSE || resp.lost_focus() {
-            d.changed_at = None;
-            d.saved = Some(d.text.clone());
-            if d.text != doc.project.source {
-                actions.push(Action::SetSource(d.text.clone()));
-            }
-        } else {
-            ui.ctx().request_repaint_after_secs((PAUSE - (now - t)) as f32 + 0.005);
-        }
-    }
+    let mut changed = template::editor(ui, id, &mut d.text, "Your types", EXAMPLE, line, !error.is_empty()).changed();
     if error.is_empty() && d.list_for != Some(doc.revision) {
         let own = doc.know.types.libs.iter().find(|l| l.name == "Yours");
         d.list = Arc::new(own.map(|l| l.defs.iter().map(|t| (t.name.clone(), t.size)).collect()).unwrap_or_default());
@@ -841,8 +836,7 @@ pub(crate) fn yours(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
         links(ui, |ui| {
             if link(ui, "Start with an example", true).clicked() {
                 d.text = EXAMPLE.into();
-                d.changed_at = Some(now - PAUSE);
-                ui.ctx().request_repaint();
+                changed = true;
             }
         });
     } else if !error.is_empty() {
@@ -877,6 +871,11 @@ pub(crate) fn yours(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
             }
             resp.on_hover_text(format!("Read the bytes at {at:X} as {name}"));
         });
+    }
+    // At once, so that nobody who changes a class works on an older text. They are read after a pause.
+    if changed {
+        d.sent = Some(d.text.clone());
+        actions.push(Action::SetSource(d.text.clone()));
     }
     ui.data_mut(|m| m.insert_temp(key, d));
 }

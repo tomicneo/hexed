@@ -9,7 +9,7 @@ use hexed::{
         commands::{Cmd, Hands},
         doc::{Action, Bookmark, Pane},
         panes::View,
-        theme::{LINK, fade},
+        theme::LINK,
     },
 };
 

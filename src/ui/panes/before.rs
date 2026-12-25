@@ -32,7 +32,7 @@ impl From<Before> for Arrangements {
         for p in l.panes_mut() {
             let shut = match p.view.kind() {
                 Kind::Side => b.panel.is_none_or(|side| View::from(side) != p.view),
-                Kind::Detail => !b.dock || matches!(p.view, View::Source | View::Pseudo | View::Assistant),
+                Kind::Detail => !b.dock || matches!(p.view, View::Source | View::Pseudo | View::Assistant | View::Classes),
                 Kind::Debug => !b.debug_panel,
                 Kind::Bytes => p.view == View::Map && !b.minimap,
             };

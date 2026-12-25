@@ -260,7 +260,7 @@ fn icon_text(ui: &Ui, pos: eframe::egui::Pos2, glyph: &str, color: Color32) -> f
     22.0
 }
 
-pub(super) fn child(ui: &Ui, rect: Rect, clip: Rect, id: impl std::hash::Hash) -> Ui {
+pub(in crate::ui) fn child(ui: &Ui, rect: Rect, clip: Rect, id: impl std::hash::Hash) -> Ui {
     let mut u = Ui::new(ui.ctx().clone(), panes::id(("debug-child", eframe::egui::util::hash(id))), UiBuilder::new().layer_id(ui.layer_id()).max_rect(rect));
     u.set_clip_rect(clip.intersect(ui.clip_rect()));
     u.set_opacity(ui.opacity());
@@ -269,7 +269,7 @@ pub(super) fn child(ui: &Ui, rect: Rect, clip: Rect, id: impl std::hash::Hash) -
 }
 
 /// Centred explanation of an area with nothing in it.
-pub(super) fn quiet(ui: &Ui, rect: Rect, title: &str, body: &str) {
+pub(in crate::ui) fn quiet(ui: &Ui, rect: Rect, title: &str, body: &str) {
     let c = rect.center();
     stage::room(ui, rect, stage::Room::Empty);
     let text = ui.painter().text(c - vec2(0.0, 9.0), Align2::CENTER_CENTER, title, medium(12.5), DIM());
@@ -279,14 +279,14 @@ pub(super) fn quiet(ui: &Ui, rect: Rect, title: &str, body: &str) {
     ui.painter().galley(at, g, FAINT());
 }
 
-pub(super) fn ring(ui: &Ui, rect: Rect, resp: &Response) {
+pub(in crate::ui) fn ring(ui: &Ui, rect: Rect, resp: &Response) {
     if resp.has_focus() {
         world().focus(ui.painter(), rect, false);
     }
 }
 
 /// A clickable row or cell. Clicking also gives it the keyboard, so Enter can follow.
-pub(super) fn cell(ui: &Ui, rect: Rect, id: Id, selected: bool, name: impl Into<String>) -> Response {
+pub(in crate::ui) fn cell(ui: &Ui, rect: Rect, id: Id, selected: bool, name: impl Into<String>) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
     if selected {
         world().here(ui.painter(), Here::Cell, rect.shrink2(vec2(3.0, 0.0)), 1.0);
@@ -315,7 +315,7 @@ pub(super) fn age(ctx: &Context, id: Id, changed: bool, stops: Option<u64>) -> O
 }
 
 /// Whether `id` has the keyboard and this key was pressed for it. Takes the key.
-pub(super) fn takes(ui: &Ui, id: Id, key: Key) -> bool {
+pub(in crate::ui) fn takes(ui: &Ui, id: Id, key: Key) -> bool {
     ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, key))
 }
 
@@ -391,7 +391,7 @@ pub(super) fn list(ui: &mut Ui, id: &'static str, height: f32, n: usize, tail: b
 }
 
 /// Hex digits with the leading zeros receding, so that the size of a number shows.
-pub(super) fn hex(ui: &Ui, x: f32, y: f32, value: u128, digits: usize, font: &FontId, color: Color32) -> f32 {
+pub(in crate::ui) fn hex(ui: &Ui, x: f32, y: f32, value: u128, digits: usize, font: &FontId, color: Color32) -> f32 {
     let text = format!("{value:0digits$X}");
     let zeros = text.bytes().take_while(|b| *b == b'0').count().min(text.len() - 1);
     let x = if zeros > 0 { text_at(ui, pos2(x, y), &text[..zeros], font.clone(), mix(FAINT(), BG(), 0.55), f32::INFINITY) } else { x };
@@ -461,7 +461,7 @@ pub fn edit(ui: &mut Ui, rect: Rect, text: &mut String, size: f32, error: Option
 }
 
 /// Context menu of a row.
-pub(super) fn menu(resp: &Response, items: impl FnOnce(&mut Ui)) {
+pub(in crate::ui) fn menu(resp: &Response, items: impl FnOnce(&mut Ui)) {
     panes::zoom::steady(&resp.ctx, || {
         resp.context_menu(|ui| {
             ui.set_width(230.0);
@@ -472,14 +472,14 @@ pub(super) fn menu(resp: &Response, items: impl FnOnce(&mut Ui)) {
 }
 
 /// A line between the groups of a menu.
-pub(super) fn gap(ui: &mut Ui) {
+pub(in crate::ui) fn gap(ui: &mut Ui) {
     ui.add_space(3.0);
     hline(ui);
     ui.add_space(3.0);
 }
 
 /// A menu item that says why it is not available.
-pub(super) fn item(ui: &mut Ui, glyph: &str, label: &str, keys: &str, no: Option<&str>) -> bool {
+pub(in crate::ui) fn item(ui: &mut Ui, glyph: &str, label: &str, keys: &str, no: Option<&str>) -> bool {
     let r = ui.add_enabled_ui(no.is_none(), |ui| menu_item(ui, glyph, label, keys));
     if let Some(why) = no {
         r.response.on_hover_text(why);

@@ -445,7 +445,7 @@ fn value(ui: &mut Ui, at: Place, h: &Held, editing: &mut Option<(String, String)
     {
         let slot = Rect::from_min_max(pos2(value_x - 7.0, r.top()), pos2((value_x + 220.0).min(right_edge), r.bottom()));
         ui.painter().rect_filled(slot, 5.0, BG());
-        match types::edit_value(ui, slot, text, types, &(l.thing.ty.clone(), None), true, false) {
+        match types::edit_value(ui, value_id(), slot, text, types, &(l.thing.ty.clone(), None), true, false) {
             Edit::Open => return,
             Edit::Cancel => {}
             Edit::Write(b) => actions.extend(write(h, m, b)),
@@ -587,11 +587,15 @@ fn value(ui: &mut Ui, at: Place, h: &Held, editing: &mut Option<(String, String)
             Some(why) => actions.push(Action::Error(why.into())),
             None => {
                 let text = values::raw(doc, m, &l.thing).and_then(|v| types::spelled(types, &l.thing.ty, v)).unwrap_or_default();
-                types::begin(ui, &text);
+                types::begin(ui, value_id(), &text);
                 *editing = Some((l.key.clone(), text));
             }
         }
     }
+}
+
+fn value_id() -> Id {
+    panes::id("debug-value")
 }
 
 /// What puts new bytes where a value is.

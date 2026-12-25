@@ -5,6 +5,7 @@ pub mod assistant;
 pub mod card;
 pub mod change;
 pub mod chrome;
+pub mod classes;
 pub mod commands;
 pub mod debug;
 pub mod dialogs;

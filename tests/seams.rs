@@ -3,7 +3,7 @@
 mod window;
 use hexed::{
     dbg::{self, Command, Launch, Reason, Status, Thread},
-    re::know::Project,
+    re::know::{Object, Project},
     ui::{
         debug::{Origin, StandIn},
         panes::{Arrangements, Hold, Layout, Node, Preset, Side, Stay, Target, What},
@@ -33,8 +33,8 @@ fn without_text(l: &mut Layout) {
             g.panes.remove(i);
         }
     }
-    // The same goes for two others, which have a column of their own.
-    for v in [View::Pseudo, View::Assistant] {
+    // The same goes for three others, which have a column of their own.
+    for v in [View::Pseudo, View::Assistant, View::Classes] {
         assert_eq!(l.follower(v).map(|p| p.stay), Some(Stay::Shut), "{v:?}");
         without_column(&mut l.main, v);
         assert!(l.follower(v).is_none(), "{v:?}");
@@ -86,10 +86,12 @@ fn where_a_number_leads_is_kept() {
 
 #[test]
 fn old_projects_load() {
-    let p: Project = serde_json::from_str(r#"{"names":{},"types":{},"source":"","notes":{},"breakpoints":[{"place":{"Module":["crackme.exe",5264]},"trigger":"Execute","enabled":true,"condition":"rcx == 5","once":false,"then":"Stop","log":"","filter":""}],"modules":{},"pdb":null,"protos":{},"slots":{},"holds":{},"kept":[],"loose":[],"learn":false}"#).unwrap();
+    let mut p: Project = serde_json::from_str(r#"{"names":{},"types":{},"source":"","notes":{},"breakpoints":[{"place":{"Module":["crackme.exe",5264]},"trigger":"Execute","enabled":true,"condition":"rcx == 5","once":false,"then":"Stop","log":"","filter":""}],"modules":{},"pdb":null,"protos":{},"slots":{},"holds":{},"kept":[],"loose":[],"learn":false}"#).unwrap();
     let b = &p.breakpoints[0];
     assert!(b.line.is_none() && !b.lost && b.condition == "rcx == 5");
     assert_eq!(p.roots, Default::default());
+    assert!(p.objects.is_empty() && !b.quiet);
+    p.objects.push(Object { ty: "Player".into(), at: "[\"crackme.exe\"+0x3010]".into(), pid: Some(7), ..Default::default() });
     assert_eq!(serde_json::from_str::<Project>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
 }
 

@@ -327,10 +327,11 @@ impl Layout {
     }
 
     pub(super) fn settle(&mut self, pane: Pane) {
-        if pane.id == View::Assistant.id() {
+        let column = [(View::Assistant, 380.0), (View::Classes, 460.0)].into_iter().find(|c| pane.id == c.0.id());
+        if let Some((_, size)) = column {
             // Along the whole right side, whatever is in the rest of the window.
             let id = self.take_id();
-            let (size, node) = (380.0, Node::Group(Group { id, panes: vec![pane], open: 0, hides: false }));
+            let node = Node::Group(Group { id, panes: vec![pane], open: 0, hides: false });
             return match &mut self.main {
                 Node::Split { down: false, parts } => parts.push(Part { size, node }),
                 main => main.wrap(Side::Right, node, size, 1000.0),
@@ -654,7 +655,7 @@ impl Preset {
             }
         };
         let mut out = Layout { main: main.node.tidy().unwrap(), windows: vec![], next };
-        for v in [Pseudo, View::Assistant] {
+        for v in [Pseudo, View::Assistant, View::Classes] {
             out.settle(Pane { id: v.id(), view: v, zoom: 1.0, hold: Hold::Follow, stay: Stay::Shut });
         }
         out

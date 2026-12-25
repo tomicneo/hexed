@@ -163,6 +163,9 @@ pub struct Breakpoint {
     /// That line could not be found again for certain. It is turned off until the user decides.
     #[serde(default)]
     pub lost: bool,
+    /// Only counts for the classes. Never kept and never taken for one of the user's.
+    #[serde(skip)]
+    pub quiet: bool,
     #[serde(skip)]
     pub lowered: Lowered,
 }
@@ -179,7 +182,7 @@ pub struct Lowered {
 
 impl Breakpoint {
     pub fn at(place: Place) -> Self {
-        Self { place, trigger: Trigger::Execute, enabled: true, condition: String::new(), once: false, then: Then::Stop, log: String::new(), filter: String::new(), line: None, lost: false, lowered: Lowered::default() }
+        Self { place, trigger: Trigger::Execute, enabled: true, condition: String::new(), once: false, then: Then::Stop, log: String::new(), filter: String::new(), line: None, lost: false, quiet: false, lowered: Lowered::default() }
     }
 }
 

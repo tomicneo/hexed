@@ -7,6 +7,8 @@ mod pointers;
 mod records;
 mod sized;
 
+pub use numbers::plausible;
+
 use super::{Input, Insight, RegionKind, Suggestion};
 use crate::re::{
     image::{Image, Section},

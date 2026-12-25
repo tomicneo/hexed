@@ -243,7 +243,7 @@ fn definition(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, shape: &Shape, 
     if let Some((m, at)) = typed.zip(shape.at)
         && let Some(t) = types::spell(doc, &(m.ty.clone(), m.bits), at + m.offset as u64)
     {
-        types::begin(ui, &t);
+        types::begin(ui, id.with("value"), &t);
         s.eye.caret = (m.at.line, m.at.cols.start);
         s.edit = Some((m.offset, m.size, t));
     } else if clicked(resp, touch.dragged) {
@@ -286,7 +286,7 @@ fn typing(ui: &mut Ui, doc: &Doc, s: &mut Shown, shape: &Shape, slot: Option<Rec
         return;
     };
     ui.painter().rect_filled(slot, 5.0, BG());
-    match types::edit_value(ui, slot, text, &doc.know.types, &(m.ty.clone(), m.bits), doc.little_endian, true) {
+    match types::edit_value(ui, id.with("value"), slot, text, &doc.know.types, &(m.ty.clone(), m.bits), doc.little_endian, true) {
         types::Edit::Open => return,
         types::Edit::Cancel => {}
         types::Edit::Write(b) => actions.push(Action::Write(at + m.offset as u64, b, "Value written")),

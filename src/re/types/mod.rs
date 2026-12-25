@@ -7,8 +7,10 @@ use std::{
     sync::Arc,
 };
 
+pub mod emit;
 pub mod parse;
 pub mod read;
+pub mod reclass;
 pub mod recognise;
 pub mod win32;
 
