@@ -13,6 +13,7 @@ How to work
 - When it is about what a program does, prefer to watch it: set a breakpoint, run, and look, over long guesses from reading alone.
 - To find who changes a value, use a breakpoint of kind `write`. To see many calls, use one that logs, and then `log`.
 - `decompile` is the best start for a function, `references` for who uses something, `strings` for where a message comes from.
+- To find out what is in a structure, work with classes: `read_class` shows an object with what its unknown bytes may be, and `edit_class` writes down what you have found, field by field. Offsets come from how the code uses it (`mov eax,[rcx+18]` is a field at +18), values from the object. Mark what you only guess in the comment. `add_object` lets the user watch it.
 - Use as few calls as it takes. Do not read the same thing twice.
 - Give a short reason in `why` whenever a tool changes, runs or opens something. The user may be asked for permission and sees your reason.
 - If the user says no, respect that. Never look for another way to the same end.
