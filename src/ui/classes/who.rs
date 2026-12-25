@@ -6,7 +6,7 @@
 use super::{
     guess::{self, PAD},
     home,
-    model::{Key, Pane},
+    model::{For, Key, Pane},
     subject,
 };
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
         know::Object,
         shape,
         source::amend::{self, At, Piece, Yours},
-        types::{Def, Field, Kind, Prim, Type, Types},
+        types::{Def, Field, Kind, Prim, Type, Types, parse},
     },
     ui::{
         anim,
@@ -37,6 +37,7 @@ use iced_x86::Register;
 use std::{
     borrow::Cow,
     collections::HashSet,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -59,6 +60,10 @@ pub struct Asked {
     object: String,
     pid: u32,
     field: Watched,
+    /// The row it was asked in, and what its class and name were read from: the type of the object, the
+    /// text, and `Doc::revision`.
+    key: Key,
+    read: (String, Arc<str>, u64),
     /// Where the journal was when it began, and up to where it is read.
     run: u32,
     from: u64,
@@ -67,9 +72,11 @@ pub struct Asked {
     /// Every place that was watched for this, since an entry may come after it has moved.
     ranges: Vec<(u64, u64)>,
     rows: Vec<Seen>,
+    /// The instruction that was told of last, of which there may be more to come.
+    last: Option<Ran>,
     /// The counts are lower bounds.
     least: bool,
-    /// The program stops at it, because the user wants that.
+    /// The program stops each time, because the user wants that.
     stops: bool,
     /// Where the field is now, if that is not where it is watched.
     moved: Option<u64>,
@@ -109,15 +116,36 @@ struct Point {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Put {
-    /// Not set yet, or taken away because the user has one there.
+    /// Not set yet.
     No,
     Sent,
     /// Seen in the program under this number.
     There(u32),
-    /// Taken away by somebody else, who will have had a reason.
+    /// One of the user's tells the same, so there is none.
+    Covered,
+    /// Taken away by somebody else, who will have had a reason, or there is no room for it.
     Gone,
     /// The user has been asked, and it is his.
     Theirs,
+}
+
+/// One time that an instruction ran. Each breakpoint that watches some of the bytes it used tells of it,
+/// one after the other.
+#[derive(Clone, PartialEq, Debug)]
+struct Ran {
+    thread: u32,
+    at: Spot,
+    told: Vec<Told>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct Told {
+    address: u64,
+    size: u8,
+    write: bool,
+    new: u64,
+    /// The register that the instruction counts from, and what was in it.
+    base: Option<(u8, u64)>,
 }
 
 /// An instruction, and what it did.
@@ -148,6 +176,8 @@ pub(super) struct Focus {
     pub base: Option<u64>,
     pub va: Option<u64>,
     pub ty: Type,
+    /// What becomes one of a class that is made of these bytes, if they have none.
+    pub made: Option<For>,
     /// An expression for `va`.
     way: String,
 }
@@ -189,8 +219,14 @@ impl Finder<'_> {
     /// `10:x` where several share a place. All but the last lead on to what they contain.
     fn find(&self, key: &str, object: &Object, va: Option<u64>, way: String) -> Option<Focus> {
         let ptr = self.types.ptr();
-        let mut here = Here { ty: if object.ty.is_empty() { Type::Prim(Prim::Void) } else { Type::Named(object.ty.as_str().into()) }, va, way: way.clone(), inner: vec![] };
-        let mut out = Focus { object: object.at.clone(), class: object.ty.clone(), at: At::default(), base: va, va, ty: here.ty.clone(), way };
+        let nobody = object.ty.trim().is_empty();
+        let ty = if nobody { Type::Prim(Prim::Void) } else { parse::expr(&object.ty, self.types).ok().filter(|t| self.types.size_of(t) > 0)? };
+        let class = struct_of(self.types, &ty).map_or(String::new(), |(d, _)| d.name.to_string());
+        // What is no class, such as `Player[2]`, is shown as the only field of one.
+        let alone = !nobody && class.is_empty();
+        let mut here = Here { ty, va, way: way.clone(), inner: vec![] };
+        let at = At { len: self.types.size_of(&here.ty) as u32, ..At::default() };
+        let mut out = Focus { object: object.at.clone(), class, at, base: va, va, ty: here.ty.clone(), made: nobody.then(|| For::Object(object.at.clone())), way };
         // Of the structures without a name that are around it: the way there, and where the last one begins.
         let (mut names, mut start) = (String::new(), 0);
         let segments: Vec<&str> = key.split('/').collect();
@@ -201,19 +237,26 @@ impl Finder<'_> {
             if *seg == "=" {
                 continue;
             }
-            if let Some(n) = seg.strip_prefix('[').and_then(|s| number(s, 10)) {
+            if i == 0 && alone && !seg.starts_with('[') {
+                number(seg, 16).filter(|n| *n == 0)?;
+            } else if let Some(n) = seg.strip_prefix('[').and_then(|s| number(s, 10)) {
                 let inner = std::mem::take(&mut here.inner);
                 let each = match self.types.strip(&here.ty) {
                     Type::Array(t, _) | Type::Counted(t, _) => (**t).clone(),
                     t => t.clone(),
                 };
-                let by = n * self.types.size_of(&each);
+                let by = n.checked_mul(Some(self.types.size_of(&each)).filter(|n| *n > 0)?)?;
                 here = Here { ty: each, va: here.va.map(|va| va.wrapping_add(by)), way: format!("{} + 0x{by:X}", here.way), inner };
                 out.at.len = self.types.size_of(&here.ty) as u32;
             } else {
                 let by = u32::try_from(number(seg, 16)?).ok()?;
                 if here.inner.is_empty() {
-                    (out.class, out.base) = (if let Type::Named(n) = self.types.strip(&here.ty) { n.to_string() } else { String::new() }, here.va);
+                    let class = if let Type::Named(n) = self.types.strip(&here.ty) { n.to_string() } else { String::new() };
+                    let from = std::mem::replace(&mut out.class, class);
+                    if i > 0 {
+                        out.made = (out.class.is_empty() && !from.is_empty()).then(|| For::Pointer { class: from, at: out.at.clone() });
+                    }
+                    out.base = here.va;
                     (names, start) = (String::new(), 0);
                 }
                 let parts = if here.inner.is_empty() { self.parts(&out.class) } else { std::mem::take(&mut here.inner) };
@@ -252,26 +295,39 @@ fn loose(p: &Piece) -> bool {
     matches!(p.what, amend::What::Unknown | amend::What::Gap)
 }
 
-/// The document, and the row that the keys are about, looked up by its key in the object that is open.
+/// A row, and what its class and name were read from. See `Asked`.
+type Asker = (Key, (String, Arc<str>, u64));
+
+/// The document, and the row that the keys are about.
 pub(super) fn focused(app: &App) -> Result<(u64, Focus), String> {
+    sought(app).map(|(d, f, _)| (d.id, f))
+}
+
+fn sought(app: &App) -> Result<(&Doc, Focus, Asker), String> {
     let none = || "Choose a field in Classes first".to_string();
     let id = subject(app).ok_or_else(none)?;
     let (d, home) = app.docs.iter().find(|d| d.id == id).zip(home(app, id)).ok_or_else(none)?;
     let (pane, p) = (&app.classes.pane, app.project_at(&home).ok_or_else(none)?);
     let key = pane.focus.as_ref().ok_or_else(none)?;
     let object = p.objects.get(pane.tab.get(&home).copied().unwrap_or(0)).or(p.objects.first()).ok_or_else(none)?;
-    let look = app.debug.look();
-    let (va, way) = origin(d, &look, &object.at);
-    let types = &d.know.types;
+    let (found, source) = row(app, d, &p.source, object, key);
+    Ok((d, found.ok_or_else(none)?, (key.clone(), (object.ty.clone(), source, d.revision))))
+}
+
+/// The row with this key in an object, and the text that says so. The classes are those of the text, which
+/// is newer than what is known of the document while somebody types.
+fn row(app: &App, d: &Doc, source: &str, object: &Object, key: &Key) -> (Option<Focus>, Arc<str>) {
+    let (va, way) = origin(d, &app.debug.look(), &object.at);
+    let yours = Yours::read(source, &amend::others(&d.know.types), d.know.types.ptr());
+    let types = yours.types();
     let memory = app.debug.memory().filter(|_| d.live.is_some());
     let read = |va: u64| {
         let (mut b, n) = ([0; 8], types.ptr() as usize);
         (memory.as_ref()?.read(va, &mut b[..n]) == n).then(|| u64::from_le_bytes(b))
     };
-    let yours = Yours::read(&p.source, &amend::others(types), types.ptr());
-    let widths = |k: &str| pane.widths.get(&Key(k.into())).copied();
+    let widths = |k: &str| app.classes.pane.widths.get(&Key(k.into())).copied();
     let found = Finder { yours: &yours, types, widths: &widths, read: &read }.find(&key.0, object, va, way);
-    found.map(|f| (id, f)).ok_or_else(none)
+    (found, yours.source().clone())
 }
 
 /// Where an object is, and how that is written to be found again: the way there if it needs no registers,
@@ -288,23 +344,35 @@ fn origin(d: &Doc, look: &Look, at: &str) -> (Option<u64>, String) {
 
 /// Ask it of the focused field.
 pub(super) fn ask(app: &mut App, ctx: &Context, write: bool) {
-    let made = begin(app, write);
+    let made = begin(app, write).and_then(|(a, touch)| touch.map_or(Ok(()), |b| protect(app, b)).map(|()| a));
     match made {
-        Ok((a, touch)) => {
+        Ok(a) => {
             app.classes.pane.who = Some(a);
-            // Protecting pages slows the program down, so that is the user's to decide, and his from then on.
-            if let Some(b) = touch {
-                session::put(app, vec![b]);
-            }
             tend(app, ctx);
         }
         Err(why) => app.say(ctx, why, true),
     }
 }
 
+/// Protecting pages slows the program down, so that is the user's to decide, and his from then on. One that
+/// he has there already is never changed for it.
+fn protect(app: &mut App, b: Breakpoint) -> Result<(), String> {
+    if let Some((id, old)) = session::would_replace(app, &b) {
+        let error = app.debug.view().and_then(|v| v.breakpoints.iter().find(|b| b.id == id).map(|b| b.error.clone())).unwrap_or_default();
+        return Err(match () {
+            _ if !old.enabled => "Your breakpoint for it is turned off. Turn it on first".into(),
+            _ if old.once => "Your breakpoint for it goes after one time. Let it stay first".into(),
+            _ if error.is_empty() => "Your breakpoint for it is not in place yet".into(),
+            _ => format!("Your breakpoint for it does not work. {error}"),
+        });
+    }
+    session::put(app, vec![b]);
+    Ok(())
+}
+
 /// The question, and a breakpoint that the user has to say yes to if there is no other way.
 fn begin(app: &App, write: bool) -> Result<(Asked, Option<Breakpoint>), String> {
-    let (doc, f) = focused(app)?;
+    let (d, f, (key, read)) = sought(app)?;
     let view = app.debug.view().filter(|v| v.alive()).ok_or("Start the program first")?;
     let va = f.va.ok_or("It is nowhere in memory now")?;
     if f.at.len == 0 {
@@ -316,9 +384,11 @@ fn begin(app: &App, write: bool) -> Result<(Asked, Option<Breakpoint>), String> 
         class: f.class,
         at: f.at,
         write,
-        doc,
+        doc: d.id,
         object: f.object,
         pid: view.pid,
+        key,
+        read,
         run: j.run,
         from: j.rows().next_back().map_or(0, |e| e.seq + 1),
         dropped: j.dropped,
@@ -326,6 +396,7 @@ fn begin(app: &App, write: bool) -> Result<(Asked, Option<Breakpoint>), String> 
         field,
         ranges: vec![],
         rows: vec![],
+        last: None,
         least: false,
         stops: false,
         moved: None,
@@ -357,7 +428,7 @@ fn address(view: &State, b: &Armed) -> Option<u64> {
     b.address.or_else(|| view.address(&b.spec.place))
 }
 
-/// Whether one of the user's tells all that this one would.
+/// Whether one of the user's tells all that this one would. An access is told before the condition is asked.
 fn covers(view: &State, b: &Armed, va: u64, len: u64, write: bool) -> bool {
     let bytes = match b.spec.trigger {
         Trigger::Write(n) if write => n as u64,
@@ -365,8 +436,40 @@ fn covers(view: &State, b: &Armed, va: u64, len: u64, write: bool) -> bool {
         Trigger::Touch { write: only, len } if write || !only => len as u64,
         _ => return false,
     };
-    let always = b.spec.enabled && !b.spec.quiet && !b.spec.once && b.spec.condition.trim().is_empty();
+    let always = b.spec.enabled && !b.spec.quiet && !b.spec.once && b.error.is_empty();
     always && address(view, b).is_some_and(|at| at <= va && va + len <= at + bytes)
+}
+
+/// How many breakpoints tell of an access to exactly these bytes, and how many more may do.
+fn tellers(view: &State, at: u64, size: u8, write: bool) -> (usize, usize) {
+    let (mut sure, mut more) = (0, 0);
+    for b in view.breakpoints.iter().filter(|b| b.spec.enabled) {
+        let Some(place) = address(view, b) else { continue };
+        match b.spec.trigger {
+            Trigger::Write(n) | Trigger::ReadWrite(n) if (place, n) == (at, size) && (write || matches!(b.spec.trigger, Trigger::ReadWrite(_))) => {
+                // With a mistake in its condition it still watches, and without a register it does not.
+                *if b.error.is_empty() { &mut sure } else { &mut more } += 1;
+            }
+            // Protected pages tell what the instruction used, once for all of them.
+            Trigger::Touch { write: only, len } if (write || !only) && at < place + len as u64 && place < at + size as u64 => more = more.max(1),
+            _ => {}
+        }
+    }
+    (sure.max(1), more)
+}
+
+/// Whether the registers that the user has left are enough.
+fn room(view: &State, need: usize) -> Result<(), String> {
+    // Those of the question before go with it.
+    let others: Vec<Armed> = view.breakpoints.iter().filter(|b| !b.spec.quiet).cloned().collect();
+    let free = REGISTERS.saturating_sub(others.iter().filter(|b| b.spec.enabled && b.spec.trigger.slot().is_some()).count());
+    if need > 0 {
+        lists::free_register(&others)?;
+    }
+    if free < need {
+        return Err(format!("This takes {need} hardware breakpoints, and only {free} of the {REGISTERS} {} free", if free == 1 { "is" } else { "are" }));
+    }
+    Ok(())
 }
 
 impl Asked {
@@ -384,25 +487,21 @@ impl Asked {
             let p = &self.points[i];
             return Ok(Some(Breakpoint { trigger: p.trigger, then: Then::Log, ..Breakpoint::at(p.place.clone()) }));
         }
-        // Those of the question before go with it.
-        let others: Vec<Armed> = view.breakpoints.iter().filter(|b| !b.spec.quiet).cloned().collect();
-        let free = REGISTERS.saturating_sub(others.iter().filter(|b| b.spec.enabled && b.spec.trigger.slot().is_some()).count());
-        if !need.is_empty() {
-            lists::free_register(&others)?;
-        }
-        if free < need.len() {
-            return Err(format!("This takes {} hardware breakpoints, and only {free} of the {REGISTERS} {} free", need.len(), if free == 1 { "is" } else { "are" }));
-        }
-        Ok(None)
+        room(view, need.len()).map(|()| None)
     }
 
-    /// Go on with another place, keeping what was counted.
+    /// Watch nothing until the user asks for it again. Half of a field would tell half of the truth.
+    fn give_up(&mut self) {
+        self.points.iter_mut().filter(|p| p.state != Put::Covered).for_each(|p| p.state = Put::Gone);
+    }
+
+    /// Go on with another place, keeping what was counted. What was done there before has been missed.
     fn again(&mut self, view: &State, look: &Look, d: &Doc) -> Result<Option<Breakpoint>, String> {
         if let Some(va) = self.now(look, d) {
             self.field.base = self.field.base.wrapping_add(va.wrapping_sub(self.field.va));
             self.field.va = va;
         }
-        (self.points, self.moved) = (points(view, &self.field, self.write), None);
+        (self.points, self.moved, self.least) = (points(view, &self.field, self.write), None, true);
         self.settle(view)
     }
 
@@ -423,25 +522,80 @@ impl Asked {
         self.looked = Some((view.stop, Instant::now()));
         let watched = self.points.first().and_then(|p| if let Put::There(id) = p.state { view.breakpoints.iter().find(|b| b.id == id)?.address } else { None });
         if let Some(at) = watched {
-            // At a stop it has moved with the object.
+            // At a stop it has moved with the object, which was somewhere else for a while by then.
+            self.least |= at != self.field.va;
             self.field.base = self.field.base.wrapping_add(at.wrapping_sub(self.field.va));
             self.field.va = at;
         }
         self.moved = self.now(look, d).filter(|va| *va != self.field.va);
+        self.least |= self.moved.is_some();
+    }
+
+    /// Follow what the class and the field are called by now. It is still the same bytes that are watched.
+    fn reread(&mut self, app: &App, d: &Doc) {
+        let Some(p) = home(app, self.doc).and_then(|h| app.project_at(&h)) else { return };
+        let Some(o) = p.objects.iter().find(|o| o.at == self.object) else { return };
+        if self.read.0 == o.ty && *self.read.1 == *p.source && self.read.2 == d.revision {
+            return;
+        }
+        let (found, source) = row(app, d, &p.source, o, &self.key);
+        self.read = (o.ty.clone(), source, d.revision);
+        let found = found.filter(|f| f.at.offset == self.at.offset);
+        // A field of another size is another one, and what has no class has no name either.
+        let same = found.as_ref().filter(|f| f.at.len == self.at.len);
+        self.at.name = same.map_or(String::new(), |f| f.at.name.clone());
+        if let Some(f) = same {
+            self.field.ty = f.ty.clone();
+        }
+        self.class = found.map_or(String::new(), |f| f.class);
+    }
+
+    /// Whether this is told of the same time that an instruction ran as what was told last, and whether that
+    /// is certain. A loop that goes through the parts of a field looks much the same.
+    fn again_told(&self, view: &State, thread: u32, at: Spot, new: &Told) -> Option<bool> {
+        let last = self.last.as_ref().filter(|l| l.thread == thread && l.at == at)?;
+        let same: Vec<&Told> = last.told.iter().filter(|t| (t.address, t.size) == (new.address, new.size)).collect();
+        if let Some(t) = same.first() {
+            let (sure, more) = tellers(view, new.address, new.size, new.write || t.write);
+            return (t.new == new.new && same.len() < sure + more).then_some(more == 0);
+        }
+        match (last.told[0].base, new.base) {
+            (Some(a), Some(b)) => (a == b).then_some(true),
+            _ => Some(false),
+        }
     }
 
     /// Count what the program has told since.
-    fn count(&mut self, j: &Journal) {
+    fn count(&mut self, view: &State, j: &Journal) {
         self.least |= j.dropped > self.dropped;
         for e in j.since(self.from) {
             self.from = e.seq + 1;
-            let What::Access { write, size, address, base, old, new, writer, .. } = e.what else { continue };
+            let What::Access { write, size, address, base, old, new, writer, .. } = e.what else {
+                // A breakpoint may write its log between two that tell of the same.
+                if !matches!(e.what, What::Logged { .. }) {
+                    self.last = None;
+                }
+                continue;
+            };
             if self.write && !write || !self.ranges.iter().any(|(at, len)| address < at + len && *at < address.saturating_add(size as u64)) {
                 continue;
             }
             self.least |= e.at_least;
+            let row = self.rows.iter().position(|r| r.at == e.at);
+            let told = Told { address, size, write, new, base: base.map(|(r, by)| (r, address.wrapping_sub(by as u64))) };
+            if e.times <= 1
+                && let Some(sure) = self.again_told(view, e.thread, e.at, &told)
+            {
+                self.least |= !sure;
+                if let Some(r) = row.map(|i| &mut self.rows[i]) {
+                    (r.old, r.base) = (r.old.or(old), r.base.or(base));
+                }
+                self.last.iter_mut().for_each(|l| l.told.push(told.clone()));
+                continue;
+            }
+            self.last = Some(Ran { thread: e.thread, at: e.at, told: vec![told] });
             let new = Seen { at: e.at, times: e.times.max(1) as u64, old, new, address, size, base, writer };
-            match self.rows.iter().position(|r| r.at == e.at) {
+            match row {
                 Some(i) => self.rows[i] = Seen { times: self.rows[i].times + new.times, base: new.base.or(self.rows[i].base), ..new },
                 None if self.rows.len() < ROWS => self.rows.push(new),
                 None => self.least = true,
@@ -457,9 +611,10 @@ fn changed(b: &Breakpoint) -> bool {
 }
 
 /// Numbers of breakpoints that were taken away or given to the user. The program tells of it only later.
-#[derive(Clone, Default)]
+/// They begin again with every session, even with the same process.
+#[derive(Clone, PartialEq, Default)]
 struct Sent {
-    pid: u32,
+    session: (u32, u32),
     ids: HashSet<u32>,
 }
 
@@ -470,11 +625,13 @@ pub(super) fn tend(app: &mut App, ctx: &Context) {
     let view = app.debug.view().filter(|v| v.alive());
     let Some(view) = view else { return };
     let id = Id::unique("classes-quiet");
-    let mut sent = ctx.data(|d| d.get_temp::<Sent>(id)).filter(|s| s.pid == view.pid).unwrap_or(Sent { pid: view.pid, ids: HashSet::new() });
+    let session = (view.pid, app.debug.look().journal.run);
+    let known = ctx.data(|d| d.get_temp::<Sent>(id));
+    let mut sent = known.clone().filter(|s| s.session == session).unwrap_or(Sent { session, ids: HashSet::new() });
+    sent.ids.retain(|id| view.breakpoints.iter().any(|b| b.id == *id));
     if asked.is_none() && !view.breakpoints.iter().any(|b| b.spec.quiet) {
         return;
     }
-    let known = sent.ids.len();
     // What the user has changed is his.
     let mut out = vec![];
     for b in view.breakpoints.iter().filter(|b| b.spec.quiet && changed(&b.spec)) {
@@ -484,7 +641,7 @@ pub(super) fn tend(app: &mut App, ctx: &Context) {
     }
     let mut ask_for = None;
     let mut trouble = None;
-    if !asked.as_ref().is_some_and(|a| a.wish != Some(Wish::Close) && a.pid == view.pid && a.run == app.debug.look().journal.run && open(app, a)) {
+    if !asked.as_ref().is_some_and(|a| a.wish != Some(Wish::Close) && (a.pid, a.run) == session && open(app, a)) {
         asked = None;
     }
     if let Some((a, d)) = asked.as_mut().and_then(|a| app.docs.iter().find(|d| d.id == a.doc).map(|d| (a, d))) {
@@ -498,14 +655,19 @@ pub(super) fn tend(app: &mut App, ctx: &Context) {
             }
             match a.again(&view, &look, d) {
                 Ok(touch) => ask_for = touch,
-                Err(why) => trouble = Some(why),
+                Err(why) => {
+                    a.give_up();
+                    trouble = Some(why);
+                }
             }
         }
+        a.reread(app, d);
         a.stops = false;
+        let mut wait = vec![];
         for i in 0..a.points.len() {
             let theirs = a.theirs(&view, &a.points[i]);
             if let Some(b) = theirs {
-                a.stops |= b.spec.then == Then::Stop;
+                a.stops |= b.spec.then == Then::Stop && b.spec.condition.trim().is_empty();
                 a.ranges.extend(address(&view, b).map(|_| (a.field.va + a.points[i].by, a.points[i].len)));
             }
             let there = theirs.is_some();
@@ -513,23 +675,40 @@ pub(super) fn tend(app: &mut App, ctx: &Context) {
             let own = view.breakpoints.iter().find(|b| b.spec.quiet && !sent.ids.contains(&b.id) && b.spec.place == p.place && b.spec.trigger == p.trigger);
             match (own, p.state) {
                 (_, Put::Theirs) => {}
-                // `No` leaves the quiet one to be taken away below.
-                _ if there => p.state = Put::No,
+                // This leaves the quiet one to be taken away below.
+                _ if there => p.state = Put::Covered,
+                (_, Put::Gone) => {}
                 (Some(b), _) => {
                     p.state = Put::There(b.id);
                     a.ranges.extend(b.address.map(|at| (at, p.len)));
                 }
                 (None, Put::There(_)) => p.state = Put::Gone,
-                (None, Put::No) => {
-                    out.push(Command::AddBreakpoint(Breakpoint { quiet: true, trigger: p.trigger, then: Then::Log, ..Breakpoint::at(p.place.clone()) }));
-                    p.state = Put::Sent;
+                (None, Put::No | Put::Covered) => {
+                    // The user's has gone, and until there is another one nothing is seen.
+                    a.least |= p.state == Put::Covered && look.phase == Phase::Running;
+                    p.state = Put::No;
+                    wait.push(i);
                 }
-                (None, _) => {}
+                (None, Put::Sent) => {}
+            }
+        }
+        let need = a.points.iter().filter(|p| p.state != Put::Covered).count();
+        if wait.iter().any(|i| matches!(a.points[*i].trigger, Trigger::Touch { .. })) {
+            // Only the user protects pages, so he is offered to.
+            a.give_up();
+        } else if let Err(why) = room(&view, if wait.is_empty() { 0 } else { need }) {
+            a.give_up();
+            trouble = trouble.or(Some(why));
+        } else {
+            for i in wait {
+                let p = &mut a.points[i];
+                out.push(Command::AddBreakpoint(Breakpoint { quiet: true, trigger: p.trigger, then: Then::Log, ..Breakpoint::at(p.place.clone()) }));
+                p.state = Put::Sent;
             }
         }
         a.ranges.sort_unstable();
         a.ranges.dedup();
-        a.count(look.journal);
+        a.count(&view, look.journal);
         a.follow(&view, &look, d);
         if look.phase == Phase::Running && a.field.way.is_some() {
             ctx.request_repaint_after(LOOK);
@@ -541,15 +720,18 @@ pub(super) fn tend(app: &mut App, ctx: &Context) {
             out.push(Command::RemoveBreakpoint(b.id));
         }
     }
-    if sent.ids.len() != known {
+    if known.as_ref() != Some(&sent) {
         ctx.data_mut(|d| d.insert_temp(id, sent));
     }
     app.classes.pane.who = asked;
     // First what is taken away, since there are only so many registers.
     out.sort_by_key(|c| matches!(c, Command::AddBreakpoint(_)));
     out.into_iter().for_each(|c| app.send(c));
-    if let Some(b) = ask_for {
-        session::put(app, vec![b]);
+    if let Some(b) = ask_for
+        && let Err(why) = protect(app, b)
+    {
+        app.classes.pane.who.iter_mut().for_each(Asked::give_up);
+        trouble = Some(why);
     }
     if let Some(why) = trouble {
         app.say(ctx, why, true);
@@ -597,11 +779,17 @@ pub fn strip(ui: &mut Ui, rect: Rect, s: &mut Pane, look: &Look, doc: &Doc, acti
     let name = if a.at.name.is_empty() { format!("+{:X}", a.at.offset) } else { a.at.name.clone() };
     let title = format!("Who {} {name}", if a.write { "writes" } else { "uses" });
     let watched = a.points.first().and_then(|p| if let Put::There(id) = p.state { view.breakpoints.iter().find(|b| b.id == id)?.address } else { None }).unwrap_or(a.field.va);
-    let edge = text_right(ui, pos2(rect.right() - PAD - 26.0, y), &format!("at {watched:X}"), mono(11.0), FAINT());
+    let gone = a.points.iter().any(|p| p.state == Put::Gone);
+    let edge = rect.right() - PAD - 26.0;
+    let edge = if gone { edge } else { text_right(ui, pos2(edge, y), &format!("at {watched:X}"), mono(11.0), FAINT()) };
     let x = text_at(ui, pos2(rect.left() + PAD, y), &title, medium(12.5), TEXT(), edge - rect.left() - PAD - 8.0);
     let total: u64 = a.rows.iter().map(|r| r.times).sum();
-    if total > 0 && edge - x > 60.0 {
-        text_at(ui, pos2(x + 10.0, y), &a.times(total), theme::ui(12.0), FAINT(), edge - x - 18.0);
+    let r = Rect::from_x_y_ranges(rect.left() + PAD..=x, y - 8.0..=y + 8.0);
+    ui.interact(r, ui.scope_id().with("title"), Sense::hover()).widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &title));
+    // A number that is cut is a wrong one, and the rows have theirs.
+    let times = ui.painter().layout_no_wrap(a.times(total), theme::ui(12.0), FAINT());
+    if total > 0 && x + 18.0 + times.size().x < edge {
+        ui.painter().galley(Align2::LEFT_CENTER.anchor_size(pos2(x + 10.0, y), times.size()).min, times, FAINT());
     }
     let mut top = rect.top() + HEAD;
     if let Some((text, more)) = says {
@@ -679,13 +867,20 @@ impl Asked {
             return Some((format!("The program stops each time, because you stop when it {how}"), None, DIM()));
         }
         let run = (look.phase == Phase::Stopped).then_some(("Let the program run", Does::Run));
-        self.rows.is_empty().then(|| (format!("Nothing has {} it yet", if self.write { "written" } else { "used" }), run, DIM()))
+        // After a time in which nothing watched it, nobody can say more than this.
+        let text = match (self.least, self.write) {
+            (false, true) => "Nothing has written it yet",
+            (false, false) => "Nothing has used it yet",
+            (true, true) => "Nothing was seen writing it yet",
+            (true, false) => "Nothing was seen using it yet",
+        };
+        self.rows.is_empty().then(|| (text.into(), run, DIM()))
     }
 
     /// The first who has the object in a register that nobody has said anything about: how that would be
     /// said, and which row it is.
     fn offer(&self, d: &Doc, look: &Look) -> Option<(String, usize)> {
-        let image = d.image.as_ref().filter(|i| i.arch.is_x86() && !self.class.is_empty())?;
+        let image = d.image.as_ref().filter(|i| i.arch.is_x86() && struct_of(&d.know.types, &Type::Named(self.class.as_str().into())).is_some())?;
         self.rows.iter().enumerate().find_map(|(i, r)| {
             let (reg, _) = r.base.filter(|(_, by)| r.address.wrapping_sub(*by as u64) == self.field.base && r.writer == Writer::Known)?;
             let ip = r.at.address(&look.journal.modules);
@@ -697,7 +892,8 @@ impl Asked {
 
     /// Say it, for as far as the pointer is certainly the same one.
     fn holds(&self, d: &Doc, look: &Look, row: usize) -> Vec<Action> {
-        let Some((image, (reg, _))) = d.image.as_ref().zip(self.rows.get(row).and_then(|r| r.base)) else { return vec![] };
+        let known = struct_of(&d.know.types, &Type::Named(self.class.as_str().into())).is_some();
+        let Some((image, (reg, _))) = d.image.as_ref().filter(|_| known).zip(self.rows.get(row).and_then(|r| r.base)) else { return vec![] };
         let ip = self.rows[row].at.address(&look.journal.modules);
         let (touches, held) = shape::around(&d.buffer.snapshot(), image, ip, reg);
         let certain = shape::certain(&touches, &held);
@@ -791,6 +987,10 @@ mod tests {
             let f = Finder { yours: &yours, types: yours.types(), widths: &widths, read: &read }.find(key, &o, Some(0x1000), "([game.exe+10])".into())?;
             Some((f.class, f.at.offset, f.at.len, f.at.name, f.va, f.way))
         };
+        let made = |ty: &str, key: &str| {
+            let o = Object { at: "[game.exe+10]".into(), ty: ty.into(), ..Default::default() };
+            Finder { yours: &yours, types: yours.types(), widths: &widths, read: &read }.find(key, &o, Some(0x1000), "([game.exe+10])".into())?.made
+        };
         let row = |class: &str, offset, len, name: &str, va, way: &str| Some((class.to_string(), offset, len, name.to_string(), Some(va), way.replace('@', "([game.exe+10])")));
         assert_eq!(of("Player", "0>"), row("Player", 0, 8, "table", 0x1000, "@ + 0x0"));
         assert_eq!(of("Player", "8/4"), row("Player", 0xC, 4, "pos.y", 0x100C, "@ + 0x8 + 0x4"));
@@ -810,6 +1010,19 @@ mod tests {
         // A pointer that leads nowhere still says which field it is.
         let f = of("Player", "10>/8").unwrap();
         assert_eq!(f.4, Some(0x5008));
+        // The type of an object is an expression. What is no class is shown as the only field of one.
+        assert_eq!(of("struct Player", "8/4"), of("Player", "8/4"));
+        assert_eq!(of("Item[2]", "0/[1]/4"), row("Item", 4, 4, "count", 0x100C, "@ + 0x8 + 0x4"));
+        assert_eq!(of("Item[2]", "[1]/4"), of("Item[2]", "0/[1]/4"));
+        assert_eq!(of("Item[2]", "0"), row("", 0, 16, "", 0x1000, "@"));
+        assert_eq!(of("int[4]", "0/[3]"), row("", 0, 4, "", 0x100C, "@ + 0xC"));
+        assert_eq!(of("Item *", "0>"), row("", 0, 8, "", 0x1000, "@"));
+        assert_eq!([of("Monster", "0"), of("Item[2]", "4"), of("Item[0]", "0/[0]/4")], [const { None }; 3], "nothing is said to be somewhere that is not");
+        // Bytes that have no class yet: whose class would be made of them.
+        assert_eq!(made("", "10"), Some(For::Object("[game.exe+10]".into())));
+        assert_eq!(made("Player", "10>/8"), None);
+        assert_eq!(made("Player", "0>/8"), Some(For::Pointer { class: "Player".into(), at: At { offset: 0, len: 8, name: "table".into() } }));
+        assert_eq!([made("Player", "18"), made("int[4]", "0/[3]")], [const { None }; 2]);
     }
 
     #[test]
@@ -824,8 +1037,10 @@ mod tests {
         let does = |b: &Armed, write| covers(&view, b, 0x1000, 4, write);
         assert_eq!([Trigger::Write(4), Trigger::ReadWrite(4), Trigger::Write(8), Trigger::Write(2), Trigger::Execute].map(|t| does(&plain(t), true)), [true, true, true, false, false]);
         assert_eq!([Trigger::Write(4), Trigger::ReadWrite(4), Trigger::Touch { write: true, len: 64 }, Trigger::Touch { write: false, len: 64 }].map(|t| does(&plain(t), false)), [false, true, false, true]);
-        let limits: [fn(&mut Breakpoint); 4] = [|b| b.enabled = false, |b| b.condition = "rax == 1".into(), |b| b.quiet = true, |b| b.once = true];
-        assert_eq!(limits.map(|f| does(&armed(Trigger::Write(4), f), true)), [false; 4]);
+        let limits: [fn(&mut Breakpoint); 3] = [|b| b.enabled = false, |b| b.quiet = true, |b| b.once = true];
+        assert_eq!(limits.map(|f| does(&armed(Trigger::Write(4), f), true)), [false; 3]);
+        assert!(does(&armed(Trigger::Write(4), |b| b.condition = "rax == 1".into()), true), "told before it is asked");
+        assert!(!does(&Armed { error: "All four debug registers are in use".into(), ..plain(Trigger::Write(4)) }, true));
         assert!(!covers(&view, &plain(Trigger::Write(4)), 0x1002, 4, true));
     }
 }

@@ -30,10 +30,7 @@ use eframe::egui::{self, Context, Key, Rect, Role, ScrollArea, Ui, WidgetInfo, p
 use std::{
     collections::HashMap,
     ops::Range,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -76,8 +73,19 @@ pub struct Readings {
 struct Kept<T> {
     is: T,
     at: Instant,
-    /// When it was asked for first, as long as some of its memory is not there.
+    /// Since when it is waited for, as long as some of its memory is not there.
     since: Option<Instant>,
+    /// When it was wanted last.
+    wanted: Instant,
+    /// It was shown as it is, since the rest did not come in time.
+    settled: bool,
+}
+
+impl<T> Kept<T> {
+    /// Whether what is missing will hardly come any more.
+    fn late(&self, now: Instant) -> bool {
+        self.since.is_some_and(|t| now.saturating_duration_since(t) >= PATIENCE)
+    }
 }
 
 type Answers<T> = HashMap<(u64, Box<[u8]>), Kept<T>>;
@@ -131,27 +139,33 @@ impl Memory for Noted<'_> {
 /// complete.
 fn answer<T: Clone>(all: &mut Answers<T>, pace: &mut Pace, running: bool, now: Instant, va: u64, bytes: &[u8], work: impl FnOnce() -> (T, bool)) -> (T, bool) {
     let key = (va, Box::from(bytes));
-    let old = all.get(&key);
-    if let Some(k) = old {
+    let mut old = all.get_mut(&key);
+    if let Some(k) = &mut old {
+        k.settled |= k.late(k.wanted);
+        // Time in which nobody asked was no waiting: the memory may have come meanwhile, or gone again.
+        if now.saturating_duration_since(std::mem::replace(&mut k.wanted, now)) >= PATIENCE {
+            k.since = k.since.map(|_| now);
+        }
         let age = now.saturating_duration_since(k.at);
-        let waits = k.since.is_some_and(|t| now.saturating_duration_since(t) < PATIENCE);
+        let waits = k.since.is_some() && !k.late(now);
         if !waits && !(running && age > GOOD && pace.may(now)) {
             return (k.is.clone(), k.since.is_none());
         }
     }
     let (is, whole) = work();
     // What was known of it is better than half an answer.
-    if let Some(k) = old.filter(|k| !whole && k.since.is_none()) {
+    if let Some(k) = old.as_ref().filter(|k| !whole && k.since.is_none()) {
         return (k.is.clone(), true);
     }
-    let since = (!whole).then(|| old.and_then(|k| k.since).unwrap_or(now));
+    let since = (!whole).then(|| old.as_ref().and_then(|k| k.since).unwrap_or(now));
+    let settled = !whole && old.is_some_and(|k| k.settled);
     if all.len() >= KEPT {
         all.retain(|_, k| now.saturating_duration_since(k.at) < GOOD);
         if all.len() >= KEPT {
             all.clear();
         }
     }
-    all.insert(key, Kept { is: is.clone(), at: now, since });
+    all.insert(key, Kept { is: is.clone(), at: now, since, wanted: now, settled });
     (is, whole)
 }
 
@@ -173,7 +187,7 @@ impl Cache {
         let Self { hints, tables, pace, .. } = self;
         let (is, whole) = answer(hints, pace, running(eyes), now, va, bytes, || noted(eyes, |eyes| Guess { eyes, said: Said::of(eyes), tables }.hint(va, bytes, ptr)));
         // Nothing until it is certain, instead of something that turns into something else.
-        let gone = || self.hints.get(&(va, Box::from(bytes))).and_then(|k| k.since).is_some_and(|t| now.saturating_duration_since(t) >= PATIENCE);
+        let gone = || self.hints.get(&(va, Box::from(bytes))).is_some_and(|k| k.settled || k.late(now));
         is.filter(|_| whole || gone())
     }
 }
@@ -403,19 +417,30 @@ pub struct Facts {
     pub place: String,
 }
 
-/// The moment that the classes show. While the program runs it has got more memory than at its last stop,
-/// but only that tells what it is used for.
+/// The moment that the classes show.
 fn present(app: &App) -> Option<Moment> {
     if let Some(m) = app.debug.told.moment.as_ref().filter(|m| m.when != When::Now) {
         return Some(m.clone());
     }
     let (view, memory) = app.debug.view().zip(app.debug.memory())?;
-    let map = memory.map().filter(|_| !view.stopped());
-    let view = map.map_or(view.clone(), |map| {
-        let kind = |r: &Region| names::region_at(&view, r.range.start).map_or(r.kind, |r| r.kind);
-        Arc::new(View { regions: map.into_iter().map(|r| Region { kind: kind(&r), ..r }).collect(), ..(*view).clone() })
-    });
     Some(Moment::now(view, memory))
+}
+
+/// The same with the memory there is by now. While a program runs it has got more than at its last stop, but
+/// only that tells what it is used for. For a job, since Windows is asked about every region.
+fn grown(m: Moment) -> Moment {
+    let Some(map) = (m.when == When::Now && !m.view.stopped()).then(|| m.memory.map()).flatten() else { return m };
+    let kind = |r: &Region| names::region_at(&m.view, r.range.start).map_or(r.kind, |r| r.kind);
+    let view = View { regions: map.into_iter().map(|r| Region { kind: kind(&r), ..r }).collect(), ..(*m.view).clone() };
+    Moment { view: view.into(), ..m }
+}
+
+/// The block of the heap at an address, by its own headers or else by a logged call that returned it.
+fn block(m: &Moment, va: u64, logged: Option<(u64, u64)>) -> Option<Block> {
+    match heap::inside(m, va) {
+        None | Some(Block::Unknown) if let Some((start, size)) = logged => Some(Block::In { start, size, free: false }),
+        b => b,
+    }
 }
 
 /// Find out what is at an address of the program, or of the file. Nobody is woken when it is done, so who
@@ -424,15 +449,12 @@ pub fn facts(app: &App, va: u64) -> Option<Job<Facts>> {
     let d = subject(app).and_then(|id| app.docs.iter().find(|d| d.id == id))?;
     let image = d.image.clone();
     let m = d.live.as_ref().and_then(|_| present(app));
-    let logged = app.debug.look().journal.block(va).filter(|_| m.is_some()).map(|(start, size)| Block::In { start, size, free: false });
+    let logged = app.debug.look().journal.block(va);
     let snap = d.buffer.snapshot();
     let ptr = image.as_ref().map_or(8, |i| i.arch.ptr_size());
     Some(Job::spawn(|| {}, move |_| {
-        if let Some(m) = m {
-            let block = match heap::inside(&m, va) {
-                None | Some(Block::Unknown) if logged.is_some() => logged,
-                b => b,
-            };
+        if let Some(m) = m.map(grown) {
+            let block = block(&m, va, logged);
             return Facts { class: shape_ui::class(&m, image.as_deref(), va), block, place: place(&m, va, block) };
         }
         let table = image.as_ref().and_then(|i| Some(snap.slice(i.va_to_offset(va)?..i.va_to_offset(va)? + ptr as u64))).filter(|b| b.len() == ptr);
@@ -490,26 +512,22 @@ fn section(m: &Moment, base: u64, va: u64) -> Option<String> {
 /// The fields of a class from how the code uses an object of it, and from what is in the one at `at`, an
 /// address of the program or the file. Without a class it is about an object that nobody has named.
 pub fn work_out(app: &App, class: &str, at: u64) -> Result<Job<Vec<New>>, String> {
-    let (work, _) = worked(app, class, Some(at))?;
-    Ok(Job::spawn(|| {}, move |_| work()))
+    let work = worked(app, class, Some(at))?;
+    Ok(Job::spawn(|| {}, move |_| work().0))
 }
 
-/// The same, still to be done, with the size it was asked for.
-fn worked(app: &App, class: &str, at: Option<u64>) -> Result<(impl FnOnce() -> Vec<New> + Send + 'static + use<>, u32), String> {
+/// The same, still to be done. It comes with the size of what it was done for.
+fn worked(app: &App, class: &str, at: Option<u64>) -> Result<impl FnOnce() -> (Vec<New>, u32) + Send + 'static + use<>, String> {
     let gone = || "The file was closed".to_string();
     let id = subject(app).ok_or_else(gone)?;
     let d = app.docs.iter().find(|d| d.id == id).ok_or_else(gone)?;
     let (know, look) = (d.know.clone(), app.debug.look());
     let types = &know.types;
     let ptr = types.ptr();
-    let (loose, size) = if class.is_empty() {
-        let at = at.ok_or("It has no address now")?;
-        let block = match heap::whose(&look.on(d), at) {
-            Some(Block::In { start, size, .. }) if at >= start => u32::try_from(start + size - at).ok(),
-            _ => None,
-        };
-        let size = block.unwrap_or(RAW).min(LARGE);
-        (vec![0..size], size)
+    // How large something is that nobody has named, only its block of the heap can tell.
+    let known = if class.is_empty() {
+        at.ok_or("It has no address now")?;
+        None
     } else {
         let source = home(app, id).and_then(|h| app.project_at(&h).map(|p| p.source.clone())).ok_or_else(gone)?;
         let c = Yours::read(&source, &amend::others(types), ptr).class(class).map_err(|e| e.to_string())?;
@@ -520,14 +538,24 @@ fn worked(app: &App, class: &str, at: Option<u64>) -> Result<(impl FnOnce() -> V
         if loose.is_empty() || c.union {
             return Err(format!("Nothing in {class} is unknown"));
         }
-        (loose, c.size)
+        Some((loose, c.size))
     };
-    let draft = shape_ui::draft(d, &look, class, at, Some(size));
+    let draft = shape_ui::draft(d, &look, class, at, known.as_ref().map_or(LARGE, |k| k.1));
+    let logged = at.and_then(|at| look.journal.block(at));
     // A program has its own memory, and a file its bytes.
     let m = d.live.as_ref().and_then(|_| present(app));
     let (snap, image, layout, class) = (d.buffer.snapshot(), d.image.clone(), d.live.as_ref().map(|l| l.layout.clone()), class.to_string());
     let work = move || {
         let types = &know.types;
+        let m = m.map(grown);
+        let (loose, size) = known.unwrap_or_else(|| {
+            let left = match m.as_ref().zip(at).and_then(|(m, at)| Some((block(m, at, logged)?, at))) {
+                Some((Block::In { start, size, .. }, at)) if (start..start + size).contains(&at) => u32::try_from(start + size - at).ok(),
+                _ => None,
+            };
+            let size = left.unwrap_or(RAW).min(LARGE);
+            (vec![0..size], size)
+        });
         let view = m.as_ref().map_or_else(Default::default, |m| m.view.clone());
         let bytes = (m.is_none()).then_some(&snap);
         let eyes = names::Eyes { view: &view, image: image.as_deref(), doc: None, moment: None, ev: None, memory: m.as_ref().map(|m| m as &dyn Memory), bytes, session: None, locked: "", missing: "" };
@@ -541,10 +569,10 @@ fn worked(app: &App, class: &str, at: Option<u64>) -> Result<(impl FnOnce() -> V
             let own = b.get(offset as usize..(offset + len) as usize).filter(|b| b.iter().any(|b| *b != 0))?;
             guess.hint(at? + offset as u64, own, ptr)
         };
-        let drawn = draft.map(|d| d().source).unwrap_or_default();
-        fill(&drawn, types, &loose, hint)
+        let drawn = draft.map(|d| d(size).source).unwrap_or_default();
+        (fill(&drawn, types, &loose, hint), size)
     };
-    Ok((work, size))
+    Ok(work)
 }
 
 /// How much a type tells that was found for some bytes.
@@ -617,18 +645,20 @@ fn fill(draft: &str, types: &Types, loose: &[Range<u32>], mut hint: impl FnMut(u
 struct Work {
     doc: u64,
     class: String,
-    /// The object, as it is kept, if nobody has named its class.
-    object: String,
+    /// What becomes one of a new class, if these bytes have none.
+    to: For,
     size: u32,
-    job: Option<Job<Vec<New>>>,
+    job: Option<Job<(Vec<New>, u32)>>,
     found: Vec<(New, bool)>,
 }
 
 /// Work out the fields of the class that is shown, and show what would be taken.
 pub(super) fn ask(app: &mut App, ctx: &Context) {
     let made = who::focused(app).and_then(|(doc, f): (u64, Focus)| {
-        let (work, size) = worked(app, &f.class, f.base)?;
-        Ok(Work { doc, class: f.class, object: f.object, size, job: Some(Job::spawn(Doc::wake(ctx), move |_| work())), found: vec![] })
+        // Something like `int[4]` needs no class.
+        let to = if f.class.is_empty() { f.made.ok_or("This belongs to no class")? } else { For::Nobody };
+        let work = worked(app, &f.class, f.base)?;
+        Ok(Work { doc, class: f.class, to, size: 0, job: Some(Job::spawn(Doc::wake(ctx), move |_| work())), found: vec![] })
     });
     match made {
         Ok(w) => app.classes.pane.hints.work = Some(w),
@@ -646,7 +676,8 @@ pub(super) fn tend(app: &mut App, ctx: &Context) {
         return;
     }
     let waited = w.job.is_some();
-    if let Some(found) = jobs::take(&mut w.job) {
+    if let Some((found, size)) = jobs::take(&mut w.job) {
+        w.size = size;
         w.found = found.into_iter().map(|n| (n, true)).collect();
     }
     if waited && w.job.is_none() && w.found.is_empty() {
@@ -675,7 +706,7 @@ pub(super) fn preview(ui: &mut Ui, rect: Rect, cache: &mut Cache, actions: &mut 
         if chosen > 0 && button(ui, &format!("Take {}", plural(chosen as u64, "field", "fields")), Tone::Primary).clicked() {
             let fields: Vec<New> = w.found.iter().filter(|f| f.1).map(|f| f.0.clone()).collect();
             let act = match w.class.is_empty() {
-                true => Act::Create { name: String::new(), size: w.size, to: For::Object(w.object.clone()), then: vec![Op::Fields(fields)] },
+                true => Act::Create { name: String::new(), size: w.size, to: w.to.clone(), then: vec![Op::Fields(fields)] },
                 // Every place has to be unknown still, which the operation makes sure of by itself.
                 false => Act::Change { class: w.class.clone(), ops: vec![Op::Fields(fields)], expect: Expect::default(), say: "" },
             };
@@ -726,7 +757,7 @@ mod tests {
             types::win32,
         },
     };
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     /// Memory whose pages come and go.
     struct Fake(Mutex<Vec<(u64, Vec<u8>)>>, Mutex<usize>);
@@ -894,7 +925,39 @@ mod tests {
         assert_eq!((ask(&next, 60_000), ask(&next, 60_500)), (String::new(), String::new()));
         assert_eq!(ask(&next, 61_100), "→ 20000");
         reads();
-        assert_eq!((ask(&next, 90_000), reads()), ("→ 20000".into(), 0));
+        assert_eq!((ask(&next, 61_200), reads()), ("→ 20000".into(), 0));
+        // Somebody who comes back to it later gets another look, and sees no less meanwhile.
+        assert_eq!(ask(&next, 90_000), "→ 20000");
+        assert!(reads() > 0);
+        write(Some(b"late"));
+        assert_eq!(ask(&next, 90_016), "\"late\"");
+        reads();
+        assert_eq!((ask(&next, 150_000), reads()), ("\"late\"".into(), 0));
+        // It was asked for once, and nobody waited for the answer. Half of it is never the last word.
+        write(None);
+        let more = View { stop: 3, ..stopped.clone() };
+        assert_eq!(ask(&more, 200_000), "");
+        assert_eq!(ask(&more, 201_500), "", "the page is asked for again, and may be there in the next frame");
+        write(Some(b"come"));
+        assert_eq!(ask(&more, 201_516), "\"come\"");
+    }
+
+    /// Memory that has come since the last stop is known only once Windows was asked, which is for a job.
+    #[test]
+    fn a_program_that_runs_has_grown() {
+        struct Mapped;
+        impl Memory for Mapped {
+            fn read(&self, _: u64, _: &mut [u8]) -> usize {
+                0
+            }
+            fn map(&self) -> Option<Vec<Region>> {
+                let region = |range| Region { range, kind: RegionKind::Private, read: true, write: true, exec: false, guard: false };
+                Some(vec![region(HEAP..HEAP + 0x1000), region(0x9_0000..0x9_1000)])
+            }
+        }
+        let kinds = |running| [HEAP, 0x9_0000].map(|va| grown(Moment::now(Arc::new(view(running)), Arc::new(Mapped))).region_at(va).map(|r| r.kind));
+        assert_eq!(kinds(true), [Some(RegionKind::Heap), Some(RegionKind::Private)], "what it is used for stays known");
+        assert_eq!(kinds(false), [Some(RegionKind::Heap), None]);
     }
 
     /// A screen of rows that are all old is not worked out in one frame.

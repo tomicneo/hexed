@@ -489,53 +489,81 @@ fn join(snap: &buffer::Snapshot, image: &Image, at: u64, register: u8, found: &m
 
 /// What the code does with an object of this class, ready to be looked for. It is known from who was seen
 /// at the object `at`, an address of the program, and from the registers that are said to point to one.
-/// `None` where no code can be read.
-pub(super) fn draft(d: &Doc, look: &Look, class: &str, at: Option<u64>, size: Option<u32>) -> Option<impl FnOnce() -> Draft + Send + 'static + use<>> {
+/// How large it is may be found out later, but it has no more than `most` bytes. `None` where no code can
+/// be read.
+pub(super) fn draft(d: &Doc, look: &Look, class: &str, at: Option<u64>, most: u32) -> Option<impl FnOnce(u32) -> Draft + Send + 'static + use<>> {
     let image = d.image.clone().filter(|i| i.arch.is_x86())?;
     let (snap, know) = (d.buffer.snapshot(), d.know.clone());
-    let seen = at.map(|at| seen(&look.on(d), at, size.map(u64::from))).unwrap_or_default();
+    let ev = look.on(d);
+    let mut seen = at.map(|at| touched(&ev, at, most.into())).unwrap_or_default();
+    let blocks = at.map(|_| learned(&ev, |n| n <= most)).unwrap_or_default();
     let class = class.to_string();
-    Some(move || {
+    Some(move |size: u32| {
+        seen.retain(|t| t.offset < size);
+        add_new(&mut seen, blocks.into_iter().filter(|b| b.0 == size).map(|b| b.1));
         let mut found: (Vec<Touch>, Held) = Default::default();
         lead_on(&snap, &image, &seen, &mut found);
         let said = know.holds.iter().filter(|_| !class.is_empty()).flat_map(|((f, r), places)| places.iter().filter(|p| p.1 == class).map(move |p| (f + p.0.start as u64, *r)));
         said.take(SEEDS).for_each(|(at, register)| join(&snap, &image, at, register, &mut found));
-        shape::from_uses(&seen, &found.0, size, &know.types)
+        shape::from_uses(&seen, &found.0, Some(size), &know.types)
     })
 }
 
 /// Every access to an object that was watched, recorded or learned. For an object without an end only
 /// its start is certain to be its own.
 pub(super) fn seen(ev: &Evidence, at: u64, size: Option<u64>) -> Vec<Touch> {
-    let end = at.saturating_add(size.unwrap_or(1));
+    let mut out = touched(ev, at, size.unwrap_or(1));
+    // What was learned earlier knows no addresses, but how large the block was.
+    if let Some(size) = size.and_then(|s| u32::try_from(s).ok()) {
+        add_new(&mut out, learned(ev, |n| n == size).into_iter().map(|b| b.1));
+    }
+    out
+}
+
+fn add_new(all: &mut Vec<Touch>, more: impl Iterator<Item = Touch>) {
+    for t in more {
+        if !all.contains(&t) {
+            all.push(t);
+        }
+    }
+}
+
+/// Every access to these bytes that was watched or recorded.
+fn touched(ev: &Evidence, at: u64, size: u64) -> Vec<Touch> {
+    let end = at.saturating_add(size);
     let mut out: Vec<Touch> = vec![];
-    let mut add = |ip: u64, address: u64, size: u8, write: bool, kind: Kinds| {
-        let t = Touch { at: ip.wrapping_sub(ev.slide), offset: address.wrapping_sub(at) as u32, size, write, kind, step: 0 };
+    let mut add = |ip: u64, address: u64, size: u8, write: bool| {
+        let t = Touch { at: ip.wrapping_sub(ev.slide), offset: address.wrapping_sub(at) as u32, size, write, kind: Kinds::UNKNOWN, step: 0 };
         if (at..end).contains(&address) && !out.contains(&t) {
             out.push(t);
         }
     };
     for e in ev.journal.rows() {
         if let What::Access { write, size, address, .. } = e.what {
-            add(e.at.address(&ev.journal.modules), address, size, write, Kinds::UNKNOWN);
+            add(e.at.address(&ev.journal.modules), address, size, write);
         }
     }
     if let Some(r) = ev.recording {
         for step in 0..r.len() {
-            r.reads(step).iter().for_each(|x| add(r.ip(step), x.0, x.2, false, Kinds::UNKNOWN));
-            r.writes(step..step + 1).iter().filter(|w| w.new.len() <= 64).for_each(|w| add(r.ip(step), w.at, w.new.len() as u8, true, Kinds::UNKNOWN));
+            r.reads(step).iter().for_each(|x| add(r.ip(step), x.0, x.2, false));
+            r.writes(step..step + 1).iter().filter(|w| w.new.len() <= 64).for_each(|w| add(r.ip(step), w.at, w.new.len() as u8, true));
         }
     }
-    // What was learned earlier knows no addresses, but how large the block was.
-    let Some(size) = size else { return out };
+    out
+}
+
+/// What was learned earlier of the blocks whose size is `wanted`, each with that size.
+fn learned(ev: &Evidence, wanted: impl Fn(u32) -> bool) -> Vec<(u32, Touch)> {
+    let mut out = vec![];
     for m in ev.modules {
         let Some(s) = m.build.as_ref().and_then(|b| ev.store.get(b)) else { continue };
         for (rva, c) in &s.code {
             for u in &c.uses {
                 if let Data::Block(n, by) = u.data
-                    && n as u64 == size
+                    && wanted(n)
+                    && by < n
                 {
-                    add(m.base + *rva as u64, at + by as u64, u.size, u.write, c.value);
+                    out.push((n, Touch { at: (m.base + *rva as u64).wrapping_sub(ev.slide), offset: by, size: u.size, write: u.write, kind: c.value, step: 0 }));
                 }
             }
         }
