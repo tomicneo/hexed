@@ -2237,11 +2237,13 @@ impl<'a, 'k> Parser<'a, 'k> {
                 if vtable && !bases.first().is_some_and(|(t, _)| self.polymorphic(t)) {
                     let p = self.ptr as u32;
                     out.push(Field { name: "__vfptr".into(), ty: Type::Pointer(Box::new(Type::Pointer(Box::new(Type::Function)))), offset: 0, bits: None });
-                    (at, align, end) = (p as u64, p, p as u64);
+                    (at, align, end) = (p as u64, p.min(pack), p as u64);
                 }
                 for (mut ty, line) in std::mem::take(bases) {
                     self.resolve(&mut ty, line, false)?;
-                    let (size, a) = self.measure(&ty, line)?;
+                    let (size, natural) = self.measure(&ty, line)?;
+                    // Packing lowers a base like any field.
+                    let a = natural.min(pack.max(self.forced(&ty)));
                     align = align.max(a);
                     if self.empty(&ty) {
                         continue;
