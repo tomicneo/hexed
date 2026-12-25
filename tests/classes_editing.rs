@@ -177,6 +177,8 @@ fn what_is_in_the_way_is_asked_about() {
     assert_eq!(kept(&h), before);
     let choice = h.state().classes.pane.choice.clone().expect("a choice");
     assert_eq!((choice.text.as_str(), choice.ways.iter().map(|w| w.0).collect::<Vec<_>>()), ("This would cover health at +18", vec!["Cover it", "Move the rest"]));
+    on(&mut h, &vec![], "", Do::Escape);
+    assert!(h.state().classes.pane.choice.is_none() && kept(&h) == before, "Escape changes nothing");
     act(&mut h, choice.ways[0].1.clone());
     assert!(h.state().classes.pane.choice.is_none() && !source(&h).contains("health"), "{}", source(&h));
     act(&mut h, Act::Undo);
@@ -611,12 +613,17 @@ fn every_key_is_read_in_both_sets() {
         h.input_mut().events.extend(["n", "p"].map(|t| Event::Text(t.into())));
         h.step();
         assert_eq!(std::mem::take(&mut h.state_mut().got), [Do::Name]);
-        // The first Escape puts a choice away, and only that.
+        // Escape leaves the choice to what is done for it, and any other key puts it away at once.
         h.state_mut().pane.choice = Some(Choice { text: "This would cover health at +18".into(), ways: vec![] });
         h.key_press(Key::Escape);
         h.step();
         h.step();
-        assert!(h.state().got.is_empty() && h.state().pane.choice.is_none());
+        assert_eq!(std::mem::take(&mut h.state_mut().got), [Do::Escape]);
+        assert!(h.state().pane.choice.is_some());
+        h.event(Event::Text("i".into()));
+        h.step();
+        assert_eq!(std::mem::take(&mut h.state_mut().got), [Do::Int]);
+        assert!(h.state().pane.choice.is_none());
     }
     set_hands(Hands::Hexed);
 }

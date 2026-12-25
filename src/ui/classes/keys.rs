@@ -304,9 +304,9 @@ pub fn take(ui: &Ui, id: Id, s: &mut Pane, _plan: &Plan) -> Vec<Do> {
     if let Some(i) = out.windows(2).position(|w| w == [Do::Remove, Do::Remove]) {
         out.remove(i);
     }
-    // The first Escape only puts the choice away.
-    if any && s.choice.take().is_some() && out.first() == Some(&Do::Escape) {
-        out.remove(0);
+    // Escape puts the choice away itself, and nothing else then.
+    if any && out.first() != Some(&Do::Escape) {
+        s.choice = None;
     }
     if let Some(t) = pasted {
         ui.data_mut(|d| d.insert_temp(pasted_id(), t));
@@ -435,9 +435,17 @@ fn done(app: &mut App, ctx: &Context, rows: &dyn Rows, what: Do) -> Result<(), S
         }
         Do::Escape => {
             let s = &mut app.classes.pane;
-            if s.editing.take().is_none() {
+            if s.choice.take().is_some() {
+                // The key took the keyboard from the row, which gets it back.
+                s.entered = true;
+            } else if s.editing.take().is_none() {
                 s.anchor = None;
-                if s.selected.is_empty() { app.arrange(|p, _| p.rest()) } else { s.selected.clear() }
+                if s.selected.is_empty() {
+                    app.arrange(|p, _| p.rest());
+                } else {
+                    s.selected.clear();
+                    s.entered = true;
+                }
             }
         }
         Do::RenameClass | Do::Size => return edit::head(app, ctx, if what == Do::Size { Part::Size } else { Part::Name }),
