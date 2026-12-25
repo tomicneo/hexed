@@ -207,7 +207,7 @@ pub(super) fn settle<'a>(types: &'a Types, name: &str) -> Option<&'a Def> {
     Some(def)
 }
 
-fn fields(def: &Def) -> &[Field] {
+pub(super) fn fields(def: &Def) -> &[Field] {
     match &def.kind {
         Kind::Struct(f) | Kind::Union(f) => f,
         _ => &[],
@@ -215,7 +215,7 @@ fn fields(def: &Def) -> &[Field] {
 }
 
 /// Through arrays to what they hold.
-fn element(ty: &Type) -> &Type {
+pub(super) fn element(ty: &Type) -> &Type {
     match ty {
         Type::Array(t, _) => element(t),
         t => t,

@@ -2,6 +2,7 @@
 //!
 //! A header says what a structure is, a source file what instructions are. `Lines` ties a PDB's lines
 //! and variables to addresses, `find` looks for its files on this computer.
+pub mod amend;
 mod declare;
 mod definition;
 mod find;
