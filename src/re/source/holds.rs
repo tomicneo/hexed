@@ -4,7 +4,7 @@
 //! Containers are known by the names of their members in the PDB and not by where these lie, so one
 //! version of a library is as good as another. Memory can be torn, freed or not written yet: what makes
 //! no sense is said to be so, and `Holds::stored` always has the fields as they are.
-use crate::re::types::{Def, Kind, Prim, Type, Types, read};
+use crate::{core::inspect, re::types::{Def, Kind, Prim, Type, Types, read}};
 use std::collections::HashSet;
 
 /// Letters of a text that are read.
@@ -613,8 +613,8 @@ impl Holds<'_> {
             let Some(v) = self.raw(t) else { return Some(UNREADABLE.into()) };
             return Some(match p {
                 Prim::Bool(_) => (v != 0).to_string(),
-                Prim::Float(4) => f32::from_bits(v as u32).to_string(),
-                Prim::Float(_) => f64::from_bits(v).to_string(),
+                Prim::Float(4) => inspect::float(f32::from_bits(v as u32) as f64, true),
+                Prim::Float(_) => inspect::float(f64::from_bits(v), false),
                 Prim::Char(_) => match char::from_u32(v as u32).filter(|c| !c.is_control()) {
                     Some(c) => format!("'{c}'"),
                     None => v.to_string(),

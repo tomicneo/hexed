@@ -265,6 +265,14 @@ pub(in crate::ui) fn show(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, acti
     content(app, ui, rect, s, &mut st, actions);
     s.entered = std::mem::take(&mut st.enters);
     s.rows.draw = st;
+    // A click takes the keyboard from whoever has it. After a button or a word nobody would have it, although one
+    // goes on with the same row, unless it has led somewhere else.
+    let ctx = ui.ctx();
+    let clicked = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| rect.contains(p)));
+    let stays = actions.iter().all(|a| matches!(a, Action::Class(a) if !matches!(a, Act::Show(_))));
+    if clicked && stays && !Popup::is_any_open(ctx) && ctx.memory(|m| m.focused().is_none()) && let Some(k) = &s.focus {
+        ctx.memory_mut(|m| m.request_focus(row_id(k)));
+    }
 }
 
 fn content(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, st: &mut State, actions: &mut Vec<Action>) {
@@ -1219,7 +1227,9 @@ fn remarks(f: &Seen, x: &Looked, s: &Pane, st: &State) -> Vec<Remark> {
     if st.cut {
         say(format!("Only the first {} MB are looked at for changes", LOOKED >> 20), false, vec![]);
     }
-    if let Some(p) = f.yours.problems().first() {
+    // Somebody who is just writing a declaration knows that it is not done, and rows that go up and down with
+    // every letter cannot be clicked.
+    if let Some(p) = f.yours.problems().first().filter(|_| !f.doc.know.error.is_empty()) {
         let line = p.strip_prefix("line ").and_then(|p| p.split_once(':')).map(|p| p.0);
         let what = line.map_or("A part".into(), |n| format!("Line {n}"));
         say(format!("{what} of your types cannot be read. The rest still works"), true, vec![text("")]);
@@ -1863,7 +1873,9 @@ fn foot(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, over: Option<Row>, p: &Pl
     let rows = [rect.top() + 14.0, rect.top() + 32.0];
     let left = rect.left() + PAD;
     if let Some(Choice { text, ways }) = s.choice.clone() {
-        text_at(ui, pos2(left, rows[0]), &text, theme::ui(12.0), TEXT(), rect.width() - 2.0 * PAD);
+        let end = text_at(ui, pos2(left, rows[0]), &text, theme::ui(12.0), TEXT(), rect.width() - 2.0 * PAD);
+        let line = Rect::from_min_max(pos2(left, rows[0] - 9.0), pos2(end, rows[0] + 9.0));
+        ui.interact(line, panes::id("classes-choice-text"), Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
         let mut x = left;
         for (i, (label, act)) in ways.into_iter().enumerate() {
             let (end, clicked) = word(ui, pos2(x, rows[1]), panes::id(("classes-choice", i)), label);

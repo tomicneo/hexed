@@ -102,7 +102,8 @@ fn half(h: u16) -> f64 {
     }
 }
 
-fn float(v: f64, single: bool) -> String {
+/// As it is written: as few digits as say it, and a power of ten where there would be a row of zeros.
+pub fn float(v: f64, single: bool) -> String {
     let a = v.abs();
     if v == 0.0 || !v.is_finite() || (1e-4..1e15).contains(&a) {
         if single { format!("{}", v as f32) } else { format!("{v}") }

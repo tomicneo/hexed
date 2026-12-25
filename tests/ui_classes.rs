@@ -330,7 +330,7 @@ struct Saved(String);
 
 impl eframe::Storage for Saved {
     fn get_string(&self, _: &str) -> Option<String> {
-        None
+        Some(self.0.clone()).filter(|t| !t.is_empty())
     }
     fn set_string(&mut self, _: &str, value: String) {
         self.0 += &value;
@@ -417,7 +417,7 @@ fn player() -> (H, Arc<Fake>) {
     (h, memory)
 }
 
-const HERO: &str = "struct Player {\n    void **table;\n    int id;\n    float speed; // metres per second\n    BYTE unknown_10[8];\n    int health; // current hit points\n    BYTE unknown_1C[4];\n    Player *target;\n    BYTE unknown_28[8];\n};";
+const HERO: &str = "struct Player {\n    void **table;\n    int id;\n    float speed; // metres per second\n    BYTE unknown_10[8];\n    int   health;// current hit points\n    int armour;\n    Player *target;\n    BYTE unknown_28[8];\n};";
 
 fn chord(h: &mut H, m: Modifiers, k: Key) {
     h.key_press_modifiers(m, k);
@@ -578,4 +578,635 @@ fn a_class_is_made_from_an_address() {
     }
     assert_eq!((kept(&h).source.as_str(), kept(&h).objects[0].ty.as_str()), ("", ""));
     assert!(h.state().classes.history.done.is_empty() && !doc(&h).buffer.can_undo(), "it is the classes that Ctrl Z is about here");
+}
+
+/// Go to a field by its offset, as one would.
+fn goto(h: &mut H, offset: &str) {
+    keys(h, "g");
+    text(h, offset);
+    key(h, Key::Enter);
+    if h.state().classes.pane.editing.is_some() {
+        shot(h, "classes-stuck");
+    }
+    assert_eq!(focus(h).trim_end_matches('>'), offset);
+}
+
+fn menu(h: &mut H, row: &str) {
+    let r = at(h, row, "");
+    click_at(h, pos2(r.left() + 60.0, r.center().y), PointerButton::Secondary);
+}
+
+fn writes(h: &H) -> Vec<(u64, Vec<u8>)> {
+    h.state().program.sent.iter().filter_map(|c| if let Command::Write(va, b) = c { Some((*va, b.clone())) } else { None }).collect()
+}
+
+/// What the bytes on screen are at an address.
+fn shown(h: &H, va: u64) -> [u8; 4] {
+    let d = doc(h);
+    let at = d.live.as_ref().unwrap().layout.offset(va).unwrap();
+    d.buffer.view().slice(at..at + 4).as_ref().try_into().unwrap()
+}
+
+fn steps_done(h: &H) -> usize {
+    h.state().classes.history.done.len()
+}
+
+fn said(h: &H) -> String {
+    h.state().messages().last().map_or(String::new(), |s| s.to_string())
+}
+
+/// What is in the way is asked about in the foot, and answered there with the mouse.
+#[test]
+fn what_is_in_the_way_is_asked_in_the_foot() {
+    let (mut h, _) = player();
+    let before = kept(&h);
+    goto(&mut h, "18");
+    keys(&mut h, "f");
+    assert!(kept(&h).source.contains("float") && !kept(&h).source.contains("int   health"), "{}", kept(&h).source);
+    let one = kept(&h);
+    keys(&mut h, "f");
+    assert_eq!(kept(&h), one, "nothing is covered unasked");
+    says(&h, "This would cover armour at +1C");
+    shot(&mut h, "classes-choice");
+    // Another key is another wish.
+    key(&mut h, Key::ArrowUp);
+    assert!(!labels(&h).iter().any(|l| l == "Cover it"));
+    key(&mut h, Key::ArrowDown);
+    keys(&mut h, "f");
+    click(&mut h, "Cover it");
+    assert!(kept(&h).source.contains("double health;") && !kept(&h).source.contains("armour"), "{}", kept(&h).source);
+    assert_eq!(focus(&h), "18", "and on it goes with the keyboard");
+    chord(&mut h, Modifiers::COMMAND, Key::Z);
+    chord(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(kept(&h), before, "to the last byte");
+}
+
+/// A value goes into the program at once if it stands, by a command if it runs, and nowhere if it moved.
+#[test]
+fn a_value_is_typed_into_the_program() {
+    let (mut h, memory) = player();
+    goto(&mut h, "18");
+    h.state_mut().program.sent.clear();
+    keys(&mut h, "=");
+    shot(&mut h, "classes-value");
+    text(&mut h, "7");
+    h.event(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    let n = steps_done(&h);
+    (0..3).any(|_| {
+        h.step();
+        steps_done(&h) > n
+    });
+    assert_eq!((steps_done(&h), shown(&h, HEAP + 0x118)), (n + 1, [7, 0, 0, 0]), "in the same frame");
+    // The program has it, and tells so.
+    memory.put(HEAP + 0x118, &[7]);
+    change(&mut h, |_| ());
+    settle(&mut h, 5);
+    says(&h, "health 7");
+    assert_eq!(writes(&h), [(HEAP + 0x118, vec![7])]);
+    chord(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(shown(&h, HEAP + 0x118), [100, 0, 0, 0]);
+    memory.put(HEAP + 0x118, &[100]);
+    change(&mut h, |_| ());
+    // While it runs.
+    change(&mut h, |v| v.status = Status::Running);
+    settle(&mut h, 10);
+    h.state_mut().program.sent.clear();
+    assert_eq!(focus(&h), "18");
+    keys(&mut h, "=");
+    text(&mut h, "7");
+    key(&mut h, Key::Enter);
+    assert_eq!(writes(&h), [(HEAP + 0x118, vec![7, 0, 0, 0])]);
+    memory.put(HEAP + 0x118, &[7]);
+    settle(&mut h, 30);
+    assert!(!said(&h).contains("again at once"), "{}", said(&h));
+    // The object is another one by the time Enter comes.
+    keys(&mut h, "=");
+    text(&mut h, "9");
+    memory.put(DATA + 0x10, &(HEAP + 0x140).to_le_bytes());
+    key(&mut h, Key::Enter);
+    assert_eq!((writes(&h).len(), said(&h).as_str()), (1, "The object moved. Look again"));
+}
+
+/// Somebody types declarations and gives a field its type in the same breath.
+#[test]
+fn typing_text_and_pressing_a_key_both_survive() {
+    let (mut h, _) = player();
+    h.state_mut().panes.edit(|l| {
+        l.show(View::Types);
+        true
+    });
+    settle(&mut h, 20);
+    click(&mut h, "Your types");
+    let id = Id::unique(("types-source", doc(&h).id));
+    h.ctx.memory_mut(|m| m.request_focus(id));
+    h.step();
+    let before = steps_done(&h);
+    for c in "struct Mine { int a; };\n".chars() {
+        h.event(Event::Text(c.into()));
+        h.step();
+    }
+    assert!(doc(&h).describing(), "nobody has read it yet");
+    let r = at(&h, "10", "");
+    h.hover_at(r.center());
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: r.center(), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    assert!(doc(&h).describing());
+    letter(&mut h, 'f');
+    settle(&mut h, 5);
+    let now = kept(&h).source;
+    assert!(now.contains("struct Mine { int a; };") && now.contains("float field_10;"), "{now} {:?}", h.state().messages());
+    assert_eq!((steps_done(&h) - before, focus(&h).as_str()), (2, "10"), "twenty letters are one step");
+    chord(&mut h, Modifiers::COMMAND, Key::Z);
+    let now = kept(&h).source;
+    assert!(now.contains("Mine") && !now.contains("field_10"), "{now}");
+}
+
+/// Whoever is in the middle of a declaration can still use the others.
+#[test]
+fn a_broken_line_elsewhere_stops_no_key() {
+    let (mut h, _) = player();
+    let ctx = h.ctx.clone();
+    h.state_mut().act(&ctx, Action::SetSource(format!("struct Wrong {{\n    NO_SUCH_TYPE x;\n}};\n{HERO}")));
+    settle(&mut h, 5);
+    says(&h, "Line 2 of your types cannot be read. The rest still works");
+    goto(&mut h, "10");
+    keys(&mut h, "f");
+    let now = kept(&h).source;
+    assert!(now.contains("NO_SUCH_TYPE x;") && now.contains("float field_10;"), "{now} {}", said(&h));
+}
+
+/// A class is renamed by its menu, and all that speaks of it goes along, here and in what is saved.
+#[test]
+fn a_renamed_class_is_renamed_everywhere() {
+    let (mut h, _, folder) = with_file("rename");
+    let kept = |h: &H| h.state().docs[1].project.clone();
+    act(&mut h, append(HERO));
+    act(&mut h, Act::Open { at: "[game.exe+3010]".into(), ty: "Player".into() });
+    chord(&mut h, Modifiers::COMMAND, Key::M);
+    settle(&mut h, 30);
+    let ctx = h.ctx.clone();
+    let image = h.state().docs[1].image.clone().unwrap();
+    let (code, table) = (image.base + 0x1000, image.va_to_offset(image.base + 0x3200).unwrap());
+    h.state_mut().act(&ctx, Action::SetHolds { function: code, register: 1, at: vec![(0..u32::MAX, "Player".into())] });
+    h.state_mut().act(&ctx, Action::SetType(table, "Player *".into(), "first".into()));
+    let b = Breakpoint { condition: "[game.exe+3010]:Player.health < 5".into(), ..Breakpoint::at(Place::Module("game.exe".into(), 0x1000)) };
+    change(&mut h, |v| v.breakpoints = vec![Armed { id: 1, spec: b, address: None, hits: 0, error: String::new() }]);
+    settle(&mut h, 5);
+    let before = kept(&h);
+    assert!(before.holds.len() == 1 && before.types.len() == 1, "{before:?}");
+    h.state_mut().program.sent.clear();
+    click(&mut h, "More about the class");
+    shot(&mut h, "classes-menu-class");
+    click_part(&mut h, "Rename");
+    shot(&mut h, "classes-rename");
+    text(&mut h, "Hero");
+    key(&mut h, Key::Enter);
+    let now = kept(&h);
+    assert!(now.source.contains("struct Hero {") && now.source.contains("Hero *target;"), "{} {}", now.source, said(&h));
+    assert_eq!(now.objects[0].ty, "Hero");
+    assert!(!format!("{:?}{:?}{:?}", now.holds, now.types, now.source).contains("Player"), "{now:?}");
+    let spec = h.state().program.sent.iter().find_map(|c| if let Command::ChangeBreakpoint(1, b) = c { Some(b.clone()) } else { None }).expect("its condition is another one");
+    assert_eq!(spec.condition, "[game.exe+3010]:Hero.health < 5");
+    change(&mut h, |v| v.breakpoints[0].spec = spec);
+    settle(&mut h, 5);
+    // What is on the disk by then says the same.
+    let back = saved(&mut h);
+    let back = &back.projects[&folder.join("game.exe")];
+    assert_eq!((&back.source, &back.objects, &back.holds, &back.types), (&now.source, &now.objects, &now.holds, &now.types));
+    assert_eq!(back.breakpoints.iter().map(|b| b.condition.as_str()).collect::<Vec<_>>(), ["[game.exe+3010]:Hero.health < 5"]);
+    // A note since then has nothing to do with it.
+    h.state_mut().act(&ctx, Action::Note(table, "look here".into()));
+    settle(&mut h, 3);
+    h.state_mut().program.sent.clear();
+    goto(&mut h, "18");
+    chord(&mut h, Modifiers::COMMAND, Key::Z);
+    let then = kept(&h);
+    assert_eq!((&then.source, &then.objects, &then.holds, &then.types), (&before.source, &before.objects, &before.holds, &before.types), "{}", said(&h));
+    assert!(!then.notes.is_empty());
+    assert!(h.state().program.sent.iter().any(|c| matches!(c, Command::ChangeBreakpoint(1, b) if b.condition.contains("Player"))), "{:?}", h.state().program.sent);
+    drop(h);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Click what begins with this text.
+#[track_caller]
+fn click_part(h: &mut H, label: &str) {
+    let r = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with(label))).next().unwrap_or_else(|| panic!("no {label}")).rect();
+    click_at(h, r.center(), PointerButton::Primary);
+}
+
+/// The program with its file, which is open and in front.
+fn with_file(name: &str) -> (H, Arc<Fake>, PathBuf) {
+    let (mut h, memory) = program();
+    let folder = std::env::temp_dir().join(format!("hexed-classes-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("game.exe");
+    std::fs::write(&path, dll::Dll::new("game.exe", 3, BASE).file).unwrap();
+    change(&mut h, |v| {
+        v.program = path.clone();
+        v.modules = [Module { path: path.clone(), ..v.modules[0].clone() }].into();
+    });
+    h.state_mut().add(Buffer::open(&path).unwrap());
+    settle(&mut h, 10);
+    assert_eq!(h.state().active, 1);
+    (h, memory, folder)
+}
+
+/// The settings as they are found again the next time.
+fn saved(h: &mut H) -> Settings {
+    let mut saved = Saved::default();
+    eframe::App::save(h.state_mut(), &mut saved);
+    eframe::get_value(&saved, "").expect("it can be read")
+}
+
+/// The file of the program is in front, and all that is done in the pane is about the program all the same.
+#[test]
+fn the_file_in_front_keeps_its_bytes() {
+    let (mut h, memory, folder) = with_file("front");
+    let file = std::fs::read(folder.join("game.exe")).unwrap();
+    chord(&mut h, Modifiers::COMMAND, Key::M);
+    settle(&mut h, 30);
+    text(&mut h, "[game.exe+3010]");
+    key(&mut h, Key::Enter);
+    h.state_mut().program.sent.clear();
+    goto(&mut h, "18");
+    keys(&mut h, "ni");
+    key(&mut h, Key::Enter);
+    keys(&mut h, "i;");
+    text(&mut h, "life");
+    key(&mut h, Key::Enter);
+    keys(&mut h, "=");
+    text(&mut h, "7");
+    key(&mut h, Key::Enter);
+    memory.put(HEAP + 0x118, &[7]);
+    settle(&mut h, 3);
+    assert_eq!(writes(&h), [(HEAP + 0x118, vec![7])], "{:?}", h.state().messages());
+    let front = &h.state().docs[1];
+    assert!(front.project.source.contains("int i; // life"), "{} {:?}", front.project.source, h.state().messages());
+    assert_eq!(front.project.objects.iter().map(|o| (&*o.ty, &*o.at)).collect::<Vec<_>>(), [("Class_1", "[game.exe+3010]")]);
+    assert!(!front.buffer.dirty() && front.buffer.view().slice(0..file.len() as u64)[..] == file[..]);
+    keys(&mut h, "w");
+    let added: Vec<_> = h.state().program.sent.iter().filter_map(|c| if let Command::AddBreakpoint(b) = c { Some((b.quiet, b.trigger)) } else { None }).collect();
+    assert_eq!(added, [(true, Trigger::Write(4))]);
+    for _ in 0..8 {
+        chord(&mut h, Modifiers::COMMAND, Key::Z);
+    }
+    let front = &h.state().docs[1];
+    assert!(front.project.source.is_empty() && !front.buffer.dirty(), "{:?}", front.project);
+    assert_eq!(shown(&h, HEAP + 0x118), [100, 0, 0, 0]);
+    assert_eq!(h.state().active, 1, "and it stays in front");
+    drop(h);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Every key once in the whole window: with a row to be about, and with none.
+#[test]
+fn every_key_does_what_it_says() {
+    use hexed::ui::{classes::keys::{Do, Keys, TABLE}, commands::{set_hands, shortcut_for}};
+    for hands in [Hands::Hexed, Hands::X64dbg] {
+        let send = |h: &mut H, keys: &Keys| -> bool {
+            match keys {
+                Keys::Letter(c) => letter(h, *c),
+                Keys::Key(k) => h.key_press(*k),
+                Keys::Shift(Key::Delete) => h.event(Event::Cut),
+                Keys::Shift(k) => h.key_press_modifiers(Modifiers::SHIFT, *k),
+                Keys::Clip(Key::C) => h.event(Event::Copy),
+                Keys::Clip(Key::X) => h.event(Event::Cut),
+                Keys::Clip(_) => h.event(Event::Paste("int pasted;".into())),
+                Keys::Of(cmd) => match shortcut_for(*cmd) {
+                    Some(s) => h.key_press_modifiers(s.modifiers, s.logical_key),
+                    None => return false,
+                },
+            }
+            settle(h, 6);
+            true
+        };
+        // ---- With a row ----
+        let (mut h, _) = player();
+        h.state_mut().settings.hands = hands;
+        settle(&mut h, 3);
+        set_hands(hands);
+        let mut silent = vec![];
+        for (what, _, _, keys, _) in TABLE {
+            // The second of two objects, with the first one behind it, and a step to take back and one to repeat.
+            let row = if matches!(what, Do::Open | Do::Enter | Do::Unfold) { "20>" } else { "18" };
+            let look = |h: &H| {
+                let (s, a) = (&h.state().classes.pane, h.state());
+                (format!("{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}", s.tab, s.open, s.focus, s.selected, s.since, s.editing, s.choice, s.widths), format!("{:?}{:?}", h.ctx.memory(|m| m.focused()), s.who.is_some()), a.messages().len(), format!("{:?}", kept(h)), a.program.sent.len(), a.panes.front(), a.dialog.is_some())
+            };
+            let id = draw::row_id(&Row(row.into()));
+            h.state_mut().classes.pane.focus = Some(Row(row.into()));
+            h.ctx.memory_mut(|m| m.request_focus(id));
+            settle(&mut h, 3);
+            assert_eq!(focus(&h), row, "{what:?}");
+            if *what == Do::Escape {
+                keys_down(&mut h);
+            }
+            let before = look(&h);
+            if !send(&mut h, keys) {
+                continue;
+            }
+            assert!(!doc(&h).buffer.dirty(), "{hands:?} {keys:?} changed a byte");
+            if look(&h) == before && !h.state().panes.is_open(View::Types) {
+                silent.push((what, keys));
+            }
+            // As it was.
+            let ctx = h.ctx.clone();
+            key(&mut h, Key::Escape);
+            key(&mut h, Key::Escape);
+            let a = h.state_mut();
+            a.dialog = None;
+            a.panes.edit(|l| l.close(View::Types.id()) | l.close(View::Disassembly.id()));
+            a.classes.pane.who = None;
+            a.classes.pane.since = None;
+            a.classes.pane.selected.clear();
+            a.classes.pane.open.clear();
+            a.act(&ctx, Action::SetSource(HERO.into()));
+            while kept(&h).objects.len() > 1 {
+                let was = kept(&h).objects[1].clone();
+                act(&mut h, Act::Object { n: 1, was, now: None });
+            }
+            act(&mut h, Act::Open { at: "[game.exe+3010]".into(), ty: "Player".into() });
+            h.state_mut().run(&ctx, Cmd::Classes);
+            settle(&mut h, 5);
+        }
+        // These show elsewhere, or have nothing to do with one object that is folded already.
+        silent.retain(|(what, _)| !matches!(what, Do::Fold | Do::Copy | Do::NextSibling | Do::PreviousSibling));
+        assert!(silent.is_empty(), "{hands:?}: {silent:?}");
+        // ---- With none ----
+        let (mut h, _) = begun();
+        h.state_mut().settings.hands = hands;
+        settle(&mut h, 3);
+        set_hands(hands);
+        h.ctx.memory_mut(|m| m.focused().into_iter().for_each(|f| m.surrender_focus(f)));
+        h.state_mut().program.sent.clear();
+        let before = kept(&h);
+        for keys in TABLE.iter().map(|t| t.3).chain("0123456789".chars().map(Keys::Letter)) {
+            send(&mut h, &keys);
+            h.ctx.memory_mut(|m| m.focused().into_iter().for_each(|f| m.surrender_focus(f)));
+            h.state_mut().dialog = None;
+            assert!(!doc(&h).buffer.dirty() && writes(&h).is_empty() && kept(&h).source == before.source, "{hands:?} {keys:?}");
+            let ctx = h.ctx.clone();
+            h.state_mut().run(&ctx, Cmd::Classes);
+            settle(&mut h, 2);
+            h.ctx.memory_mut(|m| m.focused().into_iter().for_each(|f| m.surrender_focus(f)));
+        }
+        assert!(!h.state().program.sent.iter().any(|c| matches!(c, Command::AddBreakpoint(_))), "{:?}", h.state().program.sent);
+    }
+    set_hands(Hands::Hexed);
+}
+
+fn keys_down(h: &mut H) {
+    chord(h, Modifiers::SHIFT, Key::ArrowDown);
+}
+
+/// Five rows at once are one thing that was said about them.
+#[test]
+fn five_rows_are_one_step() {
+    for (c, wanted) in [('a', "void *pointer_20;"), ('i', "int field_20;")] {
+        let (mut h, _) = opened();
+        let before = kept(&h);
+        (0..4).for_each(|_| keys_down(&mut h));
+        assert_eq!(h.state().classes.pane.selected.len(), 5);
+        if c == 'a' {
+            shot(&mut h, "classes-selected");
+        }
+        letter(&mut h, c);
+        settle(&mut h, 10);
+        let now = kept(&h).source;
+        assert_eq!(steps_done(&h), 1, "{now} {:?}", h.state().messages());
+        assert!(now.contains(wanted) && now.contains("int field_18;"), "{now}");
+        chord(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(kept(&h), before);
+    }
+}
+
+/// The class is seen in the bytes, and by whoever reads the code once a register is said to have it.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn bytes_and_code_know_the_class() {
+    use hexed::{re::decompile::Decompiler, ui::source};
+    let (mut h, _) = player();
+    h.state_mut().source.pseudo.decompiler = Arc::new(Decompiler::with(|| {
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        command.args(["--exact", "helper", "--nocapture"]).env("HEXED_HELPER", "1");
+        Ok(command)
+    }));
+    let d = doc(&h);
+    let at = d.live.as_ref().unwrap().layout.offset(HEAP + 0x100).unwrap();
+    let m = d.know.marks.at(at).into_iter().find(|m| m.ty == named("Player")).expect("a mark over the object");
+    assert_eq!(m.range, at..at + 0x30);
+    // Its fields are one change away from being new there, too.
+    goto(&mut h, "10");
+    keys(&mut h, "f");
+    settle(&mut h, 5);
+    assert!(doc(&h).know.types.get("Player").is_some_and(|d| matches!(&d.kind, Kind::Struct(f) if f.iter().any(|f| &*f.name == "field_10"))));
+    let ctx = h.ctx.clone();
+    let code = doc(&h).live.as_ref().unwrap().layout.offset(CODE).unwrap();
+    h.state_mut().act(&ctx, Action::Rename(CODE, "hurt".into()));
+    h.state_mut().act(&ctx, Action::SetHolds { function: CODE, register: 1, at: vec![(0..u32::MAX, "Player".into())] });
+    go(&mut h, code..code + 1);
+    h.state_mut().run(&ctx, Cmd::Pseudocode);
+    let text = |h: &H| source::pseudocode(h.state(), View::Pseudo.id()).unwrap_or_default().to_string();
+    for _ in 0..2000 {
+        h.step();
+        if text(&h).contains("health") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    settle(&mut h, 10);
+    shot(&mut h, "classes-pseudocode");
+    assert!(text(&h).contains("->health"), "{}", text(&h));
+}
+
+/// This program as the helper, since hexed itself does not run in tests.
+#[test]
+fn helper() {
+    if std::env::var_os("HEXED_HELPER").is_some() {
+        hexed::re::decompile::serve();
+    }
+}
+
+/// Asking who writes a field that the user stops at changes nothing for him, on screen or on the disk.
+#[test]
+fn a_stop_stays_one_in_what_is_saved() {
+    let (mut h, _, folder) = with_file("stops");
+    let own = Breakpoint { trigger: Trigger::Write(4), ..Breakpoint::at(Place::Module("game.exe".into(), 0x3018)) };
+    change(&mut h, |v| v.breakpoints = vec![Armed { id: 1, spec: own.clone(), address: Some(DATA + 0x18), hits: 0, error: String::new() }]);
+    act(&mut h, append(HERO));
+    act(&mut h, Act::Open { at: "game.exe+3000".into(), ty: "Player".into() });
+    chord(&mut h, Modifiers::COMMAND, Key::M);
+    settle(&mut h, 30);
+    h.state_mut().program.sent.clear();
+    goto(&mut h, "18");
+    keys(&mut h, "w");
+    settle(&mut h, 10);
+    shot(&mut h, "classes-who");
+    let disk = |h: &mut H| saved(h).projects[&folder.join("game.exe")].breakpoints.clone();
+    assert_eq!(disk(&mut h), std::slice::from_ref(&own));
+    click(&mut h, "Close, and watch it no longer");
+    settle(&mut h, 5);
+    assert!(h.state().program.sent.is_empty(), "{:?}", h.state().program.sent);
+    assert_eq!(h.state().debug.breakpoints, std::slice::from_ref(&own));
+    // A quiet one of its own goes away with the question, and was never kept.
+    goto(&mut h, "8");
+    keys(&mut h, "w");
+    let quiet = h.state().program.sent.iter().find_map(|c| if let Command::AddBreakpoint(b) = c { Some(b.clone()) } else { None }).expect("one that counts");
+    assert!(quiet.quiet);
+    change(&mut h, |v| v.breakpoints.push(Armed { id: 2, spec: quiet, address: Some(DATA + 8), hits: 0, error: String::new() }));
+    settle(&mut h, 5);
+    assert_eq!(disk(&mut h), [own]);
+    h.state_mut().program.sent.clear();
+    click(&mut h, "Close, and watch it no longer");
+    settle(&mut h, 5);
+    assert!(matches!(h.state().program.sent[..], [Command::RemoveBreakpoint(2)]), "{:?}", h.state().program.sent);
+    drop(h);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Where nothing can be read nothing is made up, and rows that were there stay.
+#[test]
+fn what_cannot_be_read_is_no_zero() {
+    let (mut h, memory) = player();
+    act(&mut h, Act::Open { at: format!("{:X}", HEAP + 0x3FF0), ty: String::new() });
+    settle(&mut h, 10);
+    let of = |h: &H, k: &str| labels(h).into_iter().find(|l| l.starts_with(k)).unwrap_or_default();
+    assert_eq!([of(&h, "8 "), of(&h, "10 ")], ["8 00 00 00 00 00 00 00 00", "10 ?? ?? ?? ?? ?? ?? ?? ??"]);
+    // All of it goes away while somebody looks.
+    act(&mut h, Act::Open { at: "[game.exe+3010]".into(), ty: "Player".into() });
+    settle(&mut h, 5);
+    says(&h, "health 100");
+    let gone = memory.0.lock().unwrap().remove(&HEAP).unwrap();
+    change(&mut h, |v| v.stop += 1);
+    settle(&mut h, 10);
+    says(&h, &format!("The memory at {:X} cannot be read", HEAP + 0x100));
+    shot(&mut h, "classes-unreadable");
+    assert!(labels(&h).iter().any(|l| l.starts_with("health") && !l.contains('0')), "{:?}", labels(&h));
+    memory.0.lock().unwrap().insert(HEAP, gone);
+    change(&mut h, |v| v.stop += 1);
+    settle(&mut h, 10);
+    says(&h, "health 100");
+}
+
+/// A file of ReClass is taken in wherever it is let go, and while its dialog is open no key gets past it. The
+/// dialog for the way out is no other.
+#[test]
+fn dialogs_keep_all_keys() {
+    #[derive(Debug)]
+    struct Dropped(PathBuf);
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+    let (mut h, _) = player();
+    goto(&mut h, "18");
+    let ctx = h.ctx.clone();
+    let path = std::env::temp_dir().join(format!("hexed-classes-dropped-{}.rcnet", std::process::id()));
+    std::fs::write(&path, "<reclass version=\"65537\" type=\"x64\"><classes><class uuid=\"b\" name=\"Bag\" address=\"0\"><node type=\"Int32Node\" name=\"size\"/></class></classes></reclass>").unwrap();
+    for out in [false, true] {
+        for import in [true, false] {
+            if out && import {
+                h.state_mut().act(&ctx, Action::Panes(hexed::ui::panes::Do::Out));
+                settle(&mut h, 10);
+                assert_eq!(h.state().panes.layout().windows.len(), 1);
+            }
+            if import {
+                h.input_mut().dropped_files.push(Arc::new(Dropped(path.clone())));
+            } else {
+                h.state_mut().run(&ctx, Cmd::ExportClasses);
+            }
+            settle(&mut h, 40);
+            assert!(h.state().classes.share.is_some(), "{out} {import}");
+            shot(&mut h, &format!("classes-dialog-{out}-{import}"));
+            let (before, docs) = (kept(&h), h.state().docs.len());
+            h.state_mut().program.sent.clear();
+            for t in hexed::ui::classes::keys::TABLE {
+                match t.3 {
+                    // It would close it, which it may.
+                    hexed::ui::classes::keys::Keys::Key(Key::Escape) => {}
+                    hexed::ui::classes::keys::Keys::Letter(c) => letter(&mut h, c),
+                    hexed::ui::classes::keys::Keys::Key(k) => h.key_press(k),
+                    hexed::ui::classes::keys::Keys::Shift(k) => h.key_press_modifiers(Modifiers::SHIFT, k),
+                    hexed::ui::classes::keys::Keys::Clip(_) => [Event::Copy, Event::Cut, Event::Paste("int x;".into())].into_iter().for_each(|e| h.event(e)),
+                    hexed::ui::classes::keys::Keys::Of(cmd) => {
+                        let s = hexed::ui::commands::shortcut_for(cmd).filter(|s| s.logical_key != Key::Enter);
+                        s.into_iter().for_each(|s| h.key_press_modifiers(s.modifiers, s.logical_key));
+                    }
+                }
+                settle(&mut h, 2);
+            }
+            assert!(h.state().classes.share.is_some() && h.state().program.sent.is_empty() && !doc(&h).buffer.dirty(), "{out} {import}");
+            assert_eq!((kept(&h), h.state().docs.len()), (before, docs), "{out} {import}");
+            while h.state().classes.share.is_some() {
+                key(&mut h, Key::Escape);
+            }
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+/// All that the pane can show, for somebody to look at.
+#[test]
+fn pictures() {
+    let (mut h, memory) = player();
+    // A table of three functions, and names for what is in it.
+    (0..3).for_each(|i| memory.put(DATA + 0x100 + i * 8, &(CODE + i * 0x40).to_le_bytes()));
+    memory.put(HEAP + 0x128, b"Gordon\0\0");
+    let ctx = h.ctx.clone();
+    for (va, name) in [(CODE, "Player::hurt"), (CODE + 0x40, "Player::turn")] {
+        h.state_mut().act(&ctx, Action::Rename(va, name.into()));
+    }
+    change(&mut h, |v| v.stop += 1);
+    settle(&mut h, 20);
+    let r = |h: &H, k: &str, part: &str| at(h, k, part).center();
+    for k in ["0>", "20>"] {
+        let p = r(&h, k, "caret");
+        click_at(&mut h, p, PointerButton::Primary);
+    }
+    shot(&mut h, "classes-open");
+    // What is under the pointer says all of itself.
+    h.hover_at(r(&h, "20>/28", ""));
+    (0..60).for_each(|_| h.step());
+    shot(&mut h, "classes-tip");
+    for (row, name) in [("28", "unknown"), ("20>", "pointer"), ("18", "field")] {
+        menu(&mut h, row);
+        settle(&mut h, 20);
+        shot(&mut h, &format!("classes-menu-{name}"));
+        key(&mut h, Key::Escape);
+    }
+    let class = h.get_by_label("Class: Player").rect().center();
+    click_at(&mut h, class, PointerButton::Primary);
+    settle(&mut h, 20);
+    shot(&mut h, "classes-picker");
+    key(&mut h, Key::Escape);
+    let p = r(&h, "20>", "");
+    click_at(&mut h, p, PointerButton::Primary);
+    keys(&mut h, "t");
+    text(&mut h, "Pl");
+    shot(&mut h, "classes-types");
+    key(&mut h, Key::Escape);
+    keys(&mut h, ";");
+    text(&mut h, "who it runs after");
+    shot(&mut h, "classes-comment");
+    key(&mut h, Key::Enter);
+    h.state_mut().act(&ctx, Action::Panes(hexed::ui::panes::Do::Fill));
+    settle(&mut h, 40);
+    shot(&mut h, "classes-wide");
+    h.state_mut().settings.theme = "filings".into();
+    settle(&mut h, 60);
+    shot(&mut h, "classes-wide-light");
+    h.state_mut().act(&ctx, Action::Panes(hexed::ui::panes::Do::Fill));
+    settle(&mut h, 40);
+    shot(&mut h, "classes-open-light");
+    h.state_mut().settings.reduce_motion = true;
+    h.set_size(vec2(760.0, 600.0));
+    settle(&mut h, 60);
+    shot(&mut h, "classes-small-light");
 }
