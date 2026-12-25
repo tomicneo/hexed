@@ -123,12 +123,13 @@ impl Scope for Through<'_> {
 }
 
 impl Finder {
-    /// Where an object is now. Without a reason and without an address it is about to be known.
-    pub fn find(&mut self, ctx: &Context, doc: &Doc, look: &Look, o: &Object, pages: &Pages) -> (Option<u64>, Option<Why>) {
+    /// Where an object is now. Without a reason and without an address it is about to be known. `ended` is the
+    /// process that was looked at last, if that is over.
+    pub fn find(&mut self, ctx: &Context, doc: &Doc, look: &Look, ended: Option<u32>, o: &Object, pages: &Pages) -> (Option<u64>, Option<Why>) {
         self.links.clear();
         let pid = look.now.map_or(0, |v| v.pid);
         if doc.live.is_none() && o.pid.is_some() {
-            return (None, Some(if look.phase == Phase::None { Why::Earlier } else { Why::Ended }));
+            return (None, Some(if ended == o.pid { Why::Ended } else { Why::Earlier }));
         }
         if doc.live.is_some() && o.pid.is_some_and(|p| p != pid) {
             return (None, Some(Why::Earlier));
@@ -188,6 +189,10 @@ impl Finder {
 /// Once a frame, before anything is drawn: do what was asked for while the pane was, since the app was only
 /// lent out for reading then.
 pub(super) fn tend(app: &mut App, ctx: &Context) {
+    // Whoever has stopped looking at what is on screen does not look at the rest either.
+    if app.classes.pane.watch.is_none() {
+        app.classes.pane.memory.rest();
+    }
     for what in std::mem::take(&mut app.classes.pane.rows.todo) {
         keys::carry_out(app, ctx, what);
     }

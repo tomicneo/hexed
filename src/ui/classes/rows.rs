@@ -45,7 +45,8 @@ pub struct Tree<'a> {
     pub class: &'a dyn Fn(&str) -> Option<Arc<Class>>,
     pub open: &'a HashSet<Key>,
     /// By the row that is unfolded: how many elements of an array are shown, how many bytes behind a
-    /// `void *`, how many functions of a table. Under the empty key the bytes of `Root::Raw`.
+    /// `void *`. Under the empty key the bytes of `Root::Raw`. What was settled of a table and of a class is
+    /// kept `beside` the row, since the pointer may be to something else later.
     pub more: &'a HashMap<Key, usize>,
     pub widths: &'a HashMap<Key, u8>,
 }
@@ -307,7 +308,8 @@ pub struct Plan {
     types: Types,
     /// The rows that the filter leaves.
     left: Option<Arc<[u32]>>,
-    /// Rows that were just unfolded, with the address they lead to, if that is known and not null.
+    /// What is to be settled of rows that were just unfolded, by its key in `Tree::more`, with the address
+    /// they lead to, if that is known and not null.
     pub loose: Vec<(Key, Loose, Option<u64>)>,
 }
 
@@ -327,6 +329,11 @@ struct Maker<'a> {
 /// `40/[3]/8` is `8` below `40/[3]/`.
 fn split(k: &str) -> (&str, &str) {
     k.rfind('/').map_or(("", k), |i| (&k[..=i], &k[i + 1..]))
+}
+
+/// Where it is kept what was settled of a row. No row has such a key.
+fn beside(k: &Key, what: &str) -> Key {
+    Key(format!("{}/~{what}", k.0).into())
 }
 
 /// The number in a part of a key: `18` in `18:x>`, 3 in `[3]`.
@@ -507,23 +514,23 @@ impl<'a> Maker<'a> {
     /// What a pointer leads to, which is at `to`.
     fn behind(&mut self, r: Row, to: Option<u64>, prefix: Arc<str>, depth: u8) {
         let types = self.t.types;
-        let settled = self.t.more.get(&r.key).copied();
         let kind = if r.what == Shown::Table { Leads::Table } else { leads(types, &r.ty) };
         let each = if let Type::Pointer(t) = types.strip(&r.ty) { (**t).clone() } else { Type::Prim(Prim::Void) };
-        let mut wait = |what| {
-            if settled.is_none() {
-                self.out.loose.push((r.key.clone(), what, to));
+        let mut settled = |key: Key, what| {
+            let known = self.t.more.get(&key).copied();
+            if known.is_none() {
+                self.out.loose.push((key, what, to));
             }
+            known
         };
         match kind {
             Leads::Text => {}
             Leads::Raw => {
-                wait(Loose::Raw);
-                self.raw(prefix, to, settled.unwrap_or(RAW) as u64, depth, Some((r.class.clone(), r.at.clone())), r.locked);
+                let size = settled(r.key.clone(), Loose::Raw).unwrap_or(RAW);
+                self.raw(prefix, to, size as u64, depth, Some((r.class.clone(), r.at.clone())), r.locked);
             }
             Leads::Table => {
-                wait(Loose::Table);
-                let n = settled.unwrap_or(0).min(TABLE);
+                let n = settled(beside(&r.key, "()"), Loose::Table).unwrap_or(0).min(TABLE);
                 let call = Type::Pointer(Box::new(Type::Function));
                 let (each, n) = if n > 0 { (call, n) } else { (if r.what == Shown::Table { call } else { each }, 1) };
                 self.push(Block::Many(Arc::new(Many { size: types.size_of(&each), of: Arc::new(Row { key: Key(prefix), ..r }), each, va: to, inner: None }), 0), n);
@@ -535,8 +542,7 @@ impl<'a> Maker<'a> {
             Leads::Class => {
                 let Type::Named(name) = types.strip(&each).clone() else { return };
                 let again = to.is_some_and(|to| self.around.iter().any(|a| a.0 == to && a.1 == name));
-                wait(Loose::Again(again));
-                if !settled.map_or(again, |s| s > 0) {
+                if !settled(beside(&r.key, &name), Loose::Again(again)).map_or(again, |s| s > 0) {
                     return self.class(&name, to, prefix, depth);
                 }
                 let row = Row { key: Key(format!("{prefix}=").into()), depth, what: Shown::Again, at: r.at.clone(), offset: 0, va: to, ty: each, bits: None, name: name.clone(), comment: "".into(), locked: Some(ELEMENT), from: None, class: r.class };
@@ -605,6 +611,16 @@ impl<'a> Maker<'a> {
     }
 }
 
+/// The first of `n` for which this holds, if it does for all behind that one as well. Else `n`.
+fn first(n: usize, is: impl Fn(usize) -> bool) -> usize {
+    let (mut a, mut z) = (0, n);
+    while a < z {
+        let mid = a + (z - a) / 2;
+        if is(mid) { z = mid } else { a = mid + 1 }
+    }
+    a
+}
+
 /// The part of a key for the part number `i`. Where several share a place their names tell them apart.
 fn segment(types: &Types, h: &Host, i: usize, at: u32) -> String {
     let p = &h.parts[i];
@@ -621,7 +637,8 @@ fn segment(types: &Types, h: &Host, i: usize, at: u32) -> String {
 }
 
 impl Plan {
-    fn len_all(&self) -> usize {
+    /// With those that the filter has taken away.
+    pub(super) fn len_all(&self) -> usize {
         self.ends.last().copied().unwrap_or(0)
     }
 
@@ -783,12 +800,26 @@ impl Plan {
         self.left = Some(left);
     }
 
-    /// Where all rows are, also those that the filter has taken away.
+    /// Where all rows are, also those that the filter has taken away. Those that follow each other are one.
     pub(super) fn places(&self) -> Vec<Range<u64>> {
-        (0..self.len_all()).filter_map(|i| self.span(i).1).collect()
+        let mut out: Vec<Range<u64>> = vec![];
+        let mut start = 0;
+        for (b, end) in self.blocks.iter().zip(&self.ends) {
+            let mut add = |r: Option<Range<u64>>| match (out.last_mut(), r) {
+                (Some(l), Some(r)) if l.end == r.start => l.end = r.end,
+                (_, r) => out.extend(r),
+            };
+            match b {
+                Block::Parts(..) => (start..*end).for_each(|i| add(self.span(i).1)),
+                // The first and the last say where the others are.
+                _ => add(self.span(start).1.zip(self.span(end - 1).1).map(|(a, b)| a.start..b.end)),
+            }
+            start = *end;
+        }
+        out
     }
 
-    /// The same for the same rows, wherever they are in memory.
+    /// The same for the same rows of the same text, wherever they are in memory.
     pub(super) fn stamp(&self) -> u64 {
         let mut h = DefaultHasher::new();
         for (b, end) in self.blocks.iter().zip(&self.ends) {
@@ -832,31 +863,33 @@ impl Plan {
     }
 
     pub fn find(&self, k: &Key) -> Option<usize> {
+        self.index(self.whole(k)?)
+    }
+
+    /// Whether there is such a row, if only the filter has taken it away.
+    pub(super) fn has(&self, k: &Key) -> bool {
+        self.whole(k).is_some()
+    }
+
+    /// The number of a row among all of them.
+    fn whole(&self, k: &Key) -> Option<usize> {
         let (prefix, seg) = split(&k.0);
         let n = number(seg);
         for (_, range, b) in self.below(prefix) {
             if let Block::One(r) = b {
                 if r.key == *k {
-                    return self.index(range.start);
+                    return Some(range.start);
                 }
                 continue;
             }
             let Some(n) = n else { continue };
             let at = |i: usize| Self::numbered(b, i).unwrap_or(0);
-            let (mut a, mut z) = (0, range.len());
             // They are in order, except for members of a union, which all have the same place or nearly so.
-            if matches!(b, Block::Parts(h, _) if h.union) {
-                z = range.len();
-            } else {
-                while a < z {
-                    let mid = a + (z - a) / 2;
-                    if at(mid) < n { a = mid + 1 } else { z = mid }
-                }
-                z = range.len();
-            }
-            for i in (a..z).take_while(|i| at(*i) == n || matches!(b, Block::Parts(h, _) if h.union)) {
+            let union = matches!(b, Block::Parts(h, _) if h.union);
+            let from = if union { 0 } else { first(range.len(), |i| at(i) >= n) };
+            for i in (from..range.len()).take_while(|i| at(*i) == n || union) {
                 if at(i) == n && self.any(range.start + i).key == *k {
-                    return self.index(range.start + i);
+                    return Some(range.start + i);
                 }
             }
         }
@@ -864,25 +897,40 @@ impl Plan {
     }
 
     /// The row that stands where one with this key was: what is there now, whatever it is by now, else the
-    /// last one before it, else what it was below.
-    pub(super) fn nearest(&self, k: &Key) -> Option<usize> {
-        if let Some(i) = self.find(k) {
+    /// last one before it, else what it was below. The filter may have taken it away.
+    pub(super) fn nearest(&self, k: &Key) -> Option<Key> {
+        self.closest(k).map(|i| self.any(i).key)
+    }
+
+    /// The row that is there now at the very place where one with this key was.
+    pub(super) fn instead(&self, k: &Key) -> Option<Key> {
+        let place = |k: &Key| (split(&k.0).0.to_string(), number(split(&k.0).1));
+        self.nearest(k).filter(|n| place(n) == place(k))
+    }
+
+    fn closest(&self, k: &Key) -> Option<usize> {
+        if let Some(i) = self.whole(k) {
             return Some(i);
         }
         let (prefix, seg) = split(&k.0);
         let n = number(seg).unwrap_or(0);
         let mut best: Option<(bool, u64, usize)> = None;
         for (_, range, b) in self.below(prefix) {
-            for i in range.clone() {
-                let (Some(at), Some(row)) = (Self::numbered(b, i - range.start), self.index(i)) else { continue };
-                // Before all else the one at the same place, then the closest one before.
-                let better = best.is_none_or(|(before, was, _)| (at <= n, before) == (true, false) || at <= n && at > was);
-                if better {
-                    best = Some((at <= n, at, row));
-                }
+            let at = |i: usize| Self::numbered(b, i);
+            // The first one at the last place that is not behind it. They are in order, but for a union.
+            let near = if matches!(b, Block::Parts(h, _) if h.union) {
+                (0..range.len()).filter(|i| at(*i).is_some_and(|a| a <= n)).max_by_key(|i| (at(*i), std::cmp::Reverse(*i))).unwrap_or(0)
+            } else {
+                let before = first(range.len(), |i| at(i).is_none_or(|a| a > n)).saturating_sub(1);
+                first(before, |i| at(i) == at(before))
+            };
+            let Some(at) = at(near) else { continue };
+            // Before all else the one at the same place, then the closest one before.
+            if best.is_none_or(|(before, was, _)| (at <= n, before) == (true, false) || at <= n && at > was) {
+                best = Some((at <= n, at, range.start + near));
             }
         }
-        best.map(|b| b.2).or_else(|| self.nearest(&Key(prefix.strip_suffix('/')?.into()))).or((!self.is_empty()).then_some(0))
+        best.map(|b| b.2).or_else(|| self.closest(&Key(prefix.strip_suffix('/')?.into()))).or((self.len_all() > 0).then_some(0))
     }
 }
 
@@ -894,7 +942,8 @@ pub fn flip(s: &mut Pane, r: &Row) {
         s.open.insert(r.key.clone());
     } else if matches!(r.what, Shown::Pointer | Shown::Table) {
         // What it leads to is looked at anew when it is unfolded the next time.
-        s.more.remove(&r.key);
+        let own = beside(&r.key, "");
+        s.more.retain(|k, _| *k != r.key && !k.0.starts_with(&*own.0));
     }
 }
 
@@ -903,6 +952,8 @@ pub fn flip(s: &mut Pane, r: &Row) {
 pub enum Wants {
     /// The keyboard in the filter.
     Filter,
+    /// The object of the open tab, and no longer the field for another one.
+    Object,
 }
 
 /// What is kept of the rows from frame to frame.
@@ -1032,8 +1083,8 @@ mod tests {
         }
         // How many bytes and functions there are is settled once, and then stays.
         let loose = set.plan().loose;
-        assert_eq!(loose.iter().map(|l| (&*l.0.0, l.1)).collect::<Vec<_>>(), [("8>", Loose::Again(false)), ("998>", Loose::Raw), ("9C0>", Loose::Table)]);
-        set.more = [(key("998>"), 0x20), (key("8>"), 0), (key("9C0>"), 3)].into();
+        assert_eq!(loose.iter().map(|l| (&*l.0.0, l.1)).collect::<Vec<_>>(), [("8>/~Player", Loose::Again(false)), ("998>", Loose::Raw), ("9C0>/~()", Loose::Table)]);
+        set.more = [(key("998>"), 0x20), (key("8>/~Player"), 0), (key("9C0>/~()"), 3)].into();
         let p = set.plan();
         assert!(p.loose.is_empty());
         let raw: Vec<_> = all(&p).into_iter().filter(|r| r.key.0.starts_with("998>/")).collect();
@@ -1045,8 +1096,8 @@ mod tests {
     #[test]
     fn a_ring_ends_where_it_began() {
         let mut set = Set { memory: [(0x1008, 0x1000)].into(), ..Default::default() }.open(&["8>"]);
-        assert_eq!(set.plan().loose, [(key("8>"), Loose::Again(true), Some(0x1000))]);
-        set.more.insert(key("8>"), 1);
+        assert_eq!(set.plan().loose, [(key("8>/~Player"), Loose::Again(true), Some(0x1000))]);
+        set.more.insert(key("8>/~Player"), 1);
         let p = set.plan();
         let again = p.row(p.find(&key("8>/=")).unwrap());
         assert_eq!((again.what, again.va, p.find(&key("8>/0"))), (Shown::Again, Some(0x1000), None));
@@ -1058,7 +1109,7 @@ mod tests {
         for _ in 0..80 {
             way += if way.is_empty() { "8>" } else { "/8>" };
             set.open.insert(key(&way));
-            set.more.insert(key(&way), 0);
+            set.more.insert(beside(&key(&way), "Player"), 0);
         }
         let p = set.plan();
         assert!(all(&p).iter().any(|r| r.what == Shown::Full) && all(&p).iter().all(|r| r.depth <= DEEP));
@@ -1114,13 +1165,57 @@ mod tests {
     #[test]
     fn focus_stays_where_it_was() {
         let p = Set::default().plan();
-        let near = |k: &str| p.nearest(&key(k)).map(|i| p.row(i).key.0.to_string());
+        let near = |k: &str| p.nearest(&key(k)).map(|k| k.0.to_string());
         assert_eq!(near("8>").as_deref(), Some("8>"));
         // It is a pointer now, or none any more.
         assert_eq!((near("8").as_deref(), near("970>").as_deref()), (Some("8>"), Some("970")));
         // Covered by the one before it, and closed since.
         assert_eq!((near("974").as_deref(), near("8>/18").as_deref()), (Some("970"), Some("8>")));
         assert_eq!(Plan::default().nearest(&key("8")), None);
+        assert_eq!([p.instead(&key("8")), p.instead(&key("974")), p.instead(&key("8>/18"))], [Some(key("8>")), None, None]);
+        // What the filter has taken away is still there.
+        let mut p = p;
+        p.filter("either", None);
+        assert_eq!((p.find(&key("8>")), p.has(&key("8>")), p.nearest(&key("8"))), (None, true, Some(key("8>"))));
+    }
+
+    /// What was settled of a pointer is of no use once it is one to something else.
+    #[test]
+    fn another_type_is_settled_anew() {
+        let root = || Root::Class { name: "Holder".into(), va: Some(0x1000) };
+        let source = |ty: &str| format!("struct Item {{\n    int id;\n    int count;\n}};\nstruct Holder {{\n    {ty} *it;\n}};\n");
+        let mut set = Set { memory: [(0x1000, 0x5000)].into(), ..Default::default() }.open(&["0>"]);
+        for (ty, n, below) in [("void", 0x20, "0>/0"), ("Item", 0, "0>/4"), ("void *", 3, "0>/[2]"), ("void", 0x20, "0>/18"), ("Holder", 1, "0>/="), ("Item", 0, "0>/4")] {
+            let known = set.more.len();
+            let p = set.plan_of(&source(ty), root());
+            if let Some((k, ..)) = p.loose.first() {
+                set.more.insert(k.clone(), n);
+            }
+            let p = set.plan_of(&source(ty), root());
+            assert!(p.loose.is_empty() && p.find(&key(below)).is_some(), "{ty}: {:?} with {:?}", keys(&p), set.more);
+            assert!(set.more.len() <= known + 1);
+        }
+        // Folded, all of it is forgotten, and nothing of the others.
+        let mut s = Pane { open: set.open.clone(), more: set.more.clone(), ..Default::default() };
+        s.more.insert(key("0>/8>/~Item"), 0);
+        s.more.insert(key("0"), 100);
+        flip(&mut s, &set.plan_of(&source("Item"), root()).row(0));
+        let mut left: Vec<_> = s.more.keys().map(|k| k.0.to_string()).collect();
+        left.sort();
+        assert_eq!(left, ["0", "0>/8>/~Item"]);
+    }
+
+    #[test]
+    fn places_are_those_of_all_rows() {
+        let set = Set { memory: [(0x1008, 0x5000), (0x1998, 0x9000)].into(), ..Default::default() }.open(&["8>", "10", "10/[2]", "998>", "9B0"]);
+        let p = set.plan();
+        let mut each: Vec<u64> = (0..p.len()).filter_map(|i| p.place(i).1).flatten().collect();
+        let mut all: Vec<u64> = p.places().into_iter().flatten().collect();
+        each.sort();
+        each.dedup();
+        all.sort();
+        all.dedup();
+        assert!(all == each && p.places().len() < 20, "{:X?}", p.places());
     }
 
     #[test]

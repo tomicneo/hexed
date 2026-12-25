@@ -5,7 +5,7 @@
 use super::{
     edit, guess, home,
     keys::{self, Do},
-    memory::{Byte, Source},
+    memory::{Byte, Source, Spans},
     menu,
     model::{Act, Cell, Choice, For, Home, Key, Pane, Part},
     objects::{self, Finder, Why},
@@ -76,6 +76,10 @@ const AGAIN: f64 = 1.0;
 /// Bytes that one row is watched and compared for, at most, and all rows together.
 const PART: u64 = 0x1000;
 const WATCHED: u64 = 64 << 10;
+/// Bytes of an object that are looked at for what changed, whether or not they are on screen.
+const LOOKED: u64 = 2 << 20;
+/// Seconds after which what bytes may be is worked out again while the program runs.
+const HINTS: f32 = 2.1;
 /// The most bytes shown below one `void *`.
 const BLOCK: u64 = 1 << 20;
 /// Times that memory is asked in one frame for what the answers before lead to.
@@ -97,6 +101,15 @@ impl Typing {
     fn new(ctx: &Context, new: Option<String>, text: String) -> Self {
         Self { new, text, error: None, since: Some(ctx.cumulative_frame_nr()) }
     }
+}
+
+/// What was read to say what some bytes may be. That is kept for a while, and is not read again each time.
+struct Beyond {
+    va: u64,
+    bytes: Vec<u8>,
+    ranges: Vec<Range<u64>>,
+    /// The last frame that it was shown in.
+    frame: u64,
 }
 
 /// How the rows of an object were left.
@@ -132,8 +145,18 @@ pub struct State {
     sizes: HashMap<Key, Job<guess::Facts>>,
     /// The memory that `Pane::watch` looks at.
     watched: Option<SharedMemory>,
-    /// The filter, and what it left of which rows.
+    /// What the rows are that were drawn last, and the text that they have their names from.
+    rows: Option<(u64, Arc<Yours>)>,
+    /// The filter, and what it left of those rows.
     filtered: Option<(Filtered, Arc<[u32]>)>,
+    /// What was read for this frame, and beyond that for what bytes may be, by the row and what is asked.
+    through: Vec<Range<u64>>,
+    beyond: HashMap<(Key, u8), Beyond>,
+    /// What the watcher was told last, and `Pages::news` by then.
+    looked: Spans,
+    news: u64,
+    /// There is more of it than can be looked at for changes.
+    cut: bool,
     /// Since when a row shines.
     shines: HashMap<Key, f64>,
     /// Widths of the columns, as far as any row needed them.
@@ -152,8 +175,8 @@ pub struct State {
     others: Option<(String, u64, Vec<(Arc<str>, u32)>)>,
 }
 
-/// The rows, the text, since when, and what was known to have changed.
-type Filtered = (u64, String, Option<u64>, u64);
+/// The text, since when, and what was known to have changed.
+type Filtered = (String, Option<u64>, u64);
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Columns {
@@ -261,6 +284,9 @@ fn content(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, st: &mut State, act
     if s.choice.is_some() && st.keys && ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Text(_) | Event::Key { pressed: true, repeat: false, .. }))) {
         s.choice = None;
     }
+    if s.rows.wants == Some(rows::Wants::Object) {
+        (s.rows.wants, st.typing) = (None, None);
+    }
     turn(&f, s, st);
     let mut rect = rect;
     if rect.width() >= WIDE {
@@ -289,6 +315,8 @@ fn turn(f: &Seen, s: &mut Pane, st: &mut State) {
     if st.shown == now {
         return;
     }
+    // Somebody has opened one meanwhile, which is what is to be seen now.
+    let opened = now.as_ref().is_some_and(|x| st.shown.as_ref().is_none_or(|was| (&was.0, &was.2) != (&x.0, &x.2)));
     if let Some((home, n, at, many)) = st.shown.take() {
         // Its address was written in another way. It is the same one as before.
         let same = now.as_ref().is_some_and(|x| (&x.0, x.1, x.3) == (&home, n, many)) && !f.project.objects.iter().any(|o| o.at == at);
@@ -319,10 +347,10 @@ fn turn(f: &Seen, s: &mut Pane, st: &mut State) {
         st.jump = Some(0.0);
     }
     st.focus = s.focus.clone();
-    (st.columns, st.filtered, st.told) = Default::default();
+    (st.columns, st.filtered, st.told, st.rows) = Default::default();
     st.sizes.clear();
     st.shines.clear();
-    if st.typing.as_ref().is_some_and(|t| t.new.is_none()) {
+    if st.typing.as_ref().is_some_and(|t| t.new.is_none() || opened) {
         st.typing = None;
     }
     st.shown = now;
@@ -554,8 +582,9 @@ fn choose(ui: &mut Ui, f: &Seen, st: &mut State, id: &str) -> Option<String> {
 
 /// A class was chosen: for the object that is being typed, else for the one that is shown.
 fn chosen(ctx: &Context, f: &Seen, st: &mut State, name: String, actions: &mut Vec<Action>) {
-    if let Some(ty) = st.typing.as_mut().and_then(|t| t.new.as_mut()) {
-        *ty = name;
+    if let Some(t) = st.typing.as_mut().filter(|t| t.new.is_some()) {
+        // The click takes the keyboard from the field once more.
+        (t.new, t.since) = (Some(name), Some(ctx.cumulative_frame_nr()));
         return ctx.memory_mut(|m| m.request_focus(address_id()));
     }
     if let Some(was) = f.object().filter(|o| o.ty != name) {
@@ -704,17 +733,26 @@ fn plan(ctx: &Context, f: &Seen, o: &Object, s: &mut Pane, st: &mut State) -> (P
     let single = if let Kin::Other(t) = &kin { Some(alone(types, &o.ty, t.clone())) } else { None };
     let named = |n: &str| single.as_ref().filter(|c| c.name == n).cloned().or_else(|| f.yours.class(n).ok());
     let source = f.source();
+    let last = f.app.debug.look();
+    let ended = last.now.filter(|_| last.phase == Phase::Ended).map(|v| v.pid);
     for round in 0.. {
-        let (va, why) = st.finder.find(ctx, f.doc, &f.look, o, &s.memory);
+        let (va, why) = st.finder.find(ctx, f.doc, &f.look, ended, o, &s.memory);
         let root = match &kin {
             Kin::Class(name) => Root::Class { name: name.clone(), va },
             Kin::Other(_) => Root::Class { name: o.ty.as_str().into(), va },
             Kin::Nobody | Kin::Gone => Root::Raw { va: va.unwrap_or(0), size: if va.is_some() { s.more.get(&Key::default()).copied().unwrap_or(rows::RAW) as u64 } else { 0 } },
         };
+        // Where the rows are depends on pointers that need not be on screen.
+        s.memory.follow(f.running());
         let p = {
             let tree = Tree { types, class: &named, open: &s.open, more: &s.more, widths: &s.widths };
             rows::plan(&tree, root, &|va, out| s.memory.read(va, out))
         };
+        st.through = s.memory.follow(false);
+        // Whatever could come to be among what changed has to be known, too.
+        let mut all = Spans::default();
+        st.cut = s.since.is_some() && p.places().into_iter().fold(false, |cut, r| !all.add(r, LOOKED) || cut);
+        s.memory.also(&all);
         // What will be on screen, going by the last frame.
         let from = (st.jump.unwrap_or(st.top) / ROW) as usize;
         let many = (st.high / ROW) as usize + 8;
@@ -722,11 +760,12 @@ fn plan(ctx: &Context, f: &Seen, o: &Object, s: &mut Pane, st: &mut State) -> (P
         let Some(source) = &source else { return (p, va, why, class_of(f, &kin, single)) };
         // Asking whether it is there also asks for what is old by now.
         wanted.iter().for_each(|r| _ = s.memory.there(r));
-        if s.memory.missing() && round < ROUNDS {
+        if s.memory.asks() && round < ROUNDS || round == 0 && s.memory.missing() {
             s.memory.tick(ctx, source, &wanted);
             continue;
         }
-        if !settle(f, &p, s, st) || round >= ROUNDS {
+        // Nothing is settled by what is not read yet.
+        if s.memory.asks() || round >= ROUNDS || !(settle(f, &p, s, st) || s.memory.asks()) {
             return (p, va, why, class_of(f, &kin, single));
         }
     }
@@ -746,7 +785,10 @@ fn settle(f: &Seen, p: &Plan, s: &mut Pane, st: &mut State) -> bool {
     for (k, what, to) in &p.loose {
         let n = match what {
             Loose::Again(yes) => *yes as usize,
-            Loose::Table => to.map_or(0, |to| functions(f, s, to)),
+            Loose::Table => match to.map_or(Some(0), |to| functions(f, s, to)) {
+                Some(n) => n,
+                None => continue,
+            },
             Loose::Raw => {
                 let Some(to) = to else {
                     s.more.insert(k.clone(), rows::RAW);
@@ -779,8 +821,8 @@ fn room(b: Option<heap::Block>, va: u64) -> Option<usize> {
     (left > 0).then_some(left as usize)
 }
 
-/// How many pointers to code stand there, one after the other.
-fn functions(f: &Seen, s: &Pane, at: u64) -> usize {
+/// How many pointers to code stand there, one after the other. `None` as long as not all of them are read.
+fn functions(f: &Seen, s: &Pane, at: u64) -> Option<usize> {
     let regions = s.memory.regions();
     let code = |va: u64| {
         if f.live() {
@@ -789,11 +831,17 @@ fn functions(f: &Seen, s: &Pane, at: u64) -> usize {
         f.doc.image.as_ref().is_some_and(|i| i.sections.iter().any(|x| x.exec && (x.va..x.va.saturating_add(x.vsize)).contains(&va)))
     };
     let ptr = f.yours.types().ptr() as usize;
-    let at = |i: usize| {
+    for i in 0..rows::TABLE {
+        let Some(va) = at.checked_add((i * ptr) as u64) else { return Some(i) };
+        if !s.memory.there(&(va..va.saturating_add(ptr as u64))) {
+            return None;
+        }
         let mut b = [0; 8];
-        s.memory.read(at.checked_add((i * ptr) as u64)?, &mut b[..ptr]).then(|| u64::from_le_bytes(b))
-    };
-    (0..rows::TABLE).take_while(|i| at(*i).is_some_and(code)).count()
+        if !s.memory.read(va, &mut b[..ptr]) || !code(u64::from_le_bytes(b)) {
+            return Some(i);
+        }
+    }
+    Some(rows::TABLE)
 }
 
 fn object(ui: &mut Ui, rect: Rect, f: &Seen, o: &Object, s: &mut Pane, st: &mut State, actions: &mut Vec<Action>) {
@@ -801,6 +849,8 @@ fn object(ui: &mut Ui, rect: Rect, f: &Seen, o: &Object, s: &mut Pane, st: &mut 
     let now = ctx.input(|i| i.time);
     let source = f.source();
     s.memory.about(&ctx, source.as_ref(), f.doc.id, f.doc.buffer.generation, f.running());
+    s.memory.since(s.since);
+    s.memory.told(now);
     let watches = f.running() && matches!(source, Some(Source::Live(_)));
     match (&s.watch, watches) {
         (Some(w), true) => w.fresh().iter().for_each(|x| s.memory.fresh(x, now)),
@@ -812,9 +862,14 @@ fn object(ui: &mut Ui, rect: Rect, f: &Seen, o: &Object, s: &mut Pane, st: &mut 
     facts(f, &x, s, st);
 
     // ---- The rows that are left ----
+    let stamp = p.stamp();
+    let new = st.rows.as_ref().is_none_or(|(was, y)| *was != stamp || !Arc::ptr_eq(y, &f.yours));
+    if new {
+        (st.rows, st.filtered) = (Some((stamp, f.yours.clone())), None);
+    }
     let since = s.since;
     if since.is_some() || !s.filter.trim().is_empty() {
-        let key: Filtered = (p.stamp(), s.filter.clone(), since.map(f64::to_bits), if since.is_some() { s.memory.news() } else { 0 });
+        let key: Filtered = (s.filter.clone(), since.map(f64::to_bits), if since.is_some() { s.memory.news() } else { 0 });
         match &st.filtered {
             Some((k, left)) if *k == key => p.leave(left.clone()),
             _ => {
@@ -826,7 +881,7 @@ fn object(ui: &mut Ui, rect: Rect, f: &Seen, o: &Object, s: &mut Pane, st: &mut 
     }
     let p = Arc::new(p);
     s.rows.plan = p.clone();
-    keep_focus(&p, s, st, &ctx);
+    keep_focus(&p, new, s, st, &ctx);
 
     // ---- Where everything is ----
     let line = |top: f32, high: f32| Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), high));
@@ -863,53 +918,44 @@ fn object(ui: &mut Ui, rect: Rect, f: &Seen, o: &Object, s: &mut Pane, st: &mut 
     }
     ui.painter().hline(rect.x_range(), top - 0.5, Stroke::new(1.0, LINE()));
     let body = Rect::from_min_max(pos2(rect.left(), top + 2.0), pos2(rect.right(), end.max(top + 2.0)));
+    s.memory.follow(watches);
     let over = list(ui, body, f, &x, &p, s, st, actions);
     if rect.height() > 220.0 {
-        foot(ui, line(rect.bottom() - FOOT, FOOT), f, &x, over, &p, s, actions);
+        foot(ui, line(rect.bottom() - FOOT, FOOT), f, &x, over, &p, s, st, actions);
     }
+    st.through.extend(s.memory.follow(false));
 
     // ---- What the next frame is for ----
+    watch(&ctx, f, &p, s, st, watches);
     if f.source().is_some() && s.memory.missing() {
         ctx.request_repaint();
     }
-    watch(&ctx, f, &p, s, st, watches);
     st.shines.retain(|_, at| now - *at < 10.0);
 }
 
-/// Tell the watcher what is on screen, and where the way to the object leads.
+/// Tell the watcher what is on screen, and all that was read to say so: the way to the object, what pointers
+/// lead to, and what bytes may be.
 fn watch(ctx: &Context, f: &Seen, p: &Plan, s: &mut Pane, st: &mut State, on: bool) {
     let Some(m) = f.look.moment.filter(|_| on) else {
-        (s.watch, st.watched) = (None, None);
-        return;
+        (s.watch, st.watched, st.looked) = (None, None, Spans::default());
+        st.beyond.clear();
+        return s.memory.rest();
     };
     if s.watch.is_none() || st.watched.as_ref().is_none_or(|w| !Arc::ptr_eq(w, &m.memory)) {
-        (s.watch, st.watched) = (Some(moving::watch(ctx, m.memory.clone())), Some(m.memory.clone()));
+        (s.watch, st.watched, st.looked) = (Some(moving::watch(ctx, m.memory.clone())), Some(m.memory.clone()), Spans::default());
     }
-    // With only what changed on screen, whatever could come to be there is looked at too.
+    let (now, frame) = (ctx.input(|i| i.time), ctx.cumulative_frame_nr());
+    st.beyond.retain(|_, b| b.frame == frame);
     let seen = (st.top / ROW) as usize..((st.top + st.high) / ROW).ceil() as usize;
     let rows = seen.start.min(p.len())..seen.end.min(p.len());
-    let mut all: Vec<Range<u64>> = st.finder.links.clone();
-    let short = |r: Range<u64>| r.start..r.end.min(r.start.saturating_add(PART));
-    all.extend(if s.since.is_some() { p.places() } else { rows.filter_map(|i| p.place(i).1).collect() }.into_iter().map(short));
-    all.sort_by_key(|r| r.start);
-    let mut ranges: Vec<Range<u64>> = vec![];
-    let mut left = WATCHED;
-    for r in all {
-        // Behind a page that cannot be read the next one may be there, so none is asked for together.
-        match ranges.last_mut() {
-            Some(l) if r.start <= l.end && l.start / PART == r.end.saturating_sub(1) / PART => l.end = l.end.max(r.end),
-            _ => {
-                let mut a = r.start;
-                while a < r.end && left > 0 {
-                    let b = r.end.min((a / PART + 1).saturating_mul(PART)).min(a.saturating_add(left));
-                    left -= b - a;
-                    ranges.push(a..b);
-                    a = b;
-                }
-            }
-        }
+    // Of a row only its beginning is shown, so the rest of it is what is left out first.
+    let mut all = Spans::default();
+    let first = st.finder.links.iter().cloned().chain(std::mem::take(&mut st.through));
+    for r in first.chain(st.beyond.values().flat_map(|b| b.ranges.iter().cloned())).chain(rows.filter_map(|i| p.place(i).1)) {
+        all.add(r.start..r.end.min(r.start.saturating_add(PART)), WATCHED);
     }
-    let known = ranges.into_iter().filter(|r| s.memory.there(r)).map(|r| {
+    all.parts().filter(|r| !st.looked.has(r)).for_each(|r| s.memory.renew(&r, now));
+    let known = all.parts().filter(|r| s.memory.there(r)).map(|r| {
         let bytes = s.memory.bytes(r.start, (r.end - r.start) as usize);
         let readable = bytes.iter().take_while(|b| matches!(b, Byte::Known(_))).count();
         (r.start, bytes.into_iter().map(|b| if let Byte::Known(b) = b { b } else { 0 }).collect(), readable)
@@ -917,6 +963,14 @@ fn watch(ctx: &Context, f: &Seen, p: &Plan, s: &mut Pane, st: &mut State, on: bo
     let known = known.collect();
     if let Some(w) = &s.watch {
         w.show(known);
+    }
+    // The rest of the time goes to what is not on screen, if that is asked for.
+    s.memory.around(ctx, &m.memory, WATCHED - all.bytes);
+    st.looked = all;
+    let news = s.memory.news();
+    if std::mem::replace(&mut st.news, news) != news && st.beyond.values().flat_map(|b| &b.ranges).any(|r| s.memory.changed(r).is_some_and(|at| at >= now)) {
+        // By then what was said of it is worked out again.
+        ctx.request_repaint_after_secs(HINTS);
     }
 }
 
@@ -940,15 +994,18 @@ fn facts(f: &Seen, x: &Looked, s: &mut Pane, st: &mut State) {
 }
 
 /// The focus stays with its row, or with what stands in its place by now.
-fn keep_focus(p: &Plan, s: &mut Pane, st: &mut State, ctx: &Context) {
-    let filtered = s.since.is_some() || !s.filter.trim().is_empty();
-    if !p.is_empty() && !filtered {
-        s.selected.retain(|k| p.find(k).is_some());
+/// What only the filter has taken away is still there. `new` says that the rows are others than before.
+fn keep_focus(p: &Plan, new: bool, s: &mut Pane, st: &mut State, ctx: &Context) {
+    if p.len_all() > 0 {
+        // There may be very many of them.
+        if new {
+            s.selected = std::mem::take(&mut s.selected).into_iter().filter_map(|k| p.instead(&k)).collect();
+        }
         for k in [&mut s.focus, &mut s.anchor] {
             if let Some(old) = k
-                && p.find(old).is_none()
+                && !p.has(old)
             {
-                *k = p.nearest(old).map(|i| p.row(i).key);
+                *k = p.nearest(old);
             }
         }
     }
@@ -1148,6 +1205,9 @@ fn remarks(f: &Seen, x: &Looked, s: &Pane, st: &State) -> Vec<Remark> {
         Kin::Class(n) if x.class.as_ref().is_some_and(|c| c.locked.is_some_and(|l| l != rows::THEIRS)) => say("Change this one in its text".into(), false, vec![text(n)]),
         _ => {}
     }
+    if st.cut {
+        say(format!("Only the first {} MB are looked at for changes", LOOKED >> 20), false, vec![]);
+    }
     if let Some(p) = f.yours.problems().first() {
         let line = p.strip_prefix("line ").and_then(|p| p.split_once(':')).map(|p| p.0);
         let what = line.map_or("A part".into(), |n| format!("Line {n}"));
@@ -1231,13 +1291,6 @@ struct Rows<'a> {
 fn list(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, p: &Plan, s: &mut Pane, st: &mut State, actions: &mut Vec<Action>) -> Option<Row> {
     s.rows.page = (rect.height() / ROW) as usize;
     let filtered = s.since.is_some() || !s.filter.trim().is_empty();
-    if p.is_empty() {
-        st.high = rect.height();
-        if filtered {
-            quiet(ui, rect, "Nothing here", if s.since.is_some() { "Fields show up as soon as they change" } else { "No field has that in its name, type or comment" });
-        }
-        return None;
-    }
     let ctx = ui.ctx().clone();
     // Its row may be off screen, and still has the keys.
     let focused = s.focus.clone();
@@ -1250,6 +1303,16 @@ fn list(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, p: &Plan, s: &mut Pane, s
         s.watching = Some(id);
         let todo = keys::take(ui, id, s, p);
         ask(&ctx, s, todo);
+    }
+    let keep = |ui: &Ui, id| _ = ui.interact(Rect::from_min_size(rect.min, vec2(1.0, 0.0)), id, Sense::focusable_noninteractive());
+    if p.is_empty() {
+        st.high = rect.height();
+        if filtered {
+            quiet(ui, rect, "Nothing here", if s.since.is_some() { "Fields show up as soon as they change" } else { "No field has that in its name, type or comment" });
+        }
+        // The row that has them may only be left out.
+        id.into_iter().for_each(|id| keep(ui, id));
+        return None;
     }
     let l = columns(ui, rect, f, x, s, st);
     let nobody = View::default();
@@ -1275,7 +1338,7 @@ fn list(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, p: &Plan, s: &mut Pane, s
         area = area.vertical_scroll_offset(y.max(0.0));
     }
     let mut u = child(ui, rect, rect, "classes-rows");
-    let (mut over, mut seen, before) = (None, false, s.memory.misses());
+    let (mut over, mut seen) = (None, false);
     let out = area.show_rows(&mut u, ROW, p.len(), |ui, range| {
         for i in range {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
@@ -1292,14 +1355,24 @@ fn list(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, p: &Plan, s: &mut Pane, s
         ctx.request_repaint();
     }
     (st.top, st.high) = (top, out.inner_rect.height());
-    if let Some(id) = id.filter(|_| !seen) {
-        ui.interact(Rect::from_min_size(rect.min, vec2(1.0, 0.0)), id, Sense::focusable_noninteractive());
-    }
-    // A hint that something was missing for would stay as it is.
-    if s.memory.misses() != before {
-        s.hints = Default::default();
-    }
+    id.filter(|_| !seen).into_iter().for_each(|id| keep(ui, id));
     over
+}
+
+/// Ask something about bytes that takes more memory than theirs, and remember which. The answer is kept for a
+/// while without reading any of it, and has to be looked after all the same.
+fn beyond<T>(ctx: &Context, s: &mut Pane, st: &mut State, slot: (Key, u8), va: u64, bytes: &[u8], ask: impl FnOnce(&mut Pane) -> T) -> T {
+    if !s.memory.follows() {
+        return ask(s);
+    }
+    st.through.extend(s.memory.follow(true));
+    let (out, frame) = (ask(s), ctx.cumulative_frame_nr());
+    let ranges = s.memory.follow(true);
+    match st.beyond.get_mut(&slot) {
+        Some(b) if ranges.is_empty() && b.va == va && b.bytes == bytes => b.frame = frame,
+        _ => _ = st.beyond.insert(slot, Beyond { va, bytes: bytes.into(), ranges, frame }),
+    }
+    out
 }
 
 /// Carry something out before the next frame is drawn, when the app can be changed again.
@@ -1527,7 +1600,7 @@ fn one(ui: &mut Ui, r: Rect, all: &Rows, p: &Plan, row: &Row, s: &mut Pane, st: 
     }
 
     // ---- Its type and comment ----
-    let hint = hint(all, row, s);
+    let hint = hint(&ctx, all, row, s, st);
     let ty = row.written(types);
     let mut ty_left = l.ty;
     if !ty.is_empty() && !(row.what == Shown::Unknown && hint.is_some()) {
@@ -1549,7 +1622,7 @@ fn one(ui: &mut Ui, r: Rect, all: &Rows, p: &Plan, row: &Row, s: &mut Pane, st: 
     // ---- Its value ----
     let room = ty_left - 10.0;
     match row.what {
-        Shown::Unknown => unknown(ui, y, all, row, hint.as_ref(), x, room, s, shines),
+        Shown::Unknown => unknown(ui, y, all, row, hint.as_ref(), x, room, s, st, shines),
         Shown::Again => _ = draw(ui, l.value, "(again)", theme::ui(11.5), FAINT(), room - l.value, &mut cut),
         _ if told.text.is_empty() => {}
         _ => {
@@ -1651,19 +1724,21 @@ fn close_cell(open: bool, c: &Cell, ui: &Ui, s: &mut Pane) {
 }
 
 /// What bytes that nobody knows may be.
-fn hint(all: &Rows, r: &Row, s: &mut Pane) -> Option<guess::Hint> {
+fn hint(ctx: &Context, all: &Rows, r: &Row, s: &mut Pane, st: &mut State) -> Option<guess::Hint> {
     let (va, n) = (r.va?, r.at.len as usize);
     let mut bytes = vec![0; n];
     if r.what != Shown::Unknown || !s.memory.read(va, &mut bytes) {
         return None;
     }
-    let eyes = Eyes { memory: Some(s.memory.eyes()), ..all.eyes };
-    guess::hint(&mut s.hints, &eyes, va, &bytes, all.f.yours.types().ptr())
+    beyond(ctx, s, st, (r.key.clone(), 0), va, &bytes, |s| {
+        let eyes = Eyes { memory: Some(s.memory.eyes()), ..all.eyes };
+        guess::hint(&mut s.hints, &eyes, va, &bytes, all.f.yours.types().ptr())
+    })
 }
 
 /// Bytes in hex, then as letters, then what they may be, as far as there is room.
 #[expect(clippy::too_many_arguments)]
-fn unknown(ui: &Ui, y: f32, all: &Rows, r: &Row, hint: Option<&guess::Hint>, name: f32, room: f32, s: &mut Pane, shines: Shine) {
+fn unknown(ui: &Ui, y: f32, all: &Rows, r: &Row, hint: Option<&guess::Hint>, name: f32, room: f32, s: &mut Pane, st: &mut State, shines: Shine) {
     let (l, f) = (&all.l, all.f);
     let n = r.at.len as usize;
     let wide = 3.0 * l.w * n as f32;
@@ -1714,8 +1789,10 @@ fn unknown(ui: &Ui, y: f32, all: &Rows, r: &Row, hint: Option<&guess::Hint>, nam
     }
     let known: Vec<u8> = bytes.iter().filter_map(|b| if let Byte::Known(b) = b { Some(*b) } else { None }).collect();
     if l.all && known.len() == n {
-        let eyes = Eyes { memory: Some(s.memory.eyes()), ..all.eyes };
-        let t = guess::readings(&mut s.hints, &eyes, va, &known, f.yours.types().ptr());
+        let t = beyond(ui.ctx(), s, st, (r.key.clone(), 1), va, &known, |s| {
+            let eyes = Eyes { memory: Some(s.memory.eyes()), ..all.eyes };
+            guess::readings(&mut s.hints, &eyes, va, &known, f.yours.types().ptr())
+        });
         for text in [Some(t.int), t.float.or(t.double)] {
             if x + 80.0 < room {
                 text_at(ui, pos2(x, y), text.as_deref().unwrap_or("-"), mono(11.0), FAINT(), 80.0);
@@ -1744,7 +1821,7 @@ fn take_as(o: &Object, r: &Row, ty: &str) -> Act {
 /// Every way to read the row with the focus, or the one under the pointer. Never higher or lower, so no row
 /// moves because of it.
 #[expect(clippy::too_many_arguments)]
-fn foot(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, over: Option<Row>, p: &Plan, s: &mut Pane, actions: &mut Vec<Action>) {
+fn foot(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, over: Option<Row>, p: &Plan, s: &mut Pane, st: &mut State, actions: &mut Vec<Action>) {
     ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, LINE()));
     let rows = [rect.top() + 14.0, rect.top() + 32.0];
     let left = rect.left() + PAD;
@@ -1786,8 +1863,14 @@ fn foot(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, over: Option<Row>, p: &Pl
     let nobody = View::default();
     let ev = f.look.on(f.doc);
     let (view, doc) = (f.look.moment.map_or(&nobody, |m| &m.view), Some(f.doc).filter(|_| f.live()));
-    let eyes = Eyes { view, image: f.doc.image.as_deref(), doc, moment: f.look.moment, ev: Some(&ev), memory: Some(s.memory.eyes()), bytes: None, session: None, locked: "", missing: "" };
-    let t = if known { guess::readings(&mut s.hints, &eyes, va, &bytes, ptr) } else { guess::Readings::default() };
+    let t = if known {
+        beyond(ui.ctx(), s, st, (Key::default(), 1), va, &bytes, |s| {
+            let eyes = Eyes { view, image: f.doc.image.as_deref(), doc, moment: f.look.moment, ev: Some(&ev), memory: Some(s.memory.eyes()), bytes: None, session: None, locked: "", missing: "" };
+            guess::readings(&mut s.hints, &eyes, va, &bytes, ptr)
+        })
+    } else {
+        guess::Readings::default()
+    };
     let some = |t: String| (!t.is_empty()).then_some(t);
     let int = |signed| read::name(&Type::Prim(Prim::Int(n as u8, signed)));
     let ways = [

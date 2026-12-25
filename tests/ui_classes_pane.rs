@@ -4,7 +4,7 @@ mod window;
 use hexed::{
     dbg::{Armed, Breakpoint, Place, Status, Then, Trigger, View as State},
     re::know::Project,
-    ui::classes::{Act, draw, model::Key as Row},
+    ui::classes::{Act, draw, model::Key as Row, rows::Wants},
     ui::{debug::StandIn, panes::Do},
 };
 use egui_kittest::kittest::NodeT;
@@ -107,6 +107,37 @@ fn run(v: &mut State) {
     v.status = Status::Running;
 }
 
+/// Whether the pane asks for frames. The bar goes on counting the seconds, and asks for some of its own.
+fn ours(h: &H) -> bool {
+    h.ctx.repaint_causes().iter().any(|c| c.file.contains("classes") || c.file.ends_with("anim.rs") || c.file.contains("moving"))
+}
+
+/// Steps for a second at least, until this is so.
+fn waited(h: &mut H, what: &dyn Fn(&H) -> bool) -> bool {
+    (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+        what(h)
+    })
+}
+
+/// Another stop of the program, and time to look at it.
+fn stop(h: &mut H) {
+    change(h, |v| (v.stop, v.status) = (v.stop + 1, Status::Stopped(hexed::dbg::Reason::Step)));
+    settle(h, 10);
+}
+
+fn write(h: &mut H, source: &str) {
+    let ctx = h.ctx.clone();
+    h.state_mut().act(&ctx, Action::SetSource(source.into()));
+    settle(h, 10);
+}
+
+fn filter(h: &mut H, text: &str) {
+    h.ctx.memory_mut(|m| m.request_focus(Id::unique("classes-filter")));
+    typed(h, text);
+}
+
 #[test]
 fn an_object_shows_its_fields() {
     let (mut h, memory) = pane(PLAYER, &[("game.exe+3010", ""), ("rcx", "Player")]);
@@ -182,8 +213,6 @@ fn at_rest_nothing_is_read() {
     fill(&mut h);
     change(&mut h, run);
     settle(&mut h, 30);
-    // The bar goes on counting the seconds, and asks for frames of its own.
-    let ours = |h: &H| h.ctx.repaint_causes().iter().any(|c| c.file.contains("classes") || c.file.ends_with("anim.rs") || c.file.contains("moving"));
     let (reads, start) = (memory.reads(), Instant::now());
     while start.elapsed() < Duration::from_secs(2) {
         std::thread::sleep(Duration::from_millis(20));
@@ -193,16 +222,6 @@ fn at_rest_nothing_is_read() {
     assert_eq!(memory.reads(), reads);
     // The program writes, and the row says so without anything being read here.
     memory.put(HEAP + 0x118, &77u32.to_le_bytes());
-    let waited = |h: &mut H, what: &dyn Fn(&H) -> bool| {
-        for _ in 0..200 {
-            std::thread::sleep(Duration::from_millis(5));
-            h.step();
-            if what(h) {
-                return true;
-            }
-        }
-        false
-    };
     assert!(waited(&mut h, &|h| labels(h).iter().any(|l| l == "health 77")));
     assert_eq!(memory.reads(), reads);
     shot(&mut h, "classes-pane-glow");
@@ -452,4 +471,255 @@ fn an_ended_program_says_so() {
     h.state_mut().debug.state.stand_in = None;
     settle(&mut h, 10);
     says(&h, "This address was of an earlier run");
+}
+
+/// What is opened from elsewhere is what is to be seen, whatever the pane has asked for until then.
+#[test]
+fn an_object_from_elsewhere_comes_up() {
+    let (mut h, _) = pane(PLAYER, &[]);
+    assert_eq!(keys(&h).len(), 0);
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, Cmd::ClassHere);
+    settle(&mut h, 10);
+    assert_eq!((kept(&h).objects.len(), keys(&h).len()), (1, 16));
+    says(&h, "No class yet. Name or type a field and one is made");
+    shot(&mut h, "classes-pane-here");
+    // Also while the address of another one is typed.
+    click(&mut h, "Another object");
+    typed(&mut h, "rd");
+    act(&mut h, Act::Open { at: "rcx".into(), ty: "Player".into() });
+    settle(&mut h, 10);
+    says(&h, "health 100");
+    // One that is open already is no news to the pane, so it has to be told.
+    click(&mut h, "Another object");
+    says(&h, "Address of the object");
+    act(&mut h, Act::Open { at: "rcx".into(), ty: "Player".into() });
+    h.state_mut().classes.pane.rows.wants = Some(Wants::Object);
+    settle(&mut h, 10);
+    says(&h, "health 100");
+}
+
+/// Below a pointer is what it is one to by now, whatever was there when it was unfolded.
+#[test]
+fn a_pointer_to_something_else_has_other_rows() {
+    let source = |ty: &str| format!("struct Item {{\n    int id;\n    float weight;\n}};\nstruct Holder {{\n    {ty} *it;\n}};");
+    let (mut h, _) = pane(&source("void"), &[("rcx", "Holder")]);
+    flip(&mut h, "0>");
+    assert_eq!(keys(&h).len(), 17);
+    for (ty, n) in [("Item", 3), ("void", 17), ("int", 2), ("Item", 3)] {
+        write(&mut h, &source(ty));
+        assert_eq!(keys(&h).len(), n, "{ty}: {:?}", keys(&h));
+    }
+    says(&h, "weight 0");
+}
+
+/// While the program runs, what a pointer leads to is as new as the pointer.
+#[test]
+fn what_a_pointer_leads_to_is_as_it_is_now() {
+    let (mut h, memory) = pane("struct Sign {\n    const char *title;\n    int id;\n};", &[("[game.exe+3010]", "Sign")]);
+    fill(&mut h);
+    change(&mut h, run);
+    settle(&mut h, 30);
+    says(&h, "title \"\"");
+    // Its page was read long ago.
+    memory.put(HEAP + 0xC00, b"Boss\0");
+    std::thread::sleep(Duration::from_millis(250));
+    settle(&mut h, 30);
+    memory.put(HEAP + 0x100, &(HEAP + 0xC00).to_le_bytes());
+    let title = |text: &'static str| move |h: &H| labels(h).iter().any(|l| *l == format!("title \"{text}\""));
+    assert!(waited(&mut h, &title("Boss")), "{:?}", labels(&h));
+    // Another text at the same place.
+    (0..120).for_each(|_| h.step());
+    let reads = memory.reads();
+    memory.put(HEAP + 0xC00, b"Bess\0");
+    assert!(waited(&mut h, &title("Bess")), "{:?}", labels(&h));
+    (0..120).for_each(|_| h.step());
+    assert!(!ours(&h) && memory.reads() == reads, "{:?}, {} reads", h.ctx.repaint_causes(), memory.reads() - reads);
+}
+
+/// Rows below a pointer move with it, also while that is not on screen itself.
+#[test]
+fn a_pointer_off_screen_is_looked_after() {
+    let source = format!("{PLAYER}\nstruct Holder {{\n    Player *it;\n}};");
+    let (mut h, memory) = pane(&source, &[("game.exe+3010", "Holder")]);
+    for key in ["0>", "0>/28"] {
+        flip(&mut h, key);
+    }
+    h.state_mut().classes.pane.focus = Some(Row("0>/28/[90]".into()));
+    settle(&mut h, 10);
+    assert!(h.ctx.read_response(draw::row_id(&Row("0>".into()))).is_none(), "it is off screen");
+    change(&mut h, run);
+    settle(&mut h, 30);
+    let place = |h: &H| {
+        let p = &h.state().classes.pane.rows.plan;
+        p.row(p.find(&Row("0>/28/[90]".into())).unwrap()).va
+    };
+    assert_eq!(place(&h), Some(HEAP + 0x128 + 90 * 8));
+    memory.put(DATA + 0x10, &(HEAP + 0x200).to_le_bytes());
+    assert!(waited(&mut h, &|h| place(h) == Some(HEAP + 0x228 + 90 * 8)));
+}
+
+/// What has changed is found wherever it is in the object, and only what has since it was asked for.
+#[test]
+fn what_changed_is_found_off_screen() {
+    let (mut h, memory) = pane("struct Long {\n    int a;\n    uint8_t unknown_4[0x17fc];\n    int tail;\n    int end;\n};", &[("[game.exe+3010]", "Long")]);
+    fill(&mut h);
+    let (tail, end) = (HEAP + 0x100 + 0x1800, HEAP + 0x100 + 0x1804);
+    // It has been on screen, and has changed since.
+    h.state_mut().classes.pane.focus = Some(Row("1804".into()));
+    settle(&mut h, 10);
+    h.state_mut().classes.pane.focus = Some(Row("0".into()));
+    settle(&mut h, 10);
+    memory.put(end, &5u32.to_le_bytes());
+    stop(&mut h);
+    click(&mut h, "Only what changed");
+    assert_eq!(keys(&h), [""; 0], "that was before");
+    memory.put(tail, &7u32.to_le_bytes());
+    stop(&mut h);
+    assert_eq!(keys(&h), ["1800"]);
+    says(&h, "tail 7");
+    // The same while it runs, without anything being read here.
+    change(&mut h, run);
+    settle(&mut h, 30);
+    let reads = memory.reads();
+    memory.put(end, &6u32.to_le_bytes());
+    assert!(waited(&mut h, &|h| keys(h) == ["1800", "1804"]), "{:?}", keys(&h));
+    says(&h, "end 6");
+    shot(&mut h, "classes-pane-changed");
+    assert!(memory.reads() <= reads + 1, "only the row that came to be there");
+    (0..120).for_each(|_| h.step());
+    let (reads, start) = (memory.reads(), Instant::now());
+    while start.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+        assert!(!ours(&h), "{:?}", h.ctx.repaint_causes());
+    }
+    assert_eq!(memory.reads(), reads);
+    // Turned on while it runs it begins anew, with what is there then.
+    click(&mut h, "Only what changed");
+    memory.put(tail, &8u32.to_le_bytes());
+    std::thread::sleep(Duration::from_millis(250));
+    click(&mut h, "Only what changed");
+    assert!(!waited(&mut h, &|h| !keys(h).is_empty()), "{:?}", keys(&h));
+    memory.put(tail, &9u32.to_le_bytes());
+    assert!(waited(&mut h, &|h| keys(h) == ["1800"]), "{:?}", keys(&h));
+}
+
+/// There is an end to what is looked at, and it says so.
+#[test]
+fn more_than_can_be_looked_at_for_changes() {
+    let (mut h, _) = pane("struct Vast {\n    int first;\n    uint8_t much[0x300000];\n};", &[("rcx", "Vast")]);
+    let text = "Only the first 2 MB are looked at for changes";
+    assert!(!labels(&h).iter().any(|l| l == text));
+    click(&mut h, "Only what changed");
+    says(&h, text);
+    rest(&mut h);
+    shot(&mut h, "classes-pane-vast");
+}
+
+/// A table of functions is as long as it is, wherever a page ends.
+#[test]
+fn a_table_across_two_pages() {
+    let (mut h, memory) = pane("struct Thing {\n    void **__vfptr;\n};", &[("rcx", "Thing")]);
+    (0..6).for_each(|i| memory.put(HEAP + 0x2FF0 + i * 8, &(CODE + i * 0x10).to_le_bytes()));
+    memory.put(HEAP + 0x100, &(HEAP + 0x2FF0).to_le_bytes());
+    stop(&mut h);
+    flip(&mut h, "0>");
+    settle(&mut h, 10);
+    assert_eq!(keys(&h).len(), 7, "{:?}", keys(&h));
+}
+
+/// The focus goes along with its field, also where a filter leaves only some.
+#[test]
+fn a_filter_keeps_up_with_the_text() {
+    let source = "struct Player {\n    int64_t first;\n    int64_t aim;\n    int health;\n    int mana;\n};";
+    let (mut h, _) = pane(source, &[("rcx", "Player")]);
+    filter(&mut h, "aim");
+    pick(&mut h, "8");
+    write(&mut h, &source.replace("int64_t aim", "void *aim"));
+    let on = |h: &H| (h.state().classes.pane.focus.clone().unwrap().0.to_string(), h.ctx.memory(|m| m.focused()) == h.state().classes.pane.focus.as_ref().map(draw::row_id));
+    assert_eq!((keys(&h), on(&h)), (vec!["8>".into()], ("8>".into(), true)));
+    // What is only hidden keeps the focus, whatever it is by now.
+    write(&mut h, &source.replace("int64_t aim", "void *other"));
+    assert_eq!((keys(&h).len(), on(&h)), (0, ("8>".into(), true)));
+    write(&mut h, &source.replace("int64_t aim", "int64_t other"));
+    assert_eq!((keys(&h).len(), on(&h)), (0, ("8".into(), true)));
+    // Names that change places.
+    h.ctx.memory_mut(|m| m.request_focus(Id::unique("classes-filter")));
+    press(&mut h, Key::Escape);
+    filter(&mut h, "health");
+    assert_eq!(keys(&h), ["10"]);
+    write(&mut h, &source.replace("health", "hp").replace("mana", "health"));
+    assert_eq!(keys(&h), ["14"]);
+    // The selection goes along as well.
+    h.ctx.memory_mut(|m| m.request_focus(Id::unique("classes-filter")));
+    press(&mut h, Key::Escape);
+    h.state_mut().classes.pane.selected = ["0", "8", "10/4", "14"].map(|k| Row(k.into())).into();
+    settle(&mut h, 3);
+    write(&mut h, "struct Player {\n    void *first;\n    void *aim;\n    int health;\n};");
+    assert_eq!(h.state().classes.pane.selected.iter().map(|k| &*k.0).collect::<Vec<_>>(), ["0>", "14", "8>"], "by now one is padding, and one is gone");
+}
+
+/// All rows of a huge class can be selected, and a frame still costs what is on screen.
+#[test]
+fn a_huge_selection_costs_nothing() {
+    let (mut h, _) = pane("struct Huge {\n    int first;\n    uint8_t unknown_4[0x180000];\n    int last;\n};", &[("rcx", "Huge")]);
+    let each = |h: &mut H| {
+        let start = Instant::now();
+        (0..60).for_each(|_| h.step());
+        start.elapsed() / 60
+    };
+    let without = each(&mut h);
+    let p = h.state().classes.pane.rows.plan.clone();
+    h.state_mut().classes.pane.selected = (0..p.len()).map(|i| p.row(i).key).collect();
+    settle(&mut h, 3);
+    let with = each(&mut h);
+    println!("a frame takes {without:?}, and {with:?} with all of it selected");
+    assert_eq!(h.state().classes.pane.selected.len(), p.len());
+    assert!(with < without * 3 + Duration::from_millis(10), "{with:?} instead of {without:?}");
+}
+
+/// A file has nothing to do with a program that is over, unless its object was in that one.
+#[test]
+fn a_file_beside_another_program() {
+    let mut h = blank([1100.0, 860.0]);
+    h.state_mut().add(Buffer::from_vec((0..=255).collect()));
+    settle(&mut h, 10);
+    act(&mut h, Act::Open { at: "10".into(), ty: String::new() });
+    let (g, _) = program();
+    let view = (*g.state().debug.view().unwrap()).clone();
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, Cmd::Classes);
+    for (pid, status, text) in [(77, view.status.clone(), "This address was of an earlier run"), (77, Status::Exited(0), "This address was of an earlier run"), (4242, Status::Exited(0), "The program has ended")] {
+        h.state_mut().docs[0].project.objects[0].pid = Some(pid);
+        h.state_mut().debug.state.stand_in = Some(StandIn::new(State { status, ..view.clone() }, None));
+        h.state_mut().active = 0;
+        settle(&mut h, 10);
+        assert!(h.state().doc().is_some_and(|d| d.live.is_none()));
+        says(&h, text);
+    }
+}
+
+/// The keyboard is in the field for the address again once the class is chosen.
+#[test]
+fn a_class_is_chosen_for_a_new_object() {
+    let (mut h, _) = pane(PLAYER, &[("rcx", "")]);
+    for wide in [false, true] {
+        if wide {
+            fill(&mut h);
+        }
+        click(&mut h, "Another object");
+        typed(&mut h, if wide { "[game.exe+3010]" } else { "game.exe+3010" });
+        if !wide {
+            click(&mut h, "Class: No class");
+            settle(&mut h, 10);
+        }
+        click(&mut h, "Class Player");
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(Id::unique("classes-address")));
+        press(&mut h, Key::Enter);
+        settle(&mut h, 10);
+        let last = kept(&h).objects.last().cloned().unwrap();
+        assert_eq!((kept(&h).objects.len(), &*last.ty), (2 + wide as usize, "Player"), "{last:?}");
+    }
+    says(&h, "health 100");
 }
