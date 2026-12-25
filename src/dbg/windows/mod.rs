@@ -11,6 +11,8 @@
 //! stands still, unless it is a system call that takes long, which might be waiting for one of
 //! them. Stepping over a call, out of a function and running to an address let every thread run;
 //! a breakpoint that another thread hits meanwhile stops there and ends the step.
+//!
+//! `watch` stands apart from all of this: it looks at a program without debugging it.
 use super::*;
 use std::{
     sync::{Mutex, mpsc},
@@ -43,6 +45,7 @@ mod taps;
 mod tests;
 mod unwind;
 mod waits;
+mod watch;
 mod within;
 
 pub use list::processes;
@@ -72,7 +75,7 @@ enum Target {
     Attach(u32),
 }
 
-/// One debugged program. Dropping it ends a program it started and lets go of one it attached to.
+/// One program that is debugged or looked at. Dropping it ends a program it started and lets go of any other.
 pub struct Session {
     shared: Arc<Shared>,
     commands: mpsc::Sender<Message>,
@@ -91,6 +94,14 @@ impl Session {
         Self::start(Target::Attach(pid), breakpoints, Box::new(wake))
     }
 
+    /// Reads the memory of a running program without debugging it, and writes to it if Windows allows that.
+    /// It never stands still for this. What there is comes once a second, as far as it has changed.
+    /// Only `Command::Write` and `Command::Detach` do something. See `View::looks`.
+    pub fn look(pid: u32, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let view = View { pid, looks: true, ..Default::default() };
+        Self::spawn(view, Box::new(wake), move |shared, inbox| watch::run(pid, shared, inbox))
+    }
+
     fn start(target: Target, breakpoints: Vec<Breakpoint>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
         let points: Vec<_> = breakpoints.into_iter().zip(1..).map(|(b, id)| points::Point::new(id, b)).collect();
         let view = View {
@@ -99,13 +110,18 @@ impl Session {
             breakpoints: points.iter().map(|p| p.armed()).collect(),
             ..Default::default()
         };
+        Self::spawn(view, wake, move |shared, inbox| engine::run(target, points, shared, inbox))
+    }
+
+    /// A thread for `work`, which begins with this view.
+    fn spawn(view: View, wake: Box<dyn Fn() + Send + Sync>, work: impl FnOnce(Arc<Shared>, mpsc::Receiver<Message>) + Send + 'static) -> Self {
         let shared = Arc::new(Shared { view: Mutex::new(Arc::new(view)), remote: Default::default(), batch: Default::default(), recording: Default::default(), wake });
         let (commands, inbox) = mpsc::channel();
         let (alive, ended) = mpsc::channel();
         let theirs = shared.clone();
         let spawned = std::thread::Builder::new().name("debugger".into()).spawn(move || {
             let _alive = alive;
-            engine::run(target, points, theirs, inbox);
+            work(theirs, inbox);
         });
         if spawned.is_err() {
             shared.change(|v| v.status = Status::Failed("The system is out of resources".into()));

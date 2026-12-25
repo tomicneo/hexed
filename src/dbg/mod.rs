@@ -408,6 +408,12 @@ pub struct View {
     /// Sorted by address.
     pub regions: Arc<[Region]>,
     pub breakpoints: Vec<Armed>,
+    /// Nobody debugs it, hexed only looks at its memory: see `Session::look`. It is never stopped, so there
+    /// are no registers, frames and breakpoints, `stop` stays 0, and `Thread::ip` is where a thread began.
+    /// Modules, threads and regions are those of about a second ago.
+    pub looks: bool,
+    /// Windows lets hexed read it but not write to it. Only known for one that hexed `looks` at.
+    pub readonly: bool,
 }
 
 impl Default for View {
@@ -426,6 +432,8 @@ impl Default for View {
             modules: Arc::new([]),
             regions: Arc::new([]),
             breakpoints: vec![],
+            looks: false,
+            readonly: false,
         }
     }
 }
