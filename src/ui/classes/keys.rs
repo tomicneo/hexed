@@ -6,11 +6,11 @@ use super::{
     commit::{self, address},
     edit, guess, home,
     model::{Act, For, Home, Key as Place, Pane, Part},
-    rows::{self, Plan, Root, Row, Shown, Tree},
+    rows::{self, Plan, RAW, Row, Shown, Wants},
     subject, who,
 };
 use crate::{
-    core::{ask::Scope, search::Mode},
+    core::ask::Scope,
     dbg::{Breakpoint, Command, Then, Trigger, View as State},
     re::{
         know::Object,
@@ -25,19 +25,15 @@ use crate::{
         panels::types,
         panes::View,
         session::{self, Asking},
-        source::Of,
+        shape_ui,
         widgets::ph,
     },
 };
 use eframe::egui::{Context, Event, EventFilter, Id, Key, KeyboardShortcut, Modifiers, Popup, Ui};
 use std::sync::Arc;
 
-/// Bytes shown behind an address that nobody has said anything about, if the pane has not settled on others.
-const RAW: usize = 0x80;
-/// Elements that one more step of a long array shows.
-const STEP: usize = 1000;
-/// Rows that PageUp and PageDown go by.
-const PAGE: i32 = 20;
+/// In the table this stands for as many rows as are on screen.
+const PAGE: i32 = 0x4000_0000;
 /// More bytes at the end of a class, at one press.
 const MORE: u32 = 0x40;
 /// The longest text that is looked for in memory.
@@ -235,11 +231,6 @@ pub fn of(cmd: Cmd) -> Option<Do> {
     TABLE.iter().find(|t| t.3 == Keys::Of(cmd)).map(|t| t.0)
 }
 
-/// Where the filter above the rows has its keyboard. The same in every pane, since there is one filter.
-pub fn filter_id() -> Id {
-    Id::unique("classes-filter")
-}
-
 fn pasted_id() -> Id {
     Id::unique("classes-pasted")
 }
@@ -385,22 +376,18 @@ impl Site {
     }
 }
 
-/// The rows of the object that is shown.
-// They are made anew here, since nothing keeps those that were drawn.
+/// The rows as they were drawn last, which is what the user saw when he pressed the key. None, if they are of
+/// something else than what would be changed now.
 pub(super) fn plan(app: &App) -> Arc<Plan> {
-    let made = || {
-        let site = site(app)?;
-        let y = commit::read(app, site.doc)?;
-        let s = &app.classes.pane;
-        let class = |n: &str| y.class(n).ok();
-        let root = match site.class().and_then(|t| parse::expr(t, y.types()).ok()) {
-            Some(Type::Named(name)) => Root::Class { name, va: site.va },
-            _ => Root::Raw { va: site.va?, size: raw(s, &Place::default()) as u64 },
-        };
-        let tree = Tree { types: y.types(), class: &class, open: &s.open, more: &s.more, widths: &s.widths };
-        Some(rows::plan(&tree, root, &|va, out| site.read(app, va, out.len()).map(|b| out.copy_from_slice(&b)).is_some()))
-    };
-    Arc::new(made().unwrap_or_default())
+    let shown = subject(app).and_then(|d| Some((d, commit::shown(app, d)?.at)));
+    let rows = &app.classes.pane.rows;
+    if shown.is_some() && shown == rows.of { rows.plan.clone() } else { Arc::default() }
+}
+
+/// Whether the rows are still those that were drawn, once this is done. Whatever comes after something else has
+/// to wait for the next frame.
+pub(super) fn stays(what: Do) -> bool {
+    matches!(what, Do::Up | Do::Down | Do::PageUp | Do::PageDown | Do::First | Do::Last | Do::Extend(_) | Do::SelectAll | Do::Copy)
 }
 
 /// How many bytes nobody has said anything about are shown below a row, or at all below none.
@@ -428,7 +415,7 @@ fn done(app: &mut App, ctx: &Context, rows: &dyn Rows, what: Do) -> Result<(), S
         Do::Undo => commit::act(app, ctx, Act::Undo),
         Do::Redo => commit::act(app, ctx, Act::Redo),
         Do::Back | Do::Forward => visit(app, what == Do::Forward)?,
-        Do::Filter => ctx.memory_mut(|m| m.request_focus(filter_id())),
+        Do::Filter => app.classes.pane.rows.wants = Some(Wants::Filter),
         Do::OnlyChanged => {
             let s = &mut app.classes.pane;
             s.since = if s.since.is_some() { None } else { Some(ctx.input(|i| i.time)) };
@@ -479,7 +466,8 @@ fn with_row(app: &mut App, ctx: &Context, rows: &dyn Rows, what: Do) -> Result<(
     let i = at.ok_or("Choose a field in Classes first")?;
     let row = rows.row(i);
     let last = rows.len() - 1;
-    let by = |n: i32| (i as i64 + n as i64).clamp(0, last as i64) as usize;
+    let page = s.rows.page.max(2) as i32 - 1;
+    let by = |n: i32| (i as i64 + if [PAGE, -PAGE].contains(&n) { n.signum() * page } else { n } as i64).clamp(0, last as i64) as usize;
     match what {
         Do::Up => go(s, rows, by(-1)),
         Do::Down => go(s, rows, by(1)),
@@ -500,29 +488,23 @@ fn with_row(app: &mut App, ctx: &Context, rows: &dyn Rows, what: Do) -> Result<(
             s.anchor = Some(row.key);
         }
         Do::Fold => {
-            if s.open.remove(&row.key) {
-                return Ok(());
-            }
-            if let Some(i) = (0..i).rev().find(|i| rows.row(*i).depth < row.depth) {
+            if s.open.contains(&row.key) {
+                rows::flip(s, &row);
+            } else if let Some(i) = (0..i).rev().find(|i| rows.row(*i).depth < row.depth) {
                 go(s, rows, i);
             }
         }
         Do::Unfold => {
-            if let Shown::More(_) = row.what {
-                more(s, &row);
-            } else if opens(&types, &row) && s.open.insert(row.key.clone()) {
+            if matches!(row.what, Shown::More(_)) || row.opens(&types) && !s.open.contains(&row.key) {
+                rows::flip(s, &row);
             } else if i < last && rows.row(i + 1).depth > row.depth {
                 go(s, rows, i + 1);
             }
         }
         Do::Enter => match row.what {
-            Shown::More(_) => more(s, &row),
+            Shown::More(_) => rows::flip(s, &row),
             Shown::Call => return code(app, ctx, &site, &row),
-            _ if opens(&types, &row) => {
-                if !s.open.remove(&row.key) {
-                    s.open.insert(row.key);
-                }
-            }
+            _ if row.opens(&types) => rows::flip(s, &row),
             _ => return edit::open(app, ctx, &row, Part::Value),
         },
         Do::Value => return edit::open(app, ctx, &row, Part::Value),
@@ -564,8 +546,7 @@ fn with_row(app: &mut App, ctx: &Context, rows: &dyn Rows, what: Do) -> Result<(
         }
         Do::Declaration => {
             let class = class_of(&site, &row)?;
-            front(app, &site);
-            app.act(ctx, Action::Definition(Of::Type(class)));
+            commit::act(app, ctx, Act::Show(class));
         }
         // Done above, without a row.
         _ => return Err("Choose a field in Classes first".into()),
@@ -577,22 +558,6 @@ fn go(s: &mut Pane, rows: &dyn Rows, i: usize) {
     s.focus = Some(rows.row(i).key);
     s.anchor = None;
     s.selected.clear();
-}
-
-fn more(s: &mut Pane, row: &Row) {
-    *s.more.entry(Place(row.key.0.trim_end_matches("/+").into())).or_insert(100) += STEP;
-}
-
-/// Whether there is something below a row to unfold.
-pub(super) fn opens(types: &Types, row: &Row) -> bool {
-    match row.what {
-        Shown::Base | Shown::Table | Shown::Again => true,
-        // The members of one without a name are there anyway.
-        Shown::Group => !row.name.is_empty(),
-        // The text is all there is to see.
-        Shown::Pointer => !matches!(types.strip(&row.ty), Type::Pointer(t) if matches!(types.strip(t), Type::Prim(Prim::Char(_)))),
-        _ => false,
-    }
 }
 
 /// The class that a row is a part of.
@@ -684,7 +649,8 @@ fn whole(size: u8, signed: bool) -> &'static str {
 
 /// What a row becomes by one of the keys for types. `there` reads the bytes of the row and those behind it.
 fn become_(what: Do, row: &Row, types: &Types, there: &dyn Fn(usize) -> Option<Vec<u8>>, room: u32) -> Option<String> {
-    let loose = matches!(row.what, Shown::Unknown | Shown::Gap);
+    // Bytes that only have a name yet are as unknown as those without one.
+    let loose = matches!(row.what, Shown::Unknown | Shown::Gap) || matches!(types.strip(&row.ty), Type::Prim(Prim::Hex(_)));
     let now = Some(types.strip(&row.ty)).filter(|_| !loose);
     let fits = |n: u8| !loose || n as u32 <= row.at.len;
     Some(match what {
@@ -890,15 +856,6 @@ fn plus(n: u64) -> String {
     if n == 0 { String::new() } else { format!("+0x{n:X}") }
 }
 
-/// Bring the document that the classes are about to the front. What is shown elsewhere is always of the active
-/// one, and that may be the file of a library, which knows nothing of them.
-fn front(app: &mut App, site: &Site) {
-    if let Some(i) = app.docs.iter().position(|d| d.id == site.doc) {
-        app.active = i;
-        app.keep();
-    }
-}
-
 fn code(app: &mut App, ctx: &Context, site: &Site, row: &Row) -> Result<(), String> {
     let to = row.va.and_then(|va| site.pointer(app, va)).ok_or("It points to nothing")?;
     app.act(ctx, Action::GotoAddress(to));
@@ -1039,14 +996,23 @@ fn types_len(d: &Doc, row: &Row) -> u64 {
     }
 }
 
-/// Other objects with the same table of functions, in the search.
+/// Other objects of the same kind, in the search.
 fn alike(app: &mut App, ctx: &Context) -> Result<(), String> {
     let site = site(app).ok_or("Open a file or start a program first")?;
-    let table = site.va.and_then(|va| site.pointer(app, va)).filter(|t| app.debug.view().is_none_or(|v| v.module_at(*t).is_some())).ok_or("It does not begin with a table of functions, so there is nothing to tell others by")?;
+    let va = site.va.ok_or("There is nothing there")?;
+    // Where it was in another run there may be anything now. How large it was is all that is left of it.
+    let pid = app.debug.view().filter(|v| v.alive()).map(|v| v.pid);
+    let earlier = site.object.as_ref().is_some_and(|o| o.pid.is_some() && o.pid != pid);
+    let size = site.class().filter(|_| earlier).and_then(|c| commit::read(app, site.doc)?.class(c).ok()).map(|c| c.size as u64);
+    let look = app.debug.look();
     let d = app.docs.iter_mut().find(|d| d.id == site.doc).ok_or("The file was closed")?;
-    (d.search.mode, d.search.query) = (Mode::Value, format!("0x{table:X}"));
-    d.start_search(ctx);
-    front(app, &site);
+    if d.live.is_none() {
+        return Err("Start the program first".into());
+    }
+    if !shape_ui::alike_at(ctx, d, &look, va, size) {
+        return Err("It has no table of functions and is no block of a heap, so there is nothing to tell others by".into());
+    }
+    commit::front(app, site.doc);
     app.act(ctx, Action::Reveal(View::Search));
     Ok(())
 }
@@ -1140,25 +1106,25 @@ fn fields(y: &Yours, from: u32, text: &str) -> Result<Vec<New>, String> {
     if out.is_empty() { Err("These are no fields in C".into()) } else { Ok(out) }
 }
 
-/// What the user wrote as comments, by class and offset.
-fn notes(y: &Yours) -> impl Fn(&str, u32) -> Option<String> + '_ {
-    |class, offset| y.class(class).ok()?.pieces.iter().find(|p| p.offset == offset && !p.comment.is_empty()).map(|p| p.comment.clone())
-}
-
 fn copy_as(app: &mut App, ctx: &Context, lang: Lang) -> Result<(), String> {
     let class = open_class(app)?;
     let y = subject(app).and_then(|d| commit::read(app, d)).ok_or("The file was closed")?;
-    let out = emit::emit(y.types(), &[&class], lang, &notes(&y));
+    let out = emit::own(&y, &[&class], lang);
     if out.text.is_empty() {
         return Err(format!("{class} cannot be written in that language"));
     }
     ctx.copy_text(out.text);
-    app.say(ctx, match &out.left_out[..] {
-        [] => format!("{class} copied"),
-        [one] => format!("{class} copied. {one}"),
-        more => format!("{class} copied, but {} things could not be said in that language", more.len()),
-    }, false);
+    app.say(ctx, format!("{class} copied{}", without(&out.left_out)), false);
     Ok(())
+}
+
+/// What a text does not say of all there was.
+fn without(left_out: &[String]) -> String {
+    match left_out {
+        [] => String::new(),
+        [one] => format!(". Left out: {one}"),
+        [one, more @ ..] => format!(". Left out: {one}, and {} more", more.len()),
+    }
 }
 
 /// Take a class of a PDB or of Windows into the text of the user, with all it holds.
@@ -1168,10 +1134,13 @@ fn adopt(app: &mut App, ctx: &Context) -> Result<(), String> {
     if y.class(&class).is_ok() {
         return Err(format!("{class} is one of your types already"));
     }
-    let text = emit::emit(y.types(), &[&class], Lang::C, &|_, _| None).text;
-    if text.is_empty() {
+    let out = emit::copied(y.types(), &class, &|_, _| None);
+    if out.all.is_empty() {
         return Err(format!("{class} cannot be written in C"));
     }
-    commit::act(app, ctx, Act::Append { doc: None, text });
+    commit::act(app, ctx, Act::Append { doc: None, text: out.text() });
+    if !out.left_out.is_empty() {
+        app.say(ctx, format!("{class} is one of your types now{}", without(&out.left_out)), false);
+    }
     Ok(())
 }

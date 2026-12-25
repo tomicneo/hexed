@@ -103,6 +103,13 @@ pub struct Cache {
     work: Option<Work>,
 }
 
+impl Cache {
+    /// Whether fields are looked for, or were found and wait to be chosen.
+    pub(super) fn works(&self) -> bool {
+        self.work.is_some()
+    }
+}
+
 /// When the present time began, and how much was done in it.
 #[derive(Default)]
 struct Pace(Option<Instant>, u32);

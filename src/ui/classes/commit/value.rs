@@ -11,6 +11,7 @@ use std::collections::HashMap;
 const MOVED: &str = "The object moved. Look again";
 const ENDED: &str = "The program has ended";
 const THEN: &str = "Back to now first";
+const READS: &str = "Windows does not let hexed write there";
 /// Seconds until a written value has to be there.
 const THERE: f64 = 0.2;
 
@@ -86,6 +87,9 @@ fn prepared(app: &App, p: &Pinned) -> Result<(Way, Vec<u8>, Vec<u8>), String> {
         let (Some(view), Some(memory)) = (app.debug.view().filter(|v| v.alive()), app.debug.memory()) else { return Err(ENDED.into()) };
         if app.debug.past.when != When::Now {
             return Err(THEN.into());
+        }
+        if view.readonly {
+            return Err(READS.into());
         }
         if p.pid != Some(view.pid) || !found(app, d, p) {
             return Err(MOVED.into());
@@ -176,6 +180,9 @@ pub(super) fn back(app: &mut App, ctx: &Context, pid: u32, va: u64, from: &[u8],
     // What is shown is a picture of another moment. Written into that, it would only be thrown away.
     if app.debug.past.when != When::Now {
         return Err(No::Wait(THEN));
+    }
+    if app.debug.view().is_some_and(|v| v.readonly) {
+        return Err(No::Wait(READS));
     }
     app.flush_writes();
     // One that was just written may not have reached the program yet.

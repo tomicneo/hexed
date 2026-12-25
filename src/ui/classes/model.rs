@@ -43,6 +43,9 @@ pub enum Act {
     Object { n: usize, was: Object, now: Option<Object> },
     /// Whole values, checked again before they are written.
     Write(Pinned),
+    /// Show the declaration of a class, or without a name all that the user has declared. Whoever asks for it
+    /// from a message or a menu cannot say which file is meant.
+    Show(String),
     Undo,
     Redo,
 }

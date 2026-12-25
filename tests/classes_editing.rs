@@ -954,7 +954,7 @@ impl eframe::App for Over {
                 text(4.0, &format!("{:02X}", r.offset), theme::FAINT());
                 text(40.0, &r.name, theme::TEXT());
                 text(420.0, &if r.what == Shown::Unknown { "unknown".into() } else { hexed::re::types::read::name(&r.ty) }, theme::DIM());
-                menu::row(&resp, r, &mut pane, &types, &mut actions);
+                menu::row(&resp, r, &mut pane, &types, Some("float 1.5"));
                 let Some(e) = pane.editing.as_ref().filter(|e| e.cell.key == r.key || e.cell.key == Way::default() && i == 0) else { continue };
                 let (a, b) = match e.cell.what {
                     Part::Name => (34.0, 170.0),

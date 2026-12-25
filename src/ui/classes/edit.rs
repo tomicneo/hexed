@@ -20,8 +20,7 @@ use crate::{
         app::App,
         doc::Action,
         panels::types,
-        panes::{View, zoom},
-        source::Of,
+        panes::zoom,
         theme::{self, *},
         widgets::{accent_outline, hline, plural, submitted, text_at, text_right},
     },
@@ -362,7 +361,7 @@ pub fn cell(ui: &mut Ui, rect: Rect, row: &Row, s: &mut Pane, types: &Types, act
         let (chosen, over, by_hand) = suggest(ui, rect, &f.offers.1, sel);
         held = over;
         if by_hand {
-            actions.push(if row.class.is_empty() { Action::Reveal(View::Types) } else { Action::Definition(Of::Type(row.class.to_string())) });
+            actions.push(Action::Class(Act::Show(row.class.to_string())));
             return shut(&ctx);
         }
         if let Some(i) = chosen.or(sel.filter(|_| enter || on.is_some())) {
@@ -630,12 +629,17 @@ fn meant(app: &mut App, t: &Typed, e: &Editing) -> Result<Option<Act>, String> {
         Part::Address => {
             let to = offset(text)?;
             let rows = keys::plan(app);
-            // The row that has this byte, of the object itself and not of what it points to.
-            let at = (0..rows.len()).map(|i| rows.row(i)).filter(|r| r.depth == 0 && r.offset <= to).last().ok_or("There is no such offset")?;
+            // The row that has this byte, of the object itself and not of what it points to. The filter may have
+            // left it out.
+            let at = rows.around(to).ok_or("There is no such offset")?;
             if to >= at.offset.saturating_add(at.at.len.max(1)) {
                 return Err(format!("It ends at {:X}", at.offset + at.at.len));
             }
             let s = &mut app.classes.pane;
+            if rows.find(&at.key).is_none() {
+                s.filter.clear();
+                s.since = None;
+            }
             (s.focus, s.anchor) = (Some(at.key), None);
             s.selected.clear();
             Ok(None)

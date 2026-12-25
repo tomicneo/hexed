@@ -1,13 +1,11 @@
 //! What the classes find out by themselves: who writes a field, what unknown bytes are, and other objects
 //! like one. PNGs go to `shots/know-meaning-*.png`.
-//!
-//! The strip is drawn over the pane by hand here, so these tests need no rows.
 mod window;
 use hexed::{
     dbg::{Armed, Batch, Breakpoint, Command, Entry, Place, Spot, Status, Then, Trigger, View as State, What, Writer},
-    re::{heap::Block, know::Project},
+    re::{heap::Block, know::{Object, Project}, source::amend::Yours, types::Types},
     ui::{
-        classes::{self, Act, guess, model::Key as RowKey, who},
+        classes::{Act, guess, model::Key as RowKey},
         shape_ui,
     },
 };
@@ -16,28 +14,8 @@ use window::{game::*, *};
 
 const PLAYER: &str = "struct Player {\n    BYTE unknown_0[0x18];\n    int health;\n    BYTE unknown_1C[0x14];\n};\n";
 
-/// The window, with what this part of the classes draws in their pane, and what was chosen there.
-struct Both(App, Vec<Act>);
-
-impl eframe::App for Both {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.0.ui(ui, frame);
-        let Some((_, rect)) = self.0.panes.rect(View::Classes.id()) else { return };
-        let app = &mut self.0;
-        let mut pane = std::mem::take(&mut app.classes.pane);
-        let mut actions = vec![];
-        if let Some(d) = classes::subject(app).and_then(|id| app.docs.iter().find(|d| d.id == id)) {
-            who::strip(ui, rect.with_min_y(rect.top() + 80.0), &mut pane, &app.debug.look(), d, &mut actions);
-        }
-        app.classes.pane = pane;
-        let ctx = ui.ctx().clone();
-        self.1.extend(actions.iter().filter_map(|a| if let Action::Class(a) = a { Some(a.clone()) } else { None }));
-        actions.into_iter().for_each(|a| self.0.act(&ctx, a));
-    }
-}
-
 struct T {
-    h: Harness<'static, Both>,
+    h: H,
     memory: Arc<Fake>,
     /// Numbers for breakpoints, as the engine gives them out.
     next: u32,
@@ -50,12 +28,12 @@ impl T {
         let (mut first, memory) = program();
         let stand_in = first.state_mut().debug.state.stand_in.take();
         drop(first);
-        let mut h: Harness<Both> = Harness::builder().with_size(vec2(1100.0, 860.0)).with_pixels_per_point(1.5).with_step_dt(1.0 / 60.0).with_max_steps(400).allow_missing_glyphs().wgpu().build_eframe(|cc| Both(App::new(cc), vec![]));
-        h.state_mut().0.panes.edit(|l| {
+        let mut h: H = Harness::builder().with_size(vec2(1100.0, 860.0)).with_pixels_per_point(1.5).with_step_dt(1.0 / 60.0).with_max_steps(400).allow_missing_glyphs().wgpu().build_eframe(|cc| App::new(cc));
+        h.state_mut().panes.edit(|l| {
             l.show(View::Classes);
             l.close(View::Inspector.id()) | l.close(View::Disassembly.id())
         });
-        h.state_mut().0.debug.state.stand_in = stand_in;
+        h.state_mut().debug.state.stand_in = stand_in;
         let mut t = Self { h, memory, next: 10, seq: 0 };
         t.settle(20);
         t.act(Action::Class(Act::Append { doc: None, text: PLAYER.into() }));
@@ -67,7 +45,7 @@ impl T {
         t
     }
     fn app(&self) -> &App {
-        &self.h.state().0
+        &self.h.state()
     }
     fn settle(&mut self, frames: usize) {
         (0..frames).for_each(|_| self.h.step());
@@ -81,21 +59,21 @@ impl T {
     }
     fn act(&mut self, a: Action) {
         let ctx = self.h.ctx.clone();
-        self.h.state_mut().0.act(&ctx, a);
+        self.h.state_mut().act(&ctx, a);
     }
     fn run(&mut self, cmd: Cmd) {
         let ctx = self.h.ctx.clone();
-        self.h.state_mut().0.run(&ctx, cmd);
+        self.h.state_mut().run(&ctx, cmd);
     }
     fn kept(&self) -> Project {
         self.app().settings.projects.get(Path::new("C:/samples/game.exe")).cloned().unwrap_or_default()
     }
     fn focus(&mut self, key: &str) {
-        self.h.state_mut().0.classes.pane.focus = Some(RowKey(key.into()));
+        self.h.state_mut().classes.pane.focus = Some(RowKey(key.into()));
     }
     /// What has been sent to the program since the last time, done as the engine does it.
     fn engine(&mut self) -> Vec<Command> {
-        let sent = std::mem::take(&mut self.h.state_mut().0.program.sent);
+        let sent = std::mem::take(&mut self.h.state_mut().program.sent);
         let player = self.player();
         for c in &sent {
             let c = c.clone();
@@ -119,7 +97,7 @@ impl T {
         u64::from_le_bytes(b)
     }
     fn change(&mut self, f: impl FnOnce(&mut State)) {
-        let s = self.h.state_mut().0.debug.state.stand_in.as_mut().unwrap();
+        let s = self.h.state_mut().debug.state.stand_in.as_mut().unwrap();
         let mut v = (*s.view).clone();
         v.revision += 1;
         f(&mut v);
@@ -137,7 +115,7 @@ impl T {
             e.seq = self.seq;
             self.seq += 1;
         }
-        self.h.state_mut().0.debug.state.stand_in.as_mut().unwrap().batch = Batch { entries, ..Default::default() };
+        self.h.state_mut().debug.state.stand_in.as_mut().unwrap().batch = Batch { entries, ..Default::default() };
         self.h.step();
     }
     /// The breakpoints of the program by their numbers.
@@ -345,10 +323,12 @@ fn a_question_needs_registers_and_its_object() {
     assert!(matches!(t.engine()[..], [Command::RemoveBreakpoint(_)]) && t.app().classes.pane.who.is_none());
     // So does the pane.
     t.act(Action::Class(Act::Open { at: "[game.exe+3010]".into(), ty: "Player".into() }));
+    t.settle(3);
+    t.focus("18");
     t.run(Cmd::WhoWrites);
     assert_eq!(adds(&t.engine()).len(), 1);
     t.settle(3);
-    t.h.state_mut().0.panes.edit(|l| l.close(View::Classes.id()));
+    t.h.state_mut().panes.edit(|l| l.close(View::Classes.id()));
     t.settle(3);
     assert!(matches!(t.engine()[..], [Command::RemoveBreakpoint(_)]) && t.app().classes.pane.who.is_none());
 }
@@ -389,7 +369,7 @@ fn a_watch_on_pages_stays_as_it_is() {
     assert!(t.engine().is_empty() && t.app().dialog.is_none() && t.has("Nothing watches it now"));
     t.click("Watch it");
     assert!(t.engine().is_empty() && matches!(&t.app().dialog, Some(Dialog::ConfirmTouch { .. })));
-    t.h.state_mut().0.dialog = None;
+    t.h.state_mut().dialog = None;
     t.settle(3);
     t.click("Close, and watch it no longer");
     let broken = Armed { error: "Nothing is mapped at this address".into(), ..pages(|_| {}) };
@@ -481,7 +461,7 @@ fn a_question_of_another_session() {
         assert!(matches!(t.engine()[..], [Command::RemoveBreakpoint(1)]));
         // Detached and attached again.
         t.set(vec![]);
-        t.h.state_mut().0.debug.told.journal.started();
+        t.h.state_mut().debug.told.journal.started();
         (t.next, t.seq) = (1, 0);
     }
 }
@@ -513,7 +493,7 @@ fn a_question_follows_new_names() {
     // Another name for the class, in the text and for the object.
     t.act(Action::SetSource(new.replace("struct Player", "struct Hero")));
     let was = t.kept().objects[0].clone();
-    t.act(Action::Class(Act::Object { n: 0, now: Some(hexed::re::know::Object { ty: "Hero".into(), ..was.clone() }), was }));
+    t.act(Action::Class(Act::Object { n: 0, now: Some(Object { ty: "Hero".into(), ..was.clone() }), was }));
     t.settle(40);
     assert!(t.has("rcx is a Hero in hurt") && t.has("Who writes target"));
     // The class is gone, and so is what could be said about it. It is still counted.
@@ -539,7 +519,7 @@ fn the_map_of_memory_is_read_by_a_job() {
     }
     let mut t = T::new();
     let memory = Arc::new(Mapped(t.memory.clone(), Mutex::default()));
-    t.h.state_mut().0.debug.state.stand_in.as_mut().unwrap().memory = Some(memory.clone());
+    t.h.state_mut().debug.state.stand_in.as_mut().unwrap().memory = Some(memory.clone());
     t.change(|v| v.status = Status::Running);
     // A logged call says how large the object is.
     let call = What::Call { to: Spot::bare(1), name: Some("HeapAlloc".into()), args: [1, 0, 0x20, 0, 0, 0], kinds: Default::default(), texts: [].into() };
@@ -554,13 +534,15 @@ fn the_map_of_memory_is_read_by_a_job() {
     // What is taken makes a class of that size.
     t.act(Action::Class(Act::Open { at: "[game.exe+3010]".into(), ty: "".into() }));
     let was = t.kept().objects[0].clone();
-    t.act(Action::Class(Act::Object { n: 0, now: Some(hexed::re::know::Object { ty: String::new(), ..was.clone() }), was }));
+    t.act(Action::Class(Act::Object { n: 0, now: Some(Object { ty: String::new(), ..was.clone() }), was }));
     t.focus("0");
     t.run(Cmd::WorkOutFields);
     until(&mut t, "Take 3 fields");
     t.click("Take 3 fields");
-    let made = t.h.state().1.last().cloned();
-    assert!(matches!(&made, Some(Act::Create { size: 0x20, to: classes::For::Object(at), .. }) if at == "[game.exe+3010]"), "{made:?}");
+    t.settle(3);
+    let (kept, o) = (t.kept(), Object { ty: "Class_1".into(), at: "[game.exe+3010]".into(), ..Default::default() });
+    let size = |y: &Yours| y.class("Class_1").map(|c| c.size);
+    assert_eq!((kept.objects.first(), size(&Yours::read(&kept.source, &Types::default(), 8))), (Some(&o), Ok(0x20)), "{:?}", t.app().messages());
 }
 
 fn until(t: &mut T, text: &str) {
@@ -599,7 +581,7 @@ fn fields_are_worked_out_and_chosen() {
     t.settle(5);
     let source = t.kept().source;
     assert!(source.contains("Player *") && !source.contains("float") && source.contains("int health"), "{source}");
-    assert!(!t.has("fields"));
+    assert!(!t.has("fields found") && !t.has("Take "));
     assert_eq!(t.app().classes.history.done.len(), 2, "all of them are one step");
     // Of an object that nobody has named there is a class to make.
     t.act(Action::Class(Act::Open { at: "game.exe+3010".into(), ty: String::new() }));
@@ -638,7 +620,7 @@ fn a_place_and_others_like_it() {
     assert_eq!(facts(&t, HEAP + 0x100).class.as_deref(), Some("Hero"));
     // All eight have the table.
     let ctx = t.h.ctx.clone();
-    let app = &mut t.h.state_mut().0;
+    let app = &mut t.h.state_mut();
     let i = app.active;
     let mut d = std::mem::replace(&mut app.docs[i], Doc::new(99, Buffer::from_vec(vec![]), 0.0));
     let any = shape_ui::alike_at(&ctx, &mut d, &app.debug.look(), HEAP + 0x100, None);

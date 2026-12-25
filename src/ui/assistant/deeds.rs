@@ -1119,7 +1119,9 @@ fn classed(app: &App, w: &Written, title: String, names: (&str, &str), act: clas
             // In a long text it takes a moment, and whoever types there meanwhile comes first.
             made |= there(app);
             let busy = app.docs.iter().any(|d| d.id == id && d.describing());
-            let Some(end) = ended(made, busy, start.elapsed() > Duration::from_secs(20)) else {
+            // What is not worked out any longer and not there either has been refused.
+            let late = start.elapsed() > Duration::from_secs(20) || !made && !app.classes.history.busy();
+            let Some(end) = ended(made, busy, late) else {
                 again(ctx);
                 return None;
             };

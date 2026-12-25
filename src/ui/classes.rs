@@ -12,27 +12,16 @@ use eframe::egui::{Context, Rect, Ui};
 use std::path::Path;
 
 pub mod commit;
-#[allow(dead_code, reason = "filled in by the parts")]
 pub mod draw;
-#[allow(dead_code, reason = "filled in by the parts")]
 pub mod edit;
-#[allow(dead_code, reason = "filled in by the parts")]
 pub mod guess;
-#[allow(dead_code, reason = "filled in by the parts")]
 pub mod keys;
-#[allow(dead_code, reason = "filled in by the parts")]
 pub mod memory;
-#[allow(dead_code, reason = "filled in by the parts")]
 pub mod menu;
-#[allow(dead_code, reason = "filled in by the parts")]
 pub mod model;
-#[allow(dead_code, reason = "filled in by the parts")]
 pub mod objects;
-#[allow(dead_code, reason = "filled in by the parts")]
 pub mod rows;
-#[allow(dead_code, reason = "filled in by the parts")]
 pub mod share;
-#[allow(dead_code, reason = "filled in by the parts")]
 pub mod who;
 
 pub use model::{Act, For, Home, Pane};
@@ -149,6 +138,12 @@ pub fn possible(app: &App, cmd: Cmd) -> Result<(), &'static str> {
     }
 }
 
+/// Show the pane, and give it the keyboard.
+fn go_to(app: &mut App) {
+    app.reveal(panes::View::Classes);
+    app.classes.pane.entered = true;
+}
+
 /// Carry out a command about classes. It always shows or says something.
 pub(super) fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
     if let Err(why) = possible(app, cmd) {
@@ -156,17 +151,21 @@ pub(super) fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
         return true;
     }
     match cmd {
-        Cmd::Classes => app.reveal(panes::View::Classes),
+        Cmd::Classes => go_to(app),
         Cmd::ClassHere => {
             let here = app.doc().and_then(|d| objects::here(app, d, d.view.cursor));
             if let Some((at, ty)) = here {
                 commit::act(app, ctx, Act::Open { at, ty });
             }
-            app.reveal(panes::View::Classes);
+            go_to(app);
         }
         Cmd::NewClass => {
+            let names = |app: &App| subject(app).and_then(|d| commit::read(app, d)).map_or(vec![], |y| y.names().map(String::from).collect::<Vec<_>>());
+            let before = names(app);
             commit::act(app, ctx, Act::Create { name: String::new(), size: 0x40, to: For::Nobody, then: vec![] });
-            app.reveal(panes::View::Classes);
+            // It is of no use without an object, so where one is comes next.
+            app.classes.pane.rows.wants = names(app).into_iter().find(|n| !before.contains(n)).map(rows::Wants::Place);
+            go_to(app);
         }
         Cmd::ImportClasses => app.pick_classes(ctx),
         Cmd::ExportClasses => share::export(app, ctx),

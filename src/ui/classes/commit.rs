@@ -2,7 +2,7 @@
 use super::{
     home,
     model::{Act, Choice, For, Home},
-    objects, subject,
+    objects, rows, subject,
 };
 use crate::{
     core::{
@@ -21,6 +21,7 @@ use crate::{
         app::App,
         chrome::Offer,
         doc::{Action, Doc},
+        panels::types,
         panes::View,
         session::{self, Asking},
         source::Of,
@@ -201,12 +202,34 @@ pub fn act(app: &mut App, ctx: &Context, act: Act) {
     if asked.is_some_and(|a| a.ways.contains(&act) && (a.doc != doc || home(app, doc) != Some(a.home))) {
         return app.say(ctx, "That was about another file. Nothing was changed", true);
     }
+    if let Act::Show(class) = &act {
+        return show(app, ctx, doc, class);
+    }
     // One after the other, as they were asked for.
     if app.classes.history.busy() || heavy(app, doc, &act) {
         app.classes.history.waiting.push_back(Waiting { doc, act, tries: 0 });
         return go_on(app, ctx);
     }
     at_once(app, ctx, doc, act);
+}
+
+/// Bring the document that the classes are about to the front. What is shown elsewhere is always of the active
+/// one, and that may be the file of a library, which knows nothing of them.
+pub(super) fn front(app: &mut App, doc: u64) {
+    if let Some(i) = app.docs.iter().position(|d| d.id == doc) {
+        app.active = i;
+        app.keep();
+    }
+}
+
+/// Show what the user wrote about a class, or all of it.
+fn show(app: &mut App, ctx: &Context, doc: u64, class: &str) {
+    front(app, doc);
+    if !class.is_empty() {
+        return app.act(ctx, Action::Definition(Of::Type(class.into())));
+    }
+    types::open(ctx, types::View::Yours);
+    app.act(ctx, Action::Reveal(View::Types));
 }
 
 fn at_once(app: &mut App, ctx: &Context, doc: u64, act: Act) {
@@ -234,7 +257,7 @@ fn gone() -> Refusal {
 
 /// Whether an act is too much for one frame.
 fn heavy(app: &App, doc: u64, act: &Act) -> bool {
-    if matches!(act, Act::Open { .. } | Act::Object { .. } | Act::Write(_) | Act::Undo | Act::Redo) {
+    if matches!(act, Act::Open { .. } | Act::Object { .. } | Act::Write(_) | Act::Show(_) | Act::Undo | Act::Redo) {
         return false;
     }
     let Some(d) = app.docs.iter().find(|d| d.id == doc) else { return false };
@@ -337,6 +360,7 @@ fn carry(app: &mut App, ctx: &Context, doc: u64, act: &Act, p: Planned, yours: O
                 let after = app.project_at(&home).and_then(|p| p.objects.get(n).cloned());
                 let pane = &mut app.classes.pane;
                 pane.tab.insert(home, n);
+                pane.rows.wants = Some(rows::Wants::Object);
                 if let Some(before) = before.filter(|b| after.is_none_or(|a| a.at != b.at)) {
                     pane.back.push(before);
                     pane.forward.clear();
@@ -378,7 +402,7 @@ fn refused(app: &mut App, ctx: &Context, doc: u64, act: &Act, no: &Refusal) {
     if !by_hand(no) {
         return app.say(ctx, text, true);
     }
-    app.offer(ctx, text, Some(Offer { label: "Show the text", actions: vec![about(act).map_or(Action::Reveal(View::Types), |n| Action::Definition(Of::Type(n.into())))] }));
+    app.offer(ctx, text, Some(Offer { label: "Show the text", actions: vec![Action::Class(Act::Show(about(act).unwrap_or_default().into()))] }));
 }
 
 /// Whether the way on is to change the text by hand.
@@ -445,6 +469,7 @@ pub fn planned(app: &App, doc: u64, act: &Act) -> Result<Planned, String> {
             Ok(Planned { touched, said: String::new() })
         }
         Act::Write(p) => value::possible(app, p).map(|_| Planned { touched: vec![], said: String::new() }),
+        Act::Show(_) => Ok(Planned { touched: vec![], said: String::new() }),
         Act::Undo | Act::Redo => {
             let h = &app.classes.history;
             match if *act == Act::Undo { h.done.back() } else { h.undone.last() } {

@@ -37,17 +37,17 @@ use crate::{
         doc::{Action, Doc},
         look::{Look, Phase},
         moving,
-        panels::types::{self, caret},
+        panels::types::caret,
         panes,
         session::Asking,
-        source::{Of, values},
+        source::values,
         theme::{self, *},
         themes::{Here, Plate},
         widgets::*,
     },
 };
 use eframe::egui::{
-    Align, Align2, Color32, Context, CursorIcon, Event, EventFilter, FontId, Id, Layout, Popup, PopupCloseBehavior, Pos2, Rect, Response, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder,
+    Align, Align2, Color32, Context, CursorIcon, EventFilter, FontId, Id, Layout, Popup, PopupCloseBehavior, Pos2, Rect, Response, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder,
     WidgetInfo, pos2,
     text::{CCursorRange, LayoutJob, TextFormat},
     vec2,
@@ -70,6 +70,9 @@ const WIDE: f32 = 700.0;
 /// From which width on there is room for addresses, and for every way to read unknown bytes.
 const ADDRESSES: f32 = 560.0;
 const READINGS: f32 = 620.0;
+/// The least room for what unknown bytes may be, and for each way to read them.
+const HINT: f32 = 76.0;
+const COLUMN: f32 = 88.0;
 /// Seconds that a value shines, and until the same one may do so again.
 const SHINE: f64 = 1.2;
 const AGAIN: f64 = 1.0;
@@ -164,12 +167,12 @@ pub struct State {
     /// The row that had the focus in the last frame, and whether it had the keyboard, too.
     focus: Option<Key>,
     keys: bool,
+    /// The keyboard goes back to the rows in the next frame, which has them all again.
+    enters: bool,
     /// Offset and height of the rows on screen, and where they are to be scrolled to.
     top: f32,
     high: f32,
     jump: Option<f32>,
-    /// Of the question who writes.
-    strip: f32,
     /// What classes are looked for, and those of others that were found, by what was known then.
     search: String,
     others: Option<(String, u64, Vec<(Arc<str>, u32)>)>,
@@ -258,9 +261,10 @@ fn alone(types: &Types, name: &str, ty: Type) -> Arc<Class> {
 pub(in crate::ui) fn show(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, actions: &mut Vec<Action>) {
     s.watching = None;
     let mut st = std::mem::take(&mut s.rows.draw);
+    (s.rows.plan, s.rows.of) = Default::default();
     content(app, ui, rect, s, &mut st, actions);
+    s.entered = std::mem::take(&mut st.enters);
     s.rows.draw = st;
-    s.entered = false;
 }
 
 fn content(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, st: &mut State, actions: &mut Vec<Action>) {
@@ -280,12 +284,13 @@ fn content(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, st: &mut State, act
     let f = Seen { app, doc, look: objects::look(app, doc), home, project: &project, yours, n };
     let mut u = child(ui, rect, rect, "classes");
     let ui = &mut u;
-    // A choice stands until the next key.
-    if s.choice.is_some() && st.keys && ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Text(_) | Event::Key { pressed: true, repeat: false, .. }))) {
-        s.choice = None;
-    }
-    if s.rows.wants == Some(rows::Wants::Object) {
-        (s.rows.wants, st.typing) = (None, None);
+    match s.rows.wants.take() {
+        Some(rows::Wants::Object) => st.typing = None,
+        Some(rows::Wants::Place(ty)) => {
+            st.typing = Some(Typing::new(&ctx, Some(ty), String::new()));
+            ctx.memory_mut(|m| m.request_focus(address_id()));
+        }
+        other => s.rows.wants = other,
     }
     turn(&f, s, st);
     let mut rect = rect;
@@ -449,7 +454,8 @@ fn submit(f: &Seen, t: &mut Typing, actions: &mut Vec<Action>) -> bool {
     true
 }
 
-/// The field for an address, and below it what is wrong with it. `true` once it is done with.
+/// The field for an address, and below it what is wrong with it. `true` once it is done with, and then the rows
+/// get the keyboard unless somebody has clicked elsewhere.
 fn address(ui: &mut Ui, rect: Rect, f: &Seen, st: &mut State, actions: &mut Vec<Action>) -> bool {
     let Some(t) = &mut st.typing else { return true };
     let was = t.text.clone();
@@ -460,6 +466,7 @@ fn address(ui: &mut Ui, rect: Rect, f: &Seen, st: &mut State, actions: &mut Vec<
     }
     if submitted(ui, &resp) {
         if submit(f, t, actions) {
+            st.enters = true;
             return true;
         }
         resp.request_focus();
@@ -469,6 +476,7 @@ fn address(ui: &mut Ui, rect: Rect, f: &Seen, st: &mut State, actions: &mut Vec<
         resp.request_focus();
         return false;
     }
+    st.enters |= resp.lost_focus() && f.object().is_some() && ui.input(|i| i.key_pressed(eframe::egui::Key::Escape));
     resp.lost_focus()
 }
 
@@ -714,7 +722,12 @@ fn tabs(ui: &mut Ui, rect: Rect, f: &Seen, s: &mut Pane, st: &mut State, actions
 struct Remark {
     text: String,
     bad: bool,
-    ways: Vec<(&'static str, Vec<Action>)>,
+    ways: Vec<(&'static str, Way)>,
+}
+
+enum Way {
+    Act(Act),
+    Do(Do),
 }
 
 /// What is shown of the object, as far as it is known by now.
@@ -859,7 +872,7 @@ fn object(ui: &mut Ui, rect: Rect, f: &Seen, o: &Object, s: &mut Pane, st: &mut 
     let (mut p, va, why, class) = plan(&ctx, f, o, s, st);
     let kin = kin(f.yours.types(), &o.ty);
     let x = Looked { o, kin, class, va, why };
-    facts(f, &x, s, st);
+    facts(&ctx, f, &x, s, st);
 
     // ---- The rows that are left ----
     let stamp = p.stamp();
@@ -880,7 +893,7 @@ fn object(ui: &mut Ui, rect: Rect, f: &Seen, o: &Object, s: &mut Pane, st: &mut 
         }
     }
     let p = Arc::new(p);
-    s.rows.plan = p.clone();
+    (s.rows.plan, s.rows.of) = (p.clone(), Some((f.doc.id, o.at.clone())));
     keep_focus(&p, new, s, st, &ctx);
 
     // ---- Where everything is ----
@@ -888,33 +901,21 @@ fn object(ui: &mut Ui, rect: Rect, f: &Seen, o: &Object, s: &mut Pane, st: &mut 
     head(ui, line(rect.top(), HEAD), f, &x, s, st, actions);
     let mut top = rect.top() + HEAD;
     if rect.height() > 150.0 {
-        tools(ui, line(top, TOOLS), &x, s, now, actions);
+        tools(ui, line(top, TOOLS), &x, s, st, now, actions);
         top += TOOLS;
     }
     for (i, r) in remarks(f, &x, s, st).into_iter().enumerate() {
-        remark(ui, line(top, SAYS), i, r, actions);
+        remark(ui, line(top, SAYS), i, r, s, actions);
         top += SAYS;
     }
     let mut end = rect.bottom();
     if rect.height() > 220.0 {
         end -= FOOT;
     }
-    if s.who.is_some() {
-        // How high it is shows only once it is drawn, so its place is that of the last frame.
-        let most = ((end - top) * 0.45).max(0.0);
-        let was = st.strip.min(most);
-        let r = Rect::from_min_max(pos2(rect.left(), end - if was > 0.0 { was } else { most }), pos2(rect.right(), end));
-        let mut u = child(ui, r, r, "classes-who");
-        if was == 0.0 {
-            u.set_opacity(0.0);
-        }
-        st.strip = who::strip(&mut u, r, s, &f.look, f.doc, actions).min(most);
-        if st.strip != was {
-            ctx.request_repaint();
-        }
-        end -= st.strip;
-    } else {
-        st.strip = 0.0;
+    if s.who.is_some() || s.hints.works() {
+        // It stands at the bottom of the room it gets, and says how much of that it took.
+        let r = Rect::from_min_max(pos2(rect.left(), end - ((end - top) * 0.45).max(0.0)), pos2(rect.right(), end));
+        end -= who::strip(&mut child(ui, r, r, "classes-who"), r, s, &f.look, f.doc, actions).min(r.height());
     }
     ui.painter().hline(rect.x_range(), top - 0.5, Stroke::new(1.0, LINE()));
     let body = Rect::from_min_max(pos2(rect.left(), top + 2.0), pos2(rect.right(), end.max(top + 2.0)));
@@ -975,7 +976,7 @@ fn watch(ctx: &Context, f: &Seen, p: &Plan, s: &mut Pane, st: &mut State, on: bo
 }
 
 /// Ask what is known of the place, whenever that is another one or the program has stood again.
-fn facts(f: &Seen, x: &Looked, s: &mut Pane, st: &mut State) {
+fn facts(ctx: &Context, f: &Seen, x: &Looked, s: &mut Pane, st: &mut State) {
     let t = &mut st.told;
     let of = x.va.filter(|_| x.why.is_none()).zip(f.look.moment).map(|(va, m)| (va, m.view.pid, m.view.stop));
     if of.is_some() && t.of != of {
@@ -990,6 +991,10 @@ fn facts(f: &Seen, x: &Looked, s: &mut Pane, st: &mut State) {
             s.more.entry(Key::default()).or_insert(n);
         }
         t.known = Some(new);
+    }
+    // These jobs wake nobody when they are done.
+    if t.job.is_some() || !st.sizes.is_empty() {
+        ctx.request_repaint_after_secs(0.05);
     }
 }
 
@@ -1015,7 +1020,7 @@ fn keep_focus(p: &Plan, new: bool, s: &mut Pane, st: &mut State, ctx: &Context) 
         }
         match &s.focus {
             Some(k) => ctx.memory_mut(|m| m.request_focus(row_id(k))),
-            None => ctx.memory_mut(|m| m.request_focus(filter_id())),
+            None => ctx.memory_mut(|m| m.request_focus(if s.filter.is_empty() { address_id().with("shown") } else { filter_id() })),
         }
         st.focus = None;
     }
@@ -1053,12 +1058,24 @@ fn head(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, s: &mut Pane, st: &mut St
         let r = Rect::from_min_max(pos2(left, y - 11.0), pos2(right, y + 11.0));
         if address(ui, r, f, st, actions) {
             st.typing = None;
-            if let Some(k) = s.focus.as_ref().filter(|_| ui.memory(|m| m.focused().is_none())) {
-                ui.memory_mut(|m| m.request_focus(row_id(k)));
-            }
         }
         return;
     }
+
+    // ---- Its size, and what is known of the place ----
+    let size = x.class.as_ref().map(|c| plural(c.size as u64, "byte", "bytes"));
+    let mut facts: Vec<String> = vec![];
+    if let Some(t) = &st.told.known {
+        facts.extend(Some(t.place.clone()).filter(|t| !t.is_empty()));
+        facts.extend(t.class.as_ref().filter(|c| **c != x.o.ty).map(|c| format!("Class {c} by its RTTI")));
+    }
+    if facts.is_empty()
+        && let Some(r) = x.va.and_then(|va| s.memory.regions().iter().find(|r| r.range.contains(&va)))
+        && r.kind == RegionKind::Stack
+    {
+        facts.push("on the stack".into());
+    }
+    let free = matches!(st.told.known.as_ref().and_then(|t| t.block), Some(heap::Block::In { free: true, .. }));
 
     // ---- The address, and what it comes to ----
     let id = address_id().with("shown");
@@ -1082,10 +1099,13 @@ fn head(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, s: &mut Pane, st: &mut St
         ui.painter().hline(a.min(end)..=b.min(end), y + 8.0, Stroke::new(1.5, ERROR()));
     }
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Address: {}", x.o.at)));
-    if resp.on_hover_text(format!("{}\nClick to change the address", x.o.at)).clicked() {
+    // Where it is narrow there is no room for any of it.
+    let all: String = leads.iter().map(|t| format!(" → {t}")).chain(size.iter().chain(&facts).map(|t| format!("\n{t}"))).collect();
+    if resp.on_hover_text(format!("{}{all}\nClick to change the address", x.o.at)).clicked() {
         st.typing = Some(Typing::new(ui.ctx(), None, x.o.at.clone()));
         begin(ui.ctx(), address_id(), &x.o.at);
     }
+    let behind = end;
     if let Some(t) = leads
         && end + 30.0 < right
     {
@@ -1093,31 +1113,21 @@ fn head(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, s: &mut Pane, st: &mut St
         end = text_at(ui, pos2(end + 23.0, y), &t, mono(11.5), if x.why.is_some() { FAINT() } else { mix(DIM(), TEXT(), 0.4) }, right - end - 23.0);
     }
 
-    // ---- Its size, and what is known of the place ----
-    let size = x.class.as_ref().map(|c| plural(c.size as u64, "byte", "bytes"));
-    let mut facts: Vec<String> = vec![];
-    if let Some(t) = &st.told.known {
-        match t.block {
-            Some(heap::Block::In { free: true, .. }) => facts.push("This block is free".into()),
-            Some(heap::Block::In { size, .. }) => facts.push(format!("in use, heap block of 0x{size:X}")),
-            _ if !t.place.is_empty() => facts.push(t.place.clone()),
-            _ => {}
+    // What is typed about the class itself, and where a row has no room for it.
+    if let Some(c) = s.editing.as_ref().map(|e| e.cell.clone()).filter(|c| c.key == Key::default() || matches!(c.what, Part::Size | Part::Address)) {
+        let row = s.rows.plan.find(&c.key).map(|i| s.rows.plan.row(i)).unwrap_or_else(Row::nobody);
+        let (from, to) = if c.what == Part::Name { (rect.left() + PAD - 6.0, (left + 40.0).max(rect.left() + 200.0)) } else {
+            // Where there is no room for it beside the number, that has to go.
+            let from = if end + 100.0 <= right { end + 10.0 } else { (behind + 8.0).min(right - 90.0) };
+            (from, (from + 90.0).max(end))
+        };
+        let r = Rect::from_min_max(pos2(from, y - 10.0), pos2(to.min(right), y + 10.0));
+        ui.painter().rect_filled(r, 5.0, BG());
+        close_cell(edit::cell(ui, r, &row, s, f.yours.types(), actions), &c, ui, s);
+        if c.what != Part::Name {
+            return;
         }
-        facts.extend(t.class.as_ref().filter(|c| **c != x.o.ty).map(|c| format!("Class {c} by its RTTI")));
-    }
-    if facts.is_empty()
-        && let Some(r) = x.va.and_then(|va| s.memory.regions().iter().find(|r| r.range.contains(&va)))
-        && r.kind == RegionKind::Stack
-    {
-        facts.push("on the stack".into());
-    }
-    let free = matches!(st.told.known.as_ref().and_then(|t| t.block), Some(heap::Block::In { free: true, .. }));
-    let sizing = s.editing.as_ref().is_some_and(|e| e.cell.what == Part::Size);
-    if sizing && !s.rows.plan.is_empty() {
-        let row = s.editing.as_ref().and_then(|e| s.rows.plan.find(&e.cell.key)).unwrap_or(0);
-        let (row, r) = (s.rows.plan.row(row), Rect::from_min_max(pos2(end + 10.0, y - 10.0), pos2((end + 100.0).min(right), y + 10.0)));
-        close_cell(edit::cell(ui, r, &row, s, f.yours.types(), actions), &Cell { key: row.key.clone(), what: Part::Size }, ui, s);
-        return;
+        end = end.max(r.right());
     }
     for (i, t) in size.iter().chain(&facts).enumerate() {
         let left = end + 14.0;
@@ -1128,7 +1138,7 @@ fn head(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, s: &mut Pane, st: &mut St
     }
 }
 
-fn tools(ui: &mut Ui, rect: Rect, x: &Looked, s: &mut Pane, now: f64, actions: &mut Vec<Action>) {
+fn tools(ui: &mut Ui, rect: Rect, x: &Looked, s: &mut Pane, st: &mut State, now: f64, actions: &mut Vec<Action>) {
     let y = rect.center().y - 1.0;
     let field = Rect::from_min_size(pos2(rect.left() + PAD, y - 11.0), vec2((rect.width() * 0.42).clamp(90.0, 220.0), 22.0));
     let resp = input(ui, field, filter_id(), &mut s.filter, "Filter", ph::FUNNEL, false, None);
@@ -1138,6 +1148,7 @@ fn tools(ui: &mut Ui, rect: Rect, x: &Looked, s: &mut Pane, now: f64, actions: &
     }
     if (resp.has_focus() || resp.lost_focus()) && ui.input(|i| i.key_pressed(eframe::egui::Key::Escape)) {
         s.filter.clear();
+        st.enters = true;
     }
     // Enter goes on among what it has left.
     if submitted(ui, &resp)
@@ -1178,8 +1189,8 @@ fn tools(ui: &mut Ui, rect: Rect, x: &Looked, s: &mut Pane, now: f64, actions: &
 /// What there is to say about the object and its class.
 fn remarks(f: &Seen, x: &Looked, s: &Pane, st: &State) -> Vec<Remark> {
     let mut out = vec![];
-    let mut say = |text: String, bad: bool, ways: Vec<(&'static str, Vec<Action>)>| out.push(Remark { text, bad, ways });
-    let text = |name: &str| ("Show the text", vec![Action::Definition(Of::Type(name.into()))]);
+    let mut say = |text: String, bad: bool, ways: Vec<(&'static str, Way)>| out.push(Remark { text, bad, ways });
+    let text = |name: &str| ("Show the text", Way::Act(Act::Show(name.into())));
     if let Some(e) = st.typing.as_ref().and_then(|t| t.error.as_ref()) {
         say(e.text.clone(), true, vec![]);
     }
@@ -1190,8 +1201,8 @@ fn remarks(f: &Seen, x: &Looked, s: &Pane, st: &State) -> Vec<Remark> {
         Some(Why::Starting) => say("The program is starting".into(), false, vec![]),
         Some(Why::Earlier) => {
             let now = f.look.now.filter(|_| f.live()).map(|v| Object { pid: Some(v.pid), ..x.o.clone() });
-            let anyway = now.map(|now| ("Look anyway", vec![Action::Class(Act::Object { n: f.n, was: x.o.clone(), now: Some(now) })]));
-            say("This address was of an earlier run".into(), false, anyway.into_iter().collect());
+            let ways = now.map(|now| [("Look anyway", Way::Act(Act::Object { n: f.n, was: x.o.clone(), now: Some(now) })), ("Find objects like it", Way::Do(Do::Alike))]);
+            say("This address was of an earlier run".into(), false, ways.into_iter().flatten().collect());
         }
         None => {
             if let Some(va) = x.va.filter(|va| s.memory.there(&(*va..va.saturating_add(1))) && s.memory.bytes(*va, 1) == [Byte::Unreadable]) {
@@ -1211,12 +1222,15 @@ fn remarks(f: &Seen, x: &Looked, s: &Pane, st: &State) -> Vec<Remark> {
     if let Some(p) = f.yours.problems().first() {
         let line = p.strip_prefix("line ").and_then(|p| p.split_once(':')).map(|p| p.0);
         let what = line.map_or("A part".into(), |n| format!("Line {n}"));
-        say(format!("{what} of your types cannot be read. The rest still works"), true, vec![("Show the text", vec![Action::Reveal(panes::View::Types)])]);
+        say(format!("{what} of your types cannot be read. The rest still works"), true, vec![text("")]);
+    }
+    if let Some(t) = f.app.classes.history.changing() {
+        say(t, false, vec![]);
     }
     out
 }
 
-fn remark(ui: &mut Ui, rect: Rect, i: usize, r: Remark, actions: &mut Vec<Action>) {
+fn remark(ui: &mut Ui, rect: Rect, i: usize, r: Remark, s: &mut Pane, actions: &mut Vec<Action>) {
     let y = rect.center().y - 2.0;
     let ways: f32 = r.ways.iter().map(|w| galley(ui, w.0, theme::ui(11.5), LINK(), f32::INFINITY).size().x + 14.0).sum();
     let (room, whole) = (rect.width() - 2.0 * PAD - ways, galley(ui, &r.text, theme::ui(11.5), DIM(), f32::INFINITY).size().x);
@@ -1229,11 +1243,10 @@ fn remark(ui: &mut Ui, rect: Rect, i: usize, r: Remark, actions: &mut Vec<Action
     for (k, (label, does)) in r.ways.into_iter().enumerate() {
         let (end, clicked) = word(ui, pos2(x + 14.0, y), panes::id(("classes-way", i, k)), label);
         x = end;
-        if clicked {
-            if does.iter().any(|a| matches!(a, Action::Reveal(panes::View::Types))) {
-                types::open(ui.ctx(), types::View::Yours);
-            }
-            actions.extend(does);
+        match does {
+            _ if !clicked => {}
+            Way::Act(act) => actions.push(Action::Class(act)),
+            Way::Do(what) => ask(ui.ctx(), s, [what]),
         }
     }
 }
@@ -1256,6 +1269,10 @@ struct Places {
     right: f32,
     /// Two more ways to read unknown bytes.
     all: bool,
+    /// Where unknown bytes begin in rows that are not indented, if not with the values, and whether they are
+    /// written as letters, too. What they may be says more than those.
+    bytes: Option<f32>,
+    letters: bool,
 }
 
 /// What a row says instead of a value, or as one.
@@ -1320,7 +1337,7 @@ fn list(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, p: &Plan, s: &mut Pane, s
     let eyes = Eyes {
         view: f.look.moment.map_or(&nobody, |m| &m.view),
         image: f.doc.image.as_deref(),
-        doc: Some(f.doc).filter(|_| f.live()),
+        doc: Some(f.doc),
         moment: f.look.moment,
         ev: Some(&ev),
         memory: None,
@@ -1400,7 +1417,14 @@ fn columns(ui: &Ui, rect: Rect, f: &Seen, x: &Looked, s: &Pane, st: &State) -> P
     let comment = if room > 280.0 { c.comment.min(room * 0.24) } else { 0.0 };
     let ty_wide = c.ty.min(room * 0.26);
     let value = name + c.name.clamp(48.0, (room * 0.34).max(48.0)) + 14.0;
-    Places { w, offset: rect.left() + GUTTER, address, name, value, ty: right - comment, ty_wide, right, all: s.rows.all && rect.width() >= READINGS }
+    let ty = right - comment;
+    let (all, eight) = (s.rows.all && rect.width() >= READINGS, w * 3.0 * f.yours.types().ptr() as f32 + 6.0);
+    let letters = w * 8.0 + 12.0;
+    let more = if all { 2.0 * COLUMN } else { 0.0 } + HINT;
+    // No name stands in front of them, so where it is narrow they begin there.
+    let bytes = (value + eight + letters + more > ty).then_some(name + 4.0);
+    let letters = bytes.unwrap_or(value) + eight + letters + more <= ty;
+    Places { w, offset: rect.left() + GUTTER, address, name, value, ty, ty_wide, right, all, bytes, letters }
 }
 
 /// How many bytes a row has.
@@ -1622,14 +1646,14 @@ fn one(ui: &mut Ui, r: Rect, all: &Rows, p: &Plan, row: &Row, s: &mut Pane, st: 
     // ---- Its value ----
     let room = ty_left - 10.0;
     match row.what {
-        Shown::Unknown => unknown(ui, y, all, row, hint.as_ref(), x, room, s, st, shines),
+        Shown::Unknown => cut |= unknown(ui, y, all, row, hint.as_ref(), x, room, s, st, shines),
         Shown::Again => _ = draw(ui, l.value, "(again)", theme::ui(11.5), FAINT(), room - l.value, &mut cut),
         _ if told.text.is_empty() => {}
         _ => {
             let own = if gone { FAINT() } else { shines.color.unwrap_or(TEXT()) };
             let color = if told.why { FAINT() } else { mix(own, MOVED(), shines.t) };
             let end = draw(ui, l.value, &told.text, if told.why { theme::ui(11.5) } else { mono(11.5) }, color, room - l.value, &mut cut);
-            if !told.more.is_empty() && end + 34.0 < room {
+            if !told.more.is_empty() && end + 60.0 < room {
                 let link = matches!(row.what, Shown::Pointer | Shown::Table);
                 draw(ui, end + 10.0, &told.more, mono(11.5), if link { DIM() } else { FAINT() }, room - end - 10.0, &mut cut);
             }
@@ -1638,7 +1662,8 @@ fn one(ui: &mut Ui, r: Rect, all: &Rows, p: &Plan, row: &Row, s: &mut Pane, st: 
     // What is typed into lies over what was there.
     if let Some(c) = &editing
         && let Some((a, b)) = match c.what {
-            Part::Name => Some((x, l.value - 8.0)),
+            // Names get longer than those there are, and what is behind it can wait.
+            Part::Name => Some((x, (l.value - 8.0).max(x + 120.0))),
             Part::Value => Some((if row.what == Shown::Unknown { x.min(l.value) } else { l.value } - 6.0, room.max(l.value + 60.0))),
             Part::Type => Some(((l.ty - l.ty_wide.max(150.0)).min(ty_left - 6.0), l.ty + 4.0)),
             Part::Comment => Some(((l.right - 200.0).max(l.value), l.right + 4.0)),
@@ -1652,7 +1677,7 @@ fn one(ui: &mut Ui, r: Rect, all: &Rows, p: &Plan, row: &Row, s: &mut Pane, st: 
     }
 
     // ---- What is done with it ----
-    menu::row(&resp, row, s, types, actions);
+    menu::row(&resp, row, s, types, hint.as_ref().map(|h| &*h.text));
     let resp = match row.locked {
         _ if !cut && row.locked.is_none() => resp,
         locked => resp.on_hover_ui(|ui| {
@@ -1665,7 +1690,13 @@ fn one(ui: &mut Ui, r: Rect, all: &Rows, p: &Plan, row: &Row, s: &mut Pane, st: 
             };
             line(&row.name, mono(11.5), TEXT());
             line(&if told.more.is_empty() { label.clone() } else { format!("{label}  {}", told.more) }, mono(11.5), LINK());
-            line(&ty, theme::ui(11.5), DIM());
+            match &hint {
+                Some(h) => {
+                    line(&h.text, mono(11.5), TEXT());
+                    line(&format!("{} takes it as {}", keys::text(Do::Take), h.ty), theme::ui(11.5), DIM());
+                }
+                None => line(&ty, theme::ui(11.5), DIM()),
+            }
             line(&row.comment, theme::ui(11.5), COMMENT());
             line(locked.unwrap_or_default(), theme::ui(11.5), FAINT());
         }),
@@ -1720,7 +1751,9 @@ fn close_cell(open: bool, c: &Cell, ui: &Ui, s: &mut Pane) {
         return;
     }
     s.editing = None;
-    ui.memory_mut(|m| m.request_focus(row_id(s.focus.as_ref().unwrap_or(&c.key))));
+    if let Some(k) = s.focus.as_ref().or(Some(&c.key).filter(|k| **k != Key::default())) {
+        ui.memory_mut(|m| m.request_focus(row_id(k)));
+    }
 }
 
 /// What bytes that nobody knows may be.
@@ -1736,20 +1769,23 @@ fn hint(ctx: &Context, all: &Rows, r: &Row, s: &mut Pane, st: &mut State) -> Opt
     })
 }
 
-/// Bytes in hex, then as letters, then what they may be, as far as there is room.
+/// Bytes in hex, then as letters, then what they may be, as far as there is room. Returns whether there was too
+/// little of it for that.
 #[expect(clippy::too_many_arguments)]
-fn unknown(ui: &Ui, y: f32, all: &Rows, r: &Row, hint: Option<&guess::Hint>, name: f32, room: f32, s: &mut Pane, st: &mut State, shines: Shine) {
+fn unknown(ui: &Ui, y: f32, all: &Rows, r: &Row, hint: Option<&guess::Hint>, name: f32, room: f32, s: &mut Pane, st: &mut State, shines: Shine) -> bool {
     let (l, f) = (&all.l, all.f);
     let n = r.at.len as usize;
-    let wide = 3.0 * l.w * n as f32;
-    // No name stands in front of it, so where it is narrow the bytes begin there.
-    let mut x = if l.value + 3.0 * l.w * 8.0 <= room { l.value } else { name + 4.0 };
-    let say = |text: &str, x: f32| _ = text_at(ui, pos2(x, y), text, theme::ui(11.5), FAINT(), room - x);
+    let most = n.max(f.yours.types().ptr() as usize) as f32;
+    let mut x = l.bytes.map_or(l.value, |x| x + name - l.name);
+    let say = |text: &str, x: f32| {
+        text_at(ui, pos2(x, y), text, theme::ui(11.5), FAINT(), room - x);
+        false
+    };
     let Some(va) = r.va else {
         if all.x.va.is_some() {
             say("nothing there", x);
         }
-        return;
+        return false;
     };
     if !s.memory.there(&(va..va.saturating_add(n as u64))) {
         return say("…", x);
@@ -1776,16 +1812,15 @@ fn unknown(ui: &Ui, y: f32, all: &Rows, r: &Row, hint: Option<&guess::Hint>, nam
     });
     let clip = ui.painter().with_clip_rect(ui.clip_rect().with_max_x(room.min(ui.clip_rect().right())));
     clip.galley(pos2(x, y - g.size().y / 2.0), g, TEXT());
-    x += wide.max(if l.value == x { 3.0 * l.w * 8.0 } else { 0.0 }) + 6.0;
-    let letters = l.w * n as f32;
-    if x + letters <= room {
+    x += 3.0 * l.w * most + 6.0;
+    if l.letters {
         let g = line(&|b| match b {
             Byte::Known(b @ 0x20..=0x7E) => (*b as char).to_string(),
             Byte::Known(_) => ".".into(),
             _ => " ".into(),
         });
         ui.painter().galley(pos2(x, y - g.size().y / 2.0), g, DIM());
-        x += letters.max(l.w * 8.0) + 12.0;
+        x += l.w * most + 12.0;
     }
     let known: Vec<u8> = bytes.iter().filter_map(|b| if let Byte::Known(b) = b { Some(*b) } else { None }).collect();
     if l.all && known.len() == n {
@@ -1794,15 +1829,17 @@ fn unknown(ui: &Ui, y: f32, all: &Rows, r: &Row, hint: Option<&guess::Hint>, nam
             guess::readings(&mut s.hints, &eyes, va, &known, f.yours.types().ptr())
         });
         for text in [Some(t.int), t.float.or(t.double)] {
-            if x + 80.0 < room {
-                text_at(ui, pos2(x, y), text.as_deref().unwrap_or("-"), mono(11.0), FAINT(), 80.0);
-            }
-            x += 88.0;
+            text_at(ui, pos2(x, y), text.as_deref().unwrap_or("-"), mono(11.0), FAINT(), COLUMN - 8.0);
+            x += COLUMN;
         }
     }
-    if let Some(h) = hint.filter(|_| x + 24.0 < l.ty) {
-        text_at(ui, pos2(x, y), &h.text, mono(11.5), DIM(), l.ty - x);
+    let Some(h) = hint else { return false };
+    let g = galley(ui, &h.text, mono(11.5), DIM(), l.ty - x);
+    if x + 24.0 >= l.ty {
+        return true;
     }
+    ui.painter().galley(pos2(x, y - g.size().y / 2.0), g.clone(), DIM());
+    g.elided
 }
 
 // ---------------------------------------------------------------- The foot
@@ -1862,7 +1899,7 @@ fn foot(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, over: Option<Row>, p: &Pl
     let known = s.memory.read(va, &mut bytes);
     let nobody = View::default();
     let ev = f.look.on(f.doc);
-    let (view, doc) = (f.look.moment.map_or(&nobody, |m| &m.view), Some(f.doc).filter(|_| f.live()));
+    let (view, doc) = (f.look.moment.map_or(&nobody, |m| &m.view), Some(f.doc));
     let t = if known {
         beyond(ui.ctx(), s, st, (Key::default(), 1), va, &bytes, |s| {
             let eyes = Eyes { view, image: f.doc.image.as_deref(), doc, moment: f.look.moment, ev: Some(&ev), memory: Some(s.memory.eyes()), bytes: None, session: None, locked: "", missing: "" };
@@ -1881,9 +1918,12 @@ fn foot(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, over: Option<Row>, p: &Pl
         ("text", t.text, format!("char[{n}]")),
         ("pointer", t.pointer, "void *".into()),
     ];
-    let w = (rect.width() - 2.0 * PAD) / 3.0;
+    // A whole number is wrong if some of it is missing, so where it is narrow the others have to make room.
+    let room = rect.width() - 2.0 * PAD;
+    let (shares, font) = if room < 360.0 { ([0.0, 0.335, 0.7, 1.0], mono(10.5)) } else { ([0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0], mono(11.5)) };
     for (i, (label, text, ty)) in ways.into_iter().enumerate() {
-        let (at, y) = (left + w * (i % 3) as f32, rows[i / 3]);
+        let (at, y) = (left + room * shares[i % 3], rows[i / 3]);
+        let w = room * (shares[i % 3 + 1] - shares[i % 3]);
         let free = text.is_some() && r.locked.is_none();
         let slot = Rect::from_min_max(pos2(at - 4.0, y - 9.0), pos2(at + w - 8.0, y + 9.0));
         let resp = ui.interact(slot, panes::id(("classes-reading", i)), if free { Sense::click() } else { Sense::hover() });
@@ -1893,7 +1933,7 @@ fn foot(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, over: Option<Row>, p: &Pl
         }
         let end = text_at(ui, pos2(at, y), label, theme::ui(11.0), FAINT(), w);
         let said = text.as_deref().unwrap_or("-");
-        text_at(ui, pos2(end + 6.0, y), said, mono(11.5), if text.is_some() { mix(DIM(), TEXT(), 0.6) } else { FAINT() }, slot.right() - end - 8.0);
+        text_at(ui, pos2(end + 6.0, y), said, font.clone(), if text.is_some() { mix(DIM(), TEXT(), 0.6) } else { FAINT() }, slot.right() - end - 8.0);
         resp.widget_info(|| WidgetInfo::labeled(if free { Role::Button } else { Role::Label }, true, format!("Read as {label}: {said}")));
         if free && resp.on_hover_text(format!("{said}\nTake it as {ty}")).clicked() {
             actions.push(Action::Class(take_as(x.o, &r, &ty)));

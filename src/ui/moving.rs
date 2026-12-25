@@ -58,7 +58,6 @@ pub(super) struct Watch {
 pub(super) struct Fresh {
     pub va: u64,
     pub bytes: Vec<u8>,
-    #[allow(dead_code, reason = "filled in by the parts")]
     pub readable: usize,
 }
 

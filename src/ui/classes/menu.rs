@@ -4,7 +4,7 @@
 use super::{
     edit,
     keys::{self, Do, Group, Keys, TABLE},
-    model::{Act, For, Pane},
+    model::{Act, Pane},
     rows::{Row, Shown},
 };
 use crate::{
@@ -16,17 +16,15 @@ use crate::{
         commands::Cmd,
         debug::panel::{gap, item, menu},
         doc::Action,
-        source::Of,
         widgets::{ph, submenu},
     },
 };
 use eframe::egui::{Context, Id, Response, Ui};
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 /// A line of the table of keys.
 type Line = (Do, &'static str, &'static str, Keys, Group);
 
-const NEW: u32 = 0x40;
 const NONE_YET: &str = "There is no class yet. Name or type a field and one is made";
 
 /// The addresses where the user stops the program already, from the last frame.
@@ -42,8 +40,8 @@ fn armed(ctx: &Context, row: &Row) -> bool {
     ctx.data(|d| d.get_temp::<Arc<Vec<u64>>>(armed_id())).is_some_and(|all| row.va.is_some_and(|va| all.contains(&va)))
 }
 
-/// The menu of a row.
-pub fn row(resp: &Response, row: &Row, s: &mut Pane, types: &Types, _actions: &mut Vec<Action>) {
+/// The menu of a row. `hint` is what its bytes may be, if anybody can tell.
+pub fn row(resp: &Response, row: &Row, s: &mut Pane, types: &Types, hint: Option<&str>) {
     if resp.secondary_clicked() && !s.selected.contains(&row.key) {
         // It is about the row that was pointed at.
         (s.focus, s.anchor) = (Some(row.key.clone()), Some(row.key.clone()));
@@ -53,8 +51,16 @@ pub fn row(resp: &Response, row: &Row, s: &mut Pane, types: &Types, _actions: &m
     menu(resp, |ui| {
         ui.set_width(255.0);
         let one = |ui: &mut Ui, t: &Line, s: &mut Pane| {
-            let Some(label) = called(t.0, t.1, row, s, types, armed) else { return };
-            if item(ui, t.2, label, &t.3.text(), refused(t.0, row, s, types)) {
+            let Some(mut label) = called(t.0, t.1, row, s, types, armed).map(Cow::Borrowed) else { return };
+            let mut why = refused(t.0, row, s, types);
+            if t.0 == Do::Take && s.selected.len() < 2 {
+                match hint {
+                    // As long as it is, it would be cut there.
+                    Some(h) => label = format!("Take {}{}", h.chars().take(24).collect::<String>(), if h.chars().count() > 24 { "…" } else { "" }).into(),
+                    None => why = why.or(Some("Nobody can tell what these bytes are")),
+                }
+            }
+            if item(ui, t.2, &label, &t.3.text(), why) {
                 // The keyboard is with the menu, and what is done is about the row that has the focus.
                 s.focus = Some(row.key.clone());
                 edit::ask(&ctx, t.0);
@@ -89,7 +95,7 @@ fn called(what: Do, label: &'static str, row: &Row, s: &Pane, types: &Types, arm
         Do::Enter => match row.what {
             Shown::More(_) => "Show more of them",
             Shown::Call => "Go to the code",
-            _ if !keys::opens(types, row) => return None,
+            _ if !row.opens(types) => return None,
             _ if s.open.contains(&row.key) => "Fold",
             _ => label,
         },
@@ -147,7 +153,7 @@ pub fn class(ui: &mut Ui, class: &str, s: &mut Pane, actions: &mut Vec<Action>) 
     // What is known from a PDB or from Windows stays as it is.
     let theirs = none.or(found.is_none().then_some("Copy it to your types first")).or(found.as_ref().and_then(|c| c.locked));
     if item(ui, ph::PLUS, "New class", "", None) {
-        actions.push(Action::Class(Act::Create { name: String::new(), size: NEW, to: For::Nobody, then: vec![] }));
+        actions.push(Action::Run(Cmd::NewClass));
     }
     if item(ui, ph::TAG, "Rename the class", "", theirs) {
         ask(Do::RenameClass);
@@ -169,7 +175,7 @@ pub fn class(ui: &mut Ui, class: &str, s: &mut Pane, actions: &mut Vec<Action>) 
         ask(Do::Alike);
     }
     if item(ui, ph::FILE_CODE, "Show the text", &keys::text(Do::Declaration), none) {
-        actions.push(Action::Definition(Of::Type(class.into())));
+        actions.push(Action::Class(Act::Show(class.into())));
     }
     gap(ui);
     match none {

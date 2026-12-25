@@ -482,7 +482,7 @@ fn a_class_is_changed_as_the_question_shows_it() {
     assert!(now.contains("struct Mine") && now.contains("    float speed;\n") && now.contains("    int hp; // what `hurt` takes from\n") && now.contains("    double wealth;\n"), "{now}");
     let r = s.results();
     println!("{r:#?}");
-    assert!(r[0].contains("said no") && r[1].starts_with("Done. It shows everywhere\nPlayer, 0x38 bytes") && r[1].contains("+20   double wealth"), "{r:#?}");
+    assert!(r[0].contains("said no") && r[1].starts_with("Done. It shows everywhere\nPlayer is 0x38 bytes now. Party holds it and grew too\nPlayer, 0x38 bytes") && r[1].contains("+20   double wealth"), "{r:#?}");
     assert!(r[2].contains("Line 1, `+18 Enemy *foe`: Unknown type"), "{}", r[2]);
     assert!(r[3].contains("PEB is a type of Win32"), "{}", r[3]);
     // Every view has it by the time it is told so, and it is one step for the user to take back.
@@ -580,9 +580,7 @@ fn declarations_go_where_the_classes_are() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
-/// To be switched on once `commit::planned` makes, renames and removes classes.
 #[test]
-#[ignore = "waits for commit::planned to make, rename and remove classes"]
 fn classes_are_made_renamed_and_removed() {
     let changes = "+0 void **vtable\n+8 struct Node *next // the one behind it\n+10 int count\n+14 char mark\n+20 unknown 8";
     let says = vec![

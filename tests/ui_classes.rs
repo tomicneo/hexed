@@ -5,8 +5,9 @@ mod window;
 use hexed::{
     dbg::{Armed, Breakpoint, Command, Module, Place, Reason, Status, Then, Trigger, View as State},
     re::know::{Object, Project},
-    ui::{classes::{self, Act, Home}, debug::StandIn},
+    ui::{classes::{self, Act, Home, draw, model::Key as Row}, debug::StandIn},
 };
+use egui_kittest::kittest::NodeT;
 use std::path::{Path, PathBuf};
 use window::{game::*, *};
 
@@ -386,4 +387,195 @@ fn without_the_program_it_is_about_the_file() {
     settle(&mut h, 5);
     h.state_mut().active = 0;
     assert_eq!(classes::subject(h.state()), Some(id));
+}
+
+// ---------------------------------------------------------------- With the keyboard and the mouse
+
+/// The pane as somebody finds it who has pressed its key, with nothing open yet.
+fn begun() -> (H, Arc<Fake>) {
+    let (mut h, memory) = program();
+    chord(&mut h, Modifiers::COMMAND, Key::M);
+    settle(&mut h, 30);
+    (h, memory)
+}
+
+/// The same with the first player open, of which nothing is known.
+fn opened() -> (H, Arc<Fake>) {
+    let (mut h, memory) = begun();
+    text(&mut h, "[game.exe+3010]");
+    key(&mut h, Key::Enter);
+    (h, memory)
+}
+
+/// The same with a class for it.
+fn player() -> (H, Arc<Fake>) {
+    let (mut h, memory) = program();
+    act(&mut h, append(HERO));
+    act(&mut h, Act::Open { at: "[game.exe+3010]".into(), ty: "Player".into() });
+    chord(&mut h, Modifiers::COMMAND, Key::M);
+    settle(&mut h, 30);
+    (h, memory)
+}
+
+const HERO: &str = "struct Player {\n    void **table;\n    int id;\n    float speed; // metres per second\n    BYTE unknown_10[8];\n    int health; // current hit points\n    BYTE unknown_1C[4];\n    Player *target;\n    BYTE unknown_28[8];\n};";
+
+fn chord(h: &mut H, m: Modifiers, k: Key) {
+    h.key_press_modifiers(m, k);
+    settle(h, 6);
+}
+
+fn key(h: &mut H, k: Key) {
+    chord(h, Modifiers::NONE, k);
+}
+
+/// A letter as a keyboard sends it: its key, and then what that writes.
+fn letter(h: &mut H, c: char) {
+    let name = c.to_uppercase().to_string();
+    let named = match c {
+        '=' => Some(Key::Equals),
+        '[' => Some(Key::OpenBracket),
+        '/' => Some(Key::Slash),
+        ';' => Some(Key::Semicolon),
+        '+' => Some(Key::Plus),
+        _ => Key::from_name(&name),
+    };
+    let modifiers = if c.is_uppercase() { Modifiers::SHIFT } else { Modifiers::NONE };
+    let press = |pressed| named.map(|key| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+    press(true).into_iter().for_each(|e| h.event(e));
+    h.event(Event::Text(c.to_string()));
+    h.step();
+    press(false).into_iter().for_each(|e| h.event(e));
+    h.step();
+}
+
+fn text(h: &mut H, s: &str) {
+    s.chars().for_each(|c| letter(h, c));
+    settle(h, 6);
+}
+
+/// Keys that a row takes, one after the other.
+fn keys(h: &mut H, s: &str) {
+    s.chars().for_each(|c| {
+        letter(h, c);
+        settle(h, 6);
+    });
+}
+
+fn at(h: &H, k: &str, part: &str) -> Rect {
+    let id = draw::row_id(&Row(k.into()));
+    h.ctx.read_response(if part.is_empty() { id } else { id.with(part) }).unwrap_or_else(|| panic!("no {k} on screen: {:?}", rows(h))).rect
+}
+
+/// The rows by their keys.
+fn rows(h: &H) -> Vec<String> {
+    let p = &h.state().classes.pane.rows.plan;
+    (0..p.len()).map(|i| p.row(i).key.0.to_string()).collect()
+}
+
+/// Which row has the keyboard.
+fn focus(h: &H) -> String {
+    let k = h.state().classes.pane.focus.clone().unwrap_or_default();
+    assert!(h.ctx.memory(|m| m.has_focus(draw::row_id(&k))), "{k:?} has not got it: {:?}", h.ctx.memory(|m| m.focused()));
+    k.0.to_string()
+}
+
+/// Everything in the pane that has a name.
+fn labels(h: &H) -> Vec<String> {
+    let r = h.state().panes.rect(View::Classes.id()).unwrap().1.expand(1.0);
+    let name = |n: egui_kittest::Node| n.accesskit_node().label().or(n.accesskit_node().value());
+    h.query_all_by(|n| n.label().is_some() || n.value().is_some()).filter(|n| r.contains(n.rect().center())).filter_map(name).collect()
+}
+
+#[track_caller]
+fn says(h: &H, text: &str) {
+    let all = labels(h);
+    assert!(all.iter().any(|l| l == text), "no {text:?} in {all:?}, said {:?}", h.state().messages());
+}
+
+/// A little session: an address, a class made of it by keys, another one behind a pointer, and all of it back.
+#[test]
+fn a_class_is_made_from_an_address() {
+    let (mut h, _) = begun();
+    let types = doc(&h).know.types.clone();
+    text(&mut h, "[game.exe+3010]");
+    key(&mut h, Key::Enter);
+    assert_eq!(focus(&h), "0", "the rows have the keyboard at once");
+    assert_eq!(rows(&h).len(), 16);
+    says(&h, "No class yet. Name or type a field and one is made");
+    assert_eq!(kept(&h), Project { objects: vec![Object { at: "[game.exe+3010]".into(), ..Default::default() }], ..Default::default() });
+    assert!(Arc::ptr_eq(&doc(&h).know.types.libs[0], &types.libs[0]) && doc(&h).know.types.libs.len() == types.libs.len());
+    shot(&mut h, "classes-session-1");
+
+    // ---- A name, and what it is ----
+    (0..3).for_each(|_| key(&mut h, Key::ArrowDown));
+    assert_eq!(focus(&h), "18");
+    keys(&mut h, "n");
+    shot(&mut h, "classes-session-2");
+    text(&mut h, "health");
+    key(&mut h, Key::Enter);
+    keys(&mut h, "i");
+    assert_eq!(focus(&h), "18");
+    says(&h, "health 100");
+    assert_eq!(kept(&h).objects[0].ty, "Class_1");
+    assert!(kept(&h).source.contains("\n    int health;\n"), "{}", kept(&h).source);
+
+    // ---- Four bytes in the second half of a row, once the first half is taken ----
+    keys(&mut h, "g");
+    text(&mut h, "8");
+    shot(&mut h, "classes-session-3");
+    key(&mut h, Key::Enter);
+    assert_eq!(focus(&h), "8");
+    keys(&mut h, "i");
+    key(&mut h, Key::ArrowDown);
+    assert_eq!(focus(&h), "C");
+    keys(&mut h, "f");
+    says(&h, "field_C 1.5");
+
+    // ---- A pointer, and a class behind it ----
+    keys(&mut h, "g");
+    text(&mut h, "0x20");
+    key(&mut h, Key::Enter);
+    keys(&mut h, "p");
+    assert!(kept(&h).source.contains("void *pointer_20;"), "{}", kept(&h).source);
+    assert_eq!(focus(&h), "20>");
+    key(&mut h, Key::ArrowRight);
+    assert_eq!(rows(&h).iter().filter(|k| k.starts_with("20>/")).count(), 16, "{:?}", rows(&h));
+    shot(&mut h, "classes-session-4");
+    key(&mut h, Key::ArrowRight);
+    assert_eq!(focus(&h), "20>/0");
+    key(&mut h, Key::ArrowDown);
+    let (before, steps) = (kept(&h), h.state().classes.history.done.len());
+    keys(&mut h, "n");
+    text(&mut h, "id");
+    key(&mut h, Key::Enter);
+    let after = kept(&h);
+    assert!(after.source.contains("Class_2 *pointer_20;") && after.source.contains("struct Class_2 {\n    BYTE unknown_0[8];\n    hex64 id;\n"), "{}", after.source);
+    assert_eq!((h.state().classes.history.done.len(), focus(&h).as_str()), (steps + 1, "20>/8"));
+    shot(&mut h, "classes-session-5");
+    chord(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!((kept(&h), focus(&h).as_str()), (before, "20>/8"));
+    chord(&mut h, Modifiers::COMMAND, Key::Y);
+    assert_eq!(kept(&h).source, after.source);
+
+    // ---- To where it points, and back ----
+    key(&mut h, Key::ArrowLeft);
+    assert_eq!(focus(&h), "20>");
+    key(&mut h, Key::ArrowLeft);
+    assert!(!rows(&h).iter().any(|k| k.starts_with("20>/")));
+    keys(&mut h, "o");
+    assert_eq!(kept(&h).objects[1], Object { ty: "Class_2".into(), at: "[[game.exe+3010]+0x20]".into(), ..Default::default() });
+    assert_eq!((focus(&h).as_str(), h.state().classes.pane.back.len()), ("0", 1));
+    shot(&mut h, "classes-session-6");
+    chord(&mut h, Modifiers::ALT, Key::ArrowLeft);
+    assert_eq!(focus(&h), "20>");
+    says(&h, "health 100");
+    chord(&mut h, Modifiers::ALT, Key::ArrowRight);
+    assert_eq!(focus(&h), "0");
+
+    // ---- All of it back ----
+    for _ in 0..20 {
+        chord(&mut h, Modifiers::COMMAND, Key::Z);
+    }
+    assert_eq!((kept(&h).source.as_str(), kept(&h).objects[0].ty.as_str()), ("", ""));
+    assert!(h.state().classes.history.done.is_empty() && !doc(&h).buffer.can_undo(), "it is the classes that Ctrl Z is about here");
 }

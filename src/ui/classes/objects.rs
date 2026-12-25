@@ -193,7 +193,15 @@ pub(super) fn tend(app: &mut App, ctx: &Context) {
     if app.classes.pane.watch.is_none() {
         app.classes.pane.memory.rest();
     }
-    for what in std::mem::take(&mut app.classes.pane.rows.todo) {
+    let mut todo = std::mem::take(&mut app.classes.pane.rows.todo).into_iter();
+    for what in todo.by_ref() {
         keys::carry_out(app, ctx, what);
+        if !keys::stays(what) {
+            break;
+        }
+    }
+    if todo.len() > 0 {
+        app.classes.pane.rows.todo = todo.collect();
+        ctx.request_repaint();
     }
 }

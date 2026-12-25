@@ -103,6 +103,13 @@ pub struct Row {
 }
 
 impl Row {
+    /// For what is said about the class itself.
+    pub(super) fn nobody() -> Self {
+        let at = At { offset: 0, len: 0, name: String::new() };
+        let (key, class, name, comment) = Default::default();
+        Self { key, depth: 0, what: Shown::Full, class, at, offset: 0, va: None, ty: Type::Prim(Prim::Void), bits: None, name, comment, locked: None, from: None }
+    }
+
     /// Whether there is something below it to unfold.
     pub fn opens(&self, types: &Types) -> bool {
         match self.what {
@@ -753,6 +760,12 @@ impl Plan {
         }
     }
 
+    /// The row of the object itself that has this byte or is the last one before it, whether or not the filter
+    /// leaves it.
+    pub(super) fn around(&self, offset: u32) -> Option<Row> {
+        (0..self.len_all()).filter(|i| self.span(*i).0 == 0).map(|i| self.any(i)).filter(|r| r.offset <= offset).last()
+    }
+
     /// Depth, address and size of what is left.
     pub(super) fn place(&self, i: usize) -> (u8, Option<Range<u64>>) {
         self.span(self.left.as_ref().map_or(i, |l| l[i] as usize))
@@ -948,12 +961,14 @@ pub fn flip(s: &mut Pane, r: &Row) {
 }
 
 /// What the head is to show next.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Wants {
     /// The keyboard in the filter.
     Filter,
     /// The object of the open tab, and no longer the field for another one.
     Object,
+    /// The field for another one, which is to be of this class.
+    Place(String),
 }
 
 /// What is kept of the rows from frame to frame.
@@ -961,6 +976,8 @@ pub enum Wants {
 pub struct Cache {
     /// The rows as they were drawn last, for whoever moves among them.
     pub plan: Arc<Plan>,
+    /// Of which document and object they are.
+    pub(super) of: Option<(u64, String)>,
     /// How many of them fit on screen.
     pub page: usize,
     /// Every way to read unknown bytes, in columns of their own.

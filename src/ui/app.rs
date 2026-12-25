@@ -208,7 +208,7 @@ impl App {
     /// Whether anything is still being computed or loaded in the background.
     pub fn busy(&self) -> bool {
         let working = |d: &Doc| d.working() || d.symbols.job.is_some() || d.live.as_ref().is_some_and(|l| l.learning());
-        self.debug.busy() || self.debug.learn.busy() || self.debug.unpack.job.is_some() || self.debug.unpack.opening.is_some() || source::busy(self) || !self.opening.is_empty() || self.docs.iter().any(working) || self.compare.as_ref().is_some_and(|c| c.job.is_some())
+        self.debug.busy() || self.debug.learn.busy() || self.debug.unpack.job.is_some() || self.debug.unpack.opening.is_some() || source::busy(self) || self.classes.history.busy() || !self.opening.is_empty() || self.docs.iter().any(working) || self.compare.as_ref().is_some_and(|c| c.job.is_some())
     }
 
     pub(super) fn take_id(&mut self) -> u64 {
