@@ -1,0 +1,8340 @@
+ACCEL 6
+ fVirt 0 1
+ key 2 2
+ cmd 4 2
+ACCESS_ALLOWED_ACE 12
+ Header 0 4
+ Mask 4 4
+ SidStart 8 4
+ACCESS_ALLOWED_CALLBACK_ACE 12
+ Header 0 4
+ Mask 4 4
+ SidStart 8 4
+ACCESS_ALLOWED_OBJECT_ACE 48
+ Header 0 4
+ Mask 4 4
+ Flags 8 4
+ ObjectType 12 16
+ InheritedObjectType 28 16
+ SidStart 44 4
+ACCESS_DENIED_ACE 12
+ Header 0 4
+ Mask 4 4
+ SidStart 8 4
+ACCESS_DENIED_OBJECT_ACE 48
+ Header 0 4
+ Mask 4 4
+ Flags 8 4
+ ObjectType 12 16
+ InheritedObjectType 28 16
+ SidStart 44 4
+ACCESS_STATE 160
+ OperationID 0 8
+ SecurityEvaluated 8 1
+ GenerateAudit 9 1
+ GenerateOnClose 10 1
+ PrivilegesAllocated 11 1
+ Flags 12 4
+ RemainingDesiredAccess 16 4
+ PreviouslyGrantedAccess 20 4
+ OriginalDesiredAccess 24 4
+ SubjectSecurityContext 32 32
+ SecurityDescriptor 64 8
+ AuxData 72 8
+ Privileges 80 44
+ Privileges.InitialPrivilegeSet 80 44
+ Privileges.PrivilegeSet 80 20
+ AuditPrivileges 124 1
+ ObjectName 128 16
+ ObjectTypeName 144 16
+ACE_HEADER 4
+ AceType 0 1
+ AceFlags 1 1
+ AceSize 2 2
+ACL 8
+ AclRevision 0 1
+ Sbz1 1 1
+ AclSize 2 2
+ AceCount 4 2
+ Sbz2 6 2
+ACTCTXW 56
+ cbSize 0 4
+ dwFlags 4 4
+ lpSource 8 8
+ wProcessorArchitecture 16 2
+ wLangId 18 2
+ lpAssemblyDirectory 24 8
+ lpResourceName 32 8
+ lpApplicationName 40 8
+ hModule 48 8
+ACTCTX_SECTION_KEYED_DATA 112
+ cbSize 0 4
+ ulDataFormatVersion 4 4
+ lpData 8 8
+ ulLength 16 4
+ lpSectionGlobalData 24 8
+ ulSectionGlobalDataLength 32 4
+ lpSectionBase 40 8
+ ulSectionTotalLength 48 4
+ hActCtx 56 8
+ ulAssemblyRosterIndex 64 4
+ ulFlags 68 4
+ AssemblyMetadata 72 40
+ACTCTX_SECTION_KEYED_DATA_ASSEMBLY_METADATA 40
+ lpInformation 0 8
+ lpSectionBase 8 8
+ ulSectionLength 16 4
+ lpSectionGlobalDataBase 24 8
+ ulSectionGlobalDataLength 32 4
+~ACTIVATION_CONTEXT_STACK 40
+ ActiveFrame 0 8
+ FrameListCache 8 16
+ Flags 24 4
+ NextCookieSequenceNumber 28 4
+ StackId 32 4
+ADDRESS64 16
+ Offset 0 8
+ Segment 8 2
+ Mode 12 4
+ADDRINFOEXW 72
+ ai_flags 0 4
+ ai_family 4 4
+ ai_socktype 8 4
+ ai_protocol 12 4
+ ai_addrlen 16 8
+ ai_canonname 24 8
+ ai_addr 32 8
+ ai_blob 40 8
+ ai_bloblen 48 8
+ ai_provider 56 8
+ ai_next 64 8
+ADDRINFOW 48
+ ai_flags 0 4
+ ai_family 4 4
+ ai_socktype 8 4
+ ai_protocol 12 4
+ ai_addrlen 16 8
+ ai_canonname 24 8
+ ai_addr 32 8
+ ai_next 40 8
+ANIMATIONINFO 8
+ cbSize 0 4
+ iMinAnimate 4 4
+ANON_OBJECT_HEADER 32
+ Sig1 0 2
+ Sig2 2 2
+ Version 4 2
+ Machine 6 2
+ TimeDateStamp 8 4
+ ClassID 12 16
+ SizeOfData 28 4
+ANON_OBJECT_HEADER_BIGOBJ 56
+ Sig1 0 2
+ Sig2 2 2
+ Version 4 2
+ Machine 6 2
+ TimeDateStamp 8 4
+ ClassID 12 16
+ SizeOfData 28 4
+ Flags 32 4
+ MetaDataSize 36 4
+ MetaDataOffset 40 4
+ NumberOfSections 44 4
+ PointerToSymbolTable 48 4
+ NumberOfSymbols 52 4
+API_VERSION 8
+ MajorVersion 0 2
+ MinorVersion 2 2
+ Revision 4 2
+ Reserved 6 2
+APP_MEMORY_INFORMATION 32
+ AvailableCommit 0 8
+ PrivateCommitUsage 8 8
+ PeakPrivateCommitUsage 16 8
+ TotalCommitUsage 24 8
+ARM64_NT_CONTEXT 912
+ ContextFlags 0 4
+ Cpsr 4 4
+ X0 8 8
+ X1 16 8
+ X2 24 8
+ X3 32 8
+ X4 40 8
+ X5 48 8
+ X6 56 8
+ X7 64 8
+ X8 72 8
+ X9 80 8
+ X10 88 8
+ X11 96 8
+ X12 104 8
+ X13 112 8
+ X14 120 8
+ X15 128 8
+ X16 136 8
+ X17 144 8
+ X18 152 8
+ X19 160 8
+ X20 168 8
+ X21 176 8
+ X22 184 8
+ X23 192 8
+ X24 200 8
+ X25 208 8
+ X26 216 8
+ X27 224 8
+ X28 232 8
+ Fp 240 8
+ Lr 248 8
+ X 8 248
+ Sp 256 8
+ Pc 264 8
+ V 272 512
+ Fpcr 784 4
+ Fpsr 788 4
+ Bcr 792 32
+ Bvr 824 64
+ Wcr 888 8
+ Wvr 896 16
+ARM64_NT_NEON128 16
+ Low 0 8
+ High 8 8
+ D 0 16
+ S 0 16
+ H 0 16
+ B 0 16
+ARM64_RUNTIME_FUNCTION 8
+ BeginAddress 0 4
+ UnwindData 4 4
+ Flag 4 4 0 2
+ FunctionLength 4 4 2 11
+ RegF 4 4 13 3
+ RegI 4 4 16 4
+ H 4 4 20 1
+ CR 4 4 21 2
+ FrameSize 4 4 23 9
+BCRYPT_ALGORITHM_IDENTIFIER 16
+ pszName 0 8
+ dwClass 8 4
+ dwFlags 12 4
+BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO 88
+ cbSize 0 4
+ dwInfoVersion 4 4
+ pbNonce 8 8
+ cbNonce 16 4
+ pbAuthData 24 8
+ cbAuthData 32 4
+ pbTag 40 8
+ cbTag 48 4
+ pbMacContext 56 8
+ cbMacContext 64 4
+ cbAAD 68 4
+ cbData 72 8
+ dwFlags 80 4
+BCRYPT_DH_KEY_BLOB 8
+ dwMagic 0 4
+ cbKey 4 4
+BCRYPT_DSA_KEY_BLOB 52
+ dwMagic 0 4
+ cbKey 4 4
+ Count 8 4
+ Seed 12 20
+ q 32 20
+BCRYPT_DSA_KEY_BLOB_V2 28
+ dwMagic 0 4
+ cbKey 4 4
+ hashAlgorithm 8 4
+ standardVersion 12 4
+ cbSeedLength 16 4
+ cbGroupSize 20 4
+ Count 24 4
+BCRYPT_ECCKEY_BLOB 8
+ dwMagic 0 4
+ cbKey 4 4
+BCRYPT_KEY_BLOB 4
+ Magic 0 4
+BCRYPT_KEY_DATA_BLOB_HEADER 12
+ dwMagic 0 4
+ dwVersion 4 4
+ cbKeyData 8 4
+BCRYPT_KEY_LENGTHS_STRUCT 12
+ dwMinLength 0 4
+ dwMaxLength 4 4
+ dwIncrement 8 4
+BCRYPT_OAEP_PADDING_INFO 24
+ pszAlgId 0 8
+ pbLabel 8 8
+ cbLabel 16 4
+BCRYPT_PKCS1_PADDING_INFO 8
+ pszAlgId 0 8
+BCRYPT_PSS_PADDING_INFO 16
+ pszAlgId 0 8
+ cbSalt 8 4
+BCRYPT_RSAKEY_BLOB 24
+ Magic 0 4
+ BitLength 4 4
+ cbPublicExp 8 4
+ cbModulus 12 4
+ cbPrime1 16 4
+ cbPrime2 20 4
+BCryptBuffer 16
+ cbBuffer 0 4
+ BufferType 4 4
+ pvBuffer 8 8
+BCryptBufferDesc 16
+ ulVersion 0 4
+ cBuffers 4 4
+ pBuffers 8 8
+BIND_OPTS 16
+ cbStruct 0 4
+ grfFlags 4 4
+ grfMode 8 4
+ dwTickCountDeadline 12 4
+BITMAP 32
+ bmType 0 4
+ bmWidth 4 4
+ bmHeight 8 4
+ bmWidthBytes 12 4
+ bmPlanes 16 2
+ bmBitsPixel 18 2
+ bmBits 24 8
+BITMAPCOREHEADER 12
+ bcSize 0 4
+ bcWidth 4 2
+ bcHeight 6 2
+ bcPlanes 8 2
+ bcBitCount 10 2
+BITMAPFILEHEADER 14
+ bfType 0 2
+ bfSize 2 4
+ bfReserved1 6 2
+ bfReserved2 8 2
+ bfOffBits 10 4
+BITMAPINFO 44
+ bmiHeader 0 40
+ bmiColors 40 4
+BITMAPINFOHEADER 40
+ biSize 0 4
+ biWidth 4 4
+ biHeight 8 4
+ biPlanes 12 2
+ biBitCount 14 2
+ biCompression 16 4
+ biSizeImage 20 4
+ biXPelsPerMeter 24 4
+ biYPelsPerMeter 28 4
+ biClrUsed 32 4
+ biClrImportant 36 4
+BITMAPV4HEADER 108
+ bV4Size 0 4
+ bV4Width 4 4
+ bV4Height 8 4
+ bV4Planes 12 2
+ bV4BitCount 14 2
+ bV4V4Compression 16 4
+ bV4SizeImage 20 4
+ bV4XPelsPerMeter 24 4
+ bV4YPelsPerMeter 28 4
+ bV4ClrUsed 32 4
+ bV4ClrImportant 36 4
+ bV4RedMask 40 4
+ bV4GreenMask 44 4
+ bV4BlueMask 48 4
+ bV4AlphaMask 52 4
+ bV4CSType 56 4
+ bV4Endpoints 60 36
+ bV4GammaRed 96 4
+ bV4GammaGreen 100 4
+ bV4GammaBlue 104 4
+BITMAPV5HEADER 124
+ bV5Size 0 4
+ bV5Width 4 4
+ bV5Height 8 4
+ bV5Planes 12 2
+ bV5BitCount 14 2
+ bV5Compression 16 4
+ bV5SizeImage 20 4
+ bV5XPelsPerMeter 24 4
+ bV5YPelsPerMeter 28 4
+ bV5ClrUsed 32 4
+ bV5ClrImportant 36 4
+ bV5RedMask 40 4
+ bV5GreenMask 44 4
+ bV5BlueMask 48 4
+ bV5AlphaMask 52 4
+ bV5CSType 56 4
+ bV5Endpoints 60 36
+ bV5GammaRed 96 4
+ bV5GammaGreen 100 4
+ bV5GammaBlue 104 4
+ bV5Intent 108 4
+ bV5ProfileData 112 4
+ bV5ProfileSize 116 4
+ bV5Reserved 120 4
+BLENDFUNCTION 4
+ BlendOp 0 1
+ BlendFlags 1 1
+ SourceConstantAlpha 2 1
+ AlphaFormat 3 1
+BLOB 16
+ cbSize 0 4
+ pBlobData 8 8
+BLOBHEADER 8
+ bType 0 1
+ bVersion 1 1
+ reserved 2 2
+ aiKeyAlg 4 4
+BROWSEINFOW 64
+ hwndOwner 0 8
+ pidlRoot 8 8
+ pszDisplayName 16 8
+ lpszTitle 24 8
+ ulFlags 32 4
+ lpfn 40 8
+ lParam 48 8
+ iImage 56 4
+BSTRBLOB 16
+ cbSize 0 4
+ pData 8 8
+BUS_INTERFACE_STANDARD 64
+ Size 0 2
+ Version 2 2
+ Context 8 8
+ InterfaceReference 16 8
+ InterfaceDereference 24 8
+ TranslateBusAddress 32 8
+ GetDmaAdapter 40 8
+ SetBusData 48 8
+ GetBusData 56 8
+BY_HANDLE_FILE_INFORMATION 52
+ dwFileAttributes 0 4
+ ftCreationTime 4 8
+ ftLastAccessTime 12 8
+ ftLastWriteTime 20 8
+ dwVolumeSerialNumber 28 4
+ nFileSizeHigh 32 4
+ nFileSizeLow 36 4
+ nNumberOfLinks 40 4
+ nFileIndexHigh 44 4
+ nFileIndexLow 48 4
+CABOOL 16
+ cElems 0 4
+ pElems 8 8
+CABSTR 16
+ cElems 0 4
+ pElems 8 8
+CABSTRBLOB 16
+ cElems 0 4
+ pElems 8 8
+CAC 16
+ cElems 0 4
+ pElems 8 8
+CACHE_DESCRIPTOR 12
+ Level 0 1
+ Associativity 1 1
+ LineSize 2 2
+ Size 4 4
+ Type 8 4
+CACHE_MANAGER_CALLBACKS 32
+ AcquireForLazyWrite 0 8
+ ReleaseFromLazyWrite 8 8
+ AcquireForReadAhead 16 8
+ ReleaseFromReadAhead 24 8
+CACHE_RELATIONSHIP 48
+ Level 0 1
+ Associativity 1 1
+ LineSize 2 2
+ CacheSize 4 4
+ Type 8 4
+ Reserved 12 18
+ GroupCount 30 2
+ GroupMask 32 16
+ GroupMasks 32 16
+CACLIPDATA 16
+ cElems 0 4
+ pElems 8 8
+CACLSID 16
+ cElems 0 4
+ pElems 8 8
+CACY 16
+ cElems 0 4
+ pElems 8 8
+CADATE 16
+ cElems 0 4
+ pElems 8 8
+CADBL 16
+ cElems 0 4
+ pElems 8 8
+CAFILETIME 16
+ cElems 0 4
+ pElems 8 8
+CAFLT 16
+ cElems 0 4
+ pElems 8 8
+CAH 16
+ cElems 0 4
+ pElems 8 8
+CAI 16
+ cElems 0 4
+ pElems 8 8
+CAL 16
+ cElems 0 4
+ pElems 8 8
+CALPSTR 16
+ cElems 0 4
+ pElems 8 8
+CALPWSTR 16
+ cElems 0 4
+ pElems 8 8
+CAPROPVARIANT 16
+ cElems 0 4
+ pElems 8 8
+CASCODE 16
+ cElems 0 4
+ pElems 8 8
+CAUB 16
+ cElems 0 4
+ pElems 8 8
+CAUH 16
+ cElems 0 4
+ pElems 8 8
+CAUI 16
+ cElems 0 4
+ pElems 8 8
+CAUL 16
+ cElems 0 4
+ pElems 8 8
+CAUUID 16
+ cElems 0 4
+ pElems 8 8
+CBT_CREATEWNDW 16
+ lpcs 0 8
+ hwndInsertAfter 8 8
+CC_FILE_SIZES 24
+ AllocationSize 0 8
+ FileSize 8 8
+ ValidDataLength 16 8
+CERT_CHAIN_PARA 32
+ cbSize 0 4
+ RequestedUsage 8 24
+CERT_CONTEXT 40
+ dwCertEncodingType 0 4
+ pbCertEncoded 8 8
+ cbCertEncoded 16 4
+ pCertInfo 24 8
+ hCertStore 32 8
+CERT_EXTENSION 32
+ pszObjId 0 8
+ fCritical 8 4
+ Value 16 16
+CERT_INFO 208
+ dwVersion 0 4
+ SerialNumber 8 16
+ SignatureAlgorithm 24 24
+ Issuer 48 16
+ NotBefore 64 8
+ NotAfter 72 8
+ Subject 80 16
+ SubjectPublicKeyInfo 96 48
+ IssuerUniqueId 144 24
+ SubjectUniqueId 168 24
+ cExtension 192 4
+ rgExtension 200 8
+CERT_NAME_INFO 16
+ cRDN 0 4
+ rgRDN 8 8
+CERT_PUBLIC_KEY_INFO 48
+ Algorithm 0 24
+ PublicKey 24 24
+CERT_USAGE_MATCH 24
+ dwType 0 4
+ Usage 8 16
+CFG_CALL_TARGET_INFO 16
+ Offset 0 8
+ Flags 8 8
+CHAR_INFO 4
+ Char 0 2
+ Char.UnicodeChar 0 2
+ Char.AsciiChar 0 1
+ Attributes 2 2
+~CHILD_LIST 8
+ Count 0 4
+ List 4 4
+CHOOSECOLORW 72
+ lStructSize 0 4
+ hwndOwner 8 8
+ hInstance 16 8
+ rgbResult 24 4
+ lpCustColors 32 8
+ Flags 40 4
+ lCustData 48 8
+ lpfnHook 56 8
+ lpTemplateName 64 8
+CIEXYZ 12
+ ciexyzX 0 4
+ ciexyzY 4 4
+ ciexyzZ 8 4
+CIEXYZTRIPLE 36
+ ciexyzRed 0 12
+ ciexyzGreen 12 12
+ ciexyzBlue 24 12
+CLAIM_SECURITY_ATTRIBUTES_INFORMATION 16
+ Version 0 2
+ Reserved 2 2
+ AttributeCount 4 4
+ Attribute 8 8
+ Attribute.pAttributeV1 8 8
+CLAIM_SECURITY_ATTRIBUTE_V1 32
+ Name 0 8
+ ValueType 8 2
+ Reserved 10 2
+ Flags 12 4
+ ValueCount 16 4
+ Values 24 8
+ Values.pInt64 24 8
+ Values.pUint64 24 8
+ Values.ppString 24 8
+ Values.pFqbn 24 8
+ Values.pOctetString 24 8
+CLIENT_ID 16
+ UniqueProcess 0 8
+ UniqueThread 8 8
+~CLIENT_ID32 8
+ UniqueProcess 0 4
+ UniqueThread 4 4
+~CLIENT_ID64 16
+ UniqueProcess 0 8
+ UniqueThread 8 8
+CLIPDATA 16
+ cbSize 0 4
+ ulClipFmt 4 4
+ pClipData 8 8
+CMSG_SIGNER_INFO 136
+ dwVersion 0 4
+ Issuer 8 16
+ SerialNumber 24 16
+ HashAlgorithm 40 24
+ HashEncryptionAlgorithm 64 24
+ EncryptedHash 88 16
+ AuthAttrs 104 16
+ UnauthAttrs 120 16
+CM_FULL_RESOURCE_DESCRIPTOR 36
+ InterfaceType 0 4
+ BusNumber 4 4
+ PartialResourceList 8 28
+~CM_KEY_NODE 80
+ Signature 0 2
+ Flags 2 2
+ LastWriteTime 4 8
+ AccessBits 12 1
+ LayerSemantics 13 1 0 2
+ Spare1 13 1 2 5
+ InheritClass 13 1 7 1
+ Spare2 14 2
+ Parent 16 4
+ SubKeyCounts 20 8
+ SubKeyLists 28 8
+ ValueList 36 8
+ ChildHiveReference 28 16
+ Security 44 4
+ Class 48 4
+ MaxNameLen 52 4 0 16
+ UserFlags 52 4 16 4
+ VirtControlFlags 52 4 20 4
+ Debug 52 4 24 8
+ MaxClassLen 56 4
+ MaxValueNameLen 60 4
+ MaxValueDataLen 64 4
+ WorkVar 68 4
+ NameLength 72 2
+ ClassLength 74 2
+ Name 76 2
+~CM_KEY_VALUE 24
+ Signature 0 2
+ NameLength 2 2
+ DataLength 4 4
+ Data 8 4
+ Type 12 4
+ Flags 16 2
+ Spare 18 2
+ Name 20 2
+CM_PARTIAL_RESOURCE_DESCRIPTOR 20
+ Type 0 1
+ ShareDisposition 1 1
+ Flags 2 2
+ u 4 16
+ u.Generic 4 12
+ u.Generic.Start 4 8
+ u.Generic.Length 12 4
+ u.Port 4 12
+ u.Port.Start 4 8
+ u.Port.Length 12 4
+ u.Interrupt 4 16
+ u.Interrupt.Level 4 2
+ u.Interrupt.Group 6 2
+ u.Interrupt.Vector 8 4
+ u.Interrupt.Affinity 12 8
+ u.MessageInterrupt 4 16
+ u.MessageInterrupt.Raw 4 16
+ u.MessageInterrupt.Raw.Group 4 2
+ u.MessageInterrupt.Raw.MessageCount 6 2
+ u.MessageInterrupt.Raw.Vector 8 4
+ u.MessageInterrupt.Raw.Affinity 12 8
+ u.MessageInterrupt.Translated 4 16
+ u.MessageInterrupt.Translated.Level 4 2
+ u.MessageInterrupt.Translated.Group 6 2
+ u.MessageInterrupt.Translated.Vector 8 4
+ u.MessageInterrupt.Translated.Affinity 12 8
+ u.Memory 4 12
+ u.Memory.Start 4 8
+ u.Memory.Length 12 4
+ u.Dma 4 12
+ u.Dma.Channel 4 4
+ u.Dma.Port 8 4
+ u.Dma.Reserved1 12 4
+ u.DmaV3 4 12
+ u.DmaV3.Channel 4 4
+ u.DmaV3.RequestLine 8 4
+ u.DmaV3.TransferWidth 12 1
+ u.DmaV3.Reserved1 13 1
+ u.DmaV3.Reserved2 14 1
+ u.DmaV3.Reserved3 15 1
+ u.DevicePrivate 4 12
+ u.DevicePrivate.Data 4 12
+ u.BusNumber 4 12
+ u.BusNumber.Start 4 4
+ u.BusNumber.Length 8 4
+ u.BusNumber.Reserved 12 4
+ u.DeviceSpecificData 4 12
+ u.DeviceSpecificData.DataSize 4 4
+ u.DeviceSpecificData.Reserved1 8 4
+ u.DeviceSpecificData.Reserved2 12 4
+ u.Memory40 4 12
+ u.Memory40.Start 4 8
+ u.Memory40.Length40 12 4
+ u.Memory48 4 12
+ u.Memory48.Start 4 8
+ u.Memory48.Length48 12 4
+ u.Memory64 4 12
+ u.Memory64.Start 4 8
+ u.Memory64.Length64 12 4
+ u.Connection 4 12
+ u.Connection.Class 4 1
+ u.Connection.Type 5 1
+ u.Connection.Reserved1 6 1
+ u.Connection.Reserved2 7 1
+ u.Connection.IdLowPart 8 4
+ u.Connection.IdHighPart 12 4
+CM_PARTIAL_RESOURCE_LIST 28
+ Version 0 2
+ Revision 2 2
+ Count 4 4
+ PartialDescriptors 8 20
+CM_RESOURCE_LIST 40
+ Count 0 4
+ List 4 36
+COAUTHINFO 40
+ dwAuthnSvc 0 4
+ dwAuthzSvc 4 4
+ pwszServerPrincName 8 8
+ dwAuthnLevel 16 4
+ dwImpersonationLevel 20 4
+ pAuthIdentityData 24 8
+ dwCapabilities 32 4
+COMMTIMEOUTS 20
+ ReadIntervalTimeout 0 4
+ ReadTotalTimeoutMultiplier 4 4
+ ReadTotalTimeoutConstant 8 4
+ WriteTotalTimeoutMultiplier 12 4
+ WriteTotalTimeoutConstant 16 4
+COMSTAT 12
+ fCtsHold 0 4 0 1
+ fDsrHold 0 4 1 1
+ fRlsdHold 0 4 2 1
+ fXoffHold 0 4 3 1
+ fXoffSent 0 4 4 1
+ fEof 0 4 5 1
+ fTxim 0 4 6 1
+ fReserved 0 4 7 25
+ cbInQue 4 4
+ cbOutQue 8 4
+CONSOLE_CURSOR_INFO 8
+ dwSize 0 4
+ bVisible 4 4
+CONSOLE_SCREEN_BUFFER_INFO 22
+ dwSize 0 4
+ dwCursorPosition 4 4
+ wAttributes 8 2
+ srWindow 10 8
+ dwMaximumWindowSize 18 4
+CONTEXT 1232
+ P1Home 0 8
+ P2Home 8 8
+ P3Home 16 8
+ P4Home 24 8
+ P5Home 32 8
+ P6Home 40 8
+ ContextFlags 48 4
+ MxCsr 52 4
+ SegCs 56 2
+ SegDs 58 2
+ SegEs 60 2
+ SegFs 62 2
+ SegGs 64 2
+ SegSs 66 2
+ EFlags 68 4
+ Dr0 72 8
+ Dr1 80 8
+ Dr2 88 8
+ Dr3 96 8
+ Dr6 104 8
+ Dr7 112 8
+ Rax 120 8
+ Rcx 128 8
+ Rdx 136 8
+ Rbx 144 8
+ Rsp 152 8
+ Rbp 160 8
+ Rsi 168 8
+ Rdi 176 8
+ R8 184 8
+ R9 192 8
+ R10 200 8
+ R11 208 8
+ R12 216 8
+ R13 224 8
+ R14 232 8
+ R15 240 8
+ Rip 248 8
+ FltSave 256 512
+ Header 256 32
+ Legacy 288 128
+ Xmm0 416 16
+ Xmm1 432 16
+ Xmm2 448 16
+ Xmm3 464 16
+ Xmm4 480 16
+ Xmm5 496 16
+ Xmm6 512 16
+ Xmm7 528 16
+ Xmm8 544 16
+ Xmm9 560 16
+ Xmm10 576 16
+ Xmm11 592 16
+ Xmm12 608 16
+ Xmm13 624 16
+ Xmm14 640 16
+ Xmm15 656 16
+ VectorRegister 768 416
+ VectorControl 1184 8
+ DebugControl 1192 8
+ LastBranchToRip 1200 8
+ LastBranchFromRip 1208 8
+ LastExceptionToRip 1216 8
+ LastExceptionFromRip 1224 8
+COORD 4
+ X 0 2
+ Y 2 2
+COPYDATASTRUCT 24
+ dwData 0 8
+ cbData 8 4
+ lpData 16 8
+COSERVERINFO 32
+ dwReserved1 0 4
+ pwszName 8 8
+ pAuthInfo 16 8
+ dwReserved2 24 4
+CPINFO 20
+ MaxCharSize 0 4
+ DefaultChar 4 2
+ LeadByte 6 12
+CPINFOEXW 544
+ MaxCharSize 0 4
+ DefaultChar 4 2
+ LeadByte 6 12
+ UnicodeDefaultChar 18 2
+ CodePage 20 4
+ CodePageName 24 520
+CPU_INFORMATION 24
+ X86CpuInfo 0 24
+ X86CpuInfo.VendorId 0 12
+ X86CpuInfo.VersionInformation 12 4
+ X86CpuInfo.FeatureInformation 16 4
+ X86CpuInfo.AMDExtendedCpuFeatures 20 4
+ OtherCpuInfo 0 16
+ OtherCpuInfo.ProcessorFeatures 0 16
+CREATESTRUCTA 80
+ lpCreateParams 0 8
+ hInstance 8 8
+ hMenu 16 8
+ hwndParent 24 8
+ cy 32 4
+ cx 36 4
+ y 40 4
+ x 44 4
+ style 48 4
+ lpszName 56 8
+ lpszClass 64 8
+ dwExStyle 72 4
+CREATESTRUCTW 80
+ lpCreateParams 0 8
+ hInstance 8 8
+ hMenu 16 8
+ hwndParent 24 8
+ cy 32 4
+ cx 36 4
+ y 40 4
+ x 44 4
+ style 48 4
+ lpszName 56 8
+ lpszClass 64 8
+ dwExStyle 72 4
+CREATE_PROCESS_DEBUG_INFO 72
+ hFile 0 8
+ hProcess 8 8
+ hThread 16 8
+ lpBaseOfImage 24 8
+ dwDebugInfoFileOffset 32 4
+ nDebugInfoSize 36 4
+ lpThreadLocalBase 40 8
+ lpStartAddress 48 8
+ lpImageName 56 8
+ fUnicode 64 2
+CREATE_THREAD_DEBUG_INFO 24
+ hThread 0 8
+ lpThreadLocalBase 8 8
+ lpStartAddress 16 8
+CREDENTIALW 80
+ Flags 0 4
+ Type 4 4
+ TargetName 8 8
+ Comment 16 8
+ LastWritten 24 8
+ CredentialBlobSize 32 4
+ CredentialBlob 40 8
+ Persist 48 4
+ AttributeCount 52 4
+ Attributes 56 8
+ TargetAlias 64 8
+ UserName 72 8
+CREDENTIAL_ATTRIBUTEW 24
+ Keyword 0 8
+ Flags 8 4
+ ValueSize 12 4
+ Value 16 8
+CRL_CONTEXT 40
+ dwCertEncodingType 0 4
+ pbCrlEncoded 8 8
+ cbCrlEncoded 16 4
+ pCrlInfo 24 8
+ hCertStore 32 8
+CRYPTPROTECT_PROMPTSTRUCT 24
+ cbSize 0 4
+ dwPromptFlags 4 4
+ hwndApp 8 8
+ szPrompt 16 8
+CRYPT_ALGORITHM_IDENTIFIER 24
+ pszObjId 0 8
+ Parameters 8 16
+CRYPT_ATTRIBUTE 24
+ pszObjId 0 8
+ cValue 8 4
+ rgValue 16 8
+CRYPT_ATTRIBUTES 16
+ cAttr 0 4
+ rgAttr 8 8
+CRYPT_ATTRIBUTE_TYPE_VALUE 24
+ pszObjId 0 8
+ Value 8 16
+CRYPT_BIT_BLOB 24
+ cbData 0 4
+ pbData 8 8
+ cUnusedBits 16 4
+CRYPT_INTEGER_BLOB 16
+ cbData 0 4
+ pbData 8 8
+CRYPT_KEY_PROV_INFO 48
+ pwszContainerName 0 8
+ pwszProvName 8 8
+ dwProvType 16 4
+ dwFlags 20 4
+ cProvParam 24 4
+ rgProvParam 32 8
+ dwKeySpec 40 4
+CTL_USAGE 16
+ cUsageIdentifier 0 4
+ rgpszUsageIdentifier 8 8
+~CURDIR 24
+ DosPath 0 16
+ Handle 16 8
+CURSORINFO 24
+ cbSize 0 4
+ flags 4 4
+ hCursor 8 8
+ ptScreenPos 16 8
+CWPRETSTRUCT 40
+ lResult 0 8
+ lParam 8 8
+ wParam 16 8
+ message 24 4
+ hwnd 32 8
+CWPSTRUCT 32
+ lParam 0 8
+ wParam 8 8
+ message 16 4
+ hwnd 24 8
+CY 8
+ Lo 0 4
+ Hi 4 4
+ int64 0 8
+DCB 28
+ DCBlength 0 4
+ BaudRate 4 4
+ fBinary 8 4 0 1
+ fParity 8 4 1 1
+ fOutxCtsFlow 8 4 2 1
+ fOutxDsrFlow 8 4 3 1
+ fDtrControl 8 4 4 2
+ fDsrSensitivity 8 4 6 1
+ fTXContinueOnXoff 8 4 7 1
+ fOutX 8 4 8 1
+ fInX 8 4 9 1
+ fErrorChar 8 4 10 1
+ fNull 8 4 11 1
+ fRtsControl 8 4 12 2
+ fAbortOnError 8 4 14 1
+ fDummy2 8 4 15 17
+ wReserved 12 2
+ XonLim 14 2
+ XoffLim 16 2
+ ByteSize 18 1
+ Parity 19 1
+ StopBits 20 1
+ XonChar 21 1
+ XoffChar 22 1
+ ErrorChar 23 1
+ EofChar 24 1
+ EvtChar 25 1
+ wReserved1 26 2
+DEBUG_EVENT 176
+ dwDebugEventCode 0 4
+ dwProcessId 4 4
+ dwThreadId 8 4
+ u 16 160
+ u.Exception 16 160
+ u.CreateThread 16 24
+ u.CreateProcessInfo 16 72
+ u.ExitThread 16 4
+ u.ExitProcess 16 4
+ u.LoadDll 16 40
+ u.UnloadDll 16 8
+ u.DebugString 16 16
+ u.RipInfo 16 8
+DECIMAL 16
+ wReserved 0 2
+ scale 2 1
+ sign 3 1
+ signscale 2 2
+ Hi32 4 4
+ Lo32 8 4
+ Mid32 12 4
+ Lo64 8 8
+DEVICE_CAPABILITIES 64
+ Size 0 2
+ Version 2 2
+ DeviceD1 4 4 0 1
+ DeviceD2 4 4 1 1
+ LockSupported 4 4 2 1
+ EjectSupported 4 4 3 1
+ Removable 4 4 4 1
+ DockDevice 4 4 5 1
+ UniqueID 4 4 6 1
+ SilentInstall 4 4 7 1
+ RawDeviceOK 4 4 8 1
+ SurpriseRemovalOK 4 4 9 1
+ WakeFromD0 4 4 10 1
+ WakeFromD1 4 4 11 1
+ WakeFromD2 4 4 12 1
+ WakeFromD3 4 4 13 1
+ HardwareDisabled 4 4 14 1
+ NonDynamic 4 4 15 1
+ WarmEjectSupported 4 4 16 1
+ NoDisplayInUI 4 4 17 1
+ Reserved1 4 4 18 1
+ WakeFromInterrupt 4 4 19 1
+ SecureDevice 4 4 20 1
+ ChildOfVgaEnabledBridge 4 4 21 1
+ DecodeIoOnBoot 4 4 22 1
+ Reserved 4 4 23 9
+ Address 8 4
+ UINumber 12 4
+ DeviceState 16 28
+ SystemWake 44 4
+ DeviceWake 48 4
+ D1Latency 52 4
+ D2Latency 56 4
+ D3Latency 60 4
+DEVICE_DESCRIPTION 64
+ Version 0 4
+ Master 4 1
+ ScatterGather 5 1
+ DemandMode 6 1
+ AutoInitialize 7 1
+ Dma32BitAddresses 8 1
+ IgnoreCount 9 1
+ Reserved1 10 1
+ Dma64BitAddresses 11 1
+ BusNumber 12 4
+ DmaChannel 16 4
+ InterfaceType 20 4
+ DmaWidth 24 4
+ DmaSpeed 28 4
+ MaximumLength 32 4
+ DmaPort 36 4
+ DmaAddressWidth 40 4
+ DmaControllerInstance 44 4
+ DmaRequestLine 48 4
+ DeviceAddress 56 8
+DEVICE_OBJECT 336
+ Type 0 2
+ Size 2 2
+ ReferenceCount 4 4
+ DriverObject 8 8
+ NextDevice 16 8
+ AttachedDevice 24 8
+ CurrentIrp 32 8
+ Timer 40 8
+ Flags 48 4
+ Characteristics 52 4
+ Vpb 56 8
+ DeviceExtension 64 8
+ DeviceType 72 4
+ StackSize 76 1
+ Queue 80 72
+ Queue.ListEntry 80 16
+ Queue.Wcb 80 72
+ AlignmentRequirement 152 4
+ DeviceQueue 160 40
+ Dpc 200 64
+ ActiveThreadCount 264 4
+ SecurityDescriptor 272 8
+ DeviceLock 280 24
+ SectorSize 304 2
+ Spare1 306 2
+ DeviceObjectExtension 312 8
+ Reserved 320 8
+DEVMODEW 220
+ dmDeviceName 0 64
+ dmSpecVersion 64 2
+ dmDriverVersion 66 2
+ dmSize 68 2
+ dmDriverExtra 70 2
+ dmFields 72 4
+ dmOrientation 76 2
+ dmPaperSize 78 2
+ dmPaperLength 80 2
+ dmPaperWidth 82 2
+ dmScale 84 2
+ dmCopies 86 2
+ dmDefaultSource 88 2
+ dmPrintQuality 90 2
+ dmPosition 76 8
+ dmDisplayOrientation 84 4
+ dmDisplayFixedOutput 88 4
+ dmColor 92 2
+ dmDuplex 94 2
+ dmYResolution 96 2
+ dmTTOption 98 2
+ dmCollate 100 2
+ dmFormName 102 64
+ dmLogPixels 166 2
+ dmBitsPerPel 168 4
+ dmPelsWidth 172 4
+ dmPelsHeight 176 4
+ dmDisplayFlags 180 4
+ dmNup 180 4
+ dmDisplayFrequency 184 4
+ dmICMMethod 188 4
+ dmICMIntent 192 4
+ dmMediaType 196 4
+ dmDitherType 200 4
+ dmReserved1 204 4
+ dmReserved2 208 4
+ dmPanningWidth 212 4
+ dmPanningHeight 216 4
+DEVOBJ_EXTENSION 112
+ Type 0 2
+ Size 2 2
+ DeviceObject 8 8
+ PowerFlags 16 4
+ Dope 24 8
+ ExtensionFlags 32 4
+ DeviceNode 40 8
+ AttachedTo 48 8
+ StartIoCount 56 4
+ StartIoKey 60 4
+ StartIoFlags 64 4
+ Vpb 72 8
+ DependencyNode 80 8
+ InterruptContext 88 8
+ InterruptCount 96 4
+ VerifierContext 104 8
+DHPUBKEY 8
+ magic 0 4
+ bitlen 4 4
+DIBSECTION 104
+ dsBm 0 32
+ dsBmih 32 40
+ dsBitfields 72 12
+ dshSection 88 8
+ dsOffset 96 4
+DISK_EXTENT 24
+ DiskNumber 0 4
+ StartingOffset 8 8
+ ExtentLength 16 8
+DISK_GEOMETRY 24
+ Cylinders 0 8
+ MediaType 8 4
+ TracksPerCylinder 12 4
+ SectorsPerTrack 16 4
+ BytesPerSector 20 4
+DISK_GEOMETRY_EX 40
+ Geometry 0 24
+ DiskSize 24 8
+ Data 32 1
+DISPATCHER_CONTEXT 80
+ ControlPc 0 8
+ ImageBase 8 8
+ FunctionEntry 16 8
+ EstablisherFrame 24 8
+ TargetIp 32 8
+ ContextRecord 40 8
+ LanguageHandler 48 8
+ HandlerData 56 8
+ HistoryTable 64 8
+ ScopeIndex 72 4
+ Fill0 76 4
+DISPATCHER_HEADER 24
+ Lock 0 4
+ LockNV 0 4
+ Type 0 1
+ Signalling 1 1
+ Size 2 1
+ Reserved1 3 1
+ TimerType 0 1
+ TimerControlFlags 1 1
+ Absolute 1 1 0 1
+ Wake 1 1 1 1
+ EncodedTolerableDelay 1 1 2 6
+ Hand 2 1
+ TimerMiscFlags 3 1
+ Index 3 1 0 6
+ Inserted 3 1 6 1
+ Expired 3 1 7 1
+ Timer2Type 0 1
+ Timer2Flags 1 1
+ Timer2Inserted 1 1 0 1
+ Timer2Expiring 1 1 1 1
+ Timer2CancelPending 1 1 2 1
+ Timer2SetPending 1 1 3 1
+ Timer2Running 1 1 4 1
+ Timer2Disabled 1 1 5 1
+ Timer2ReservedFlags 1 1 6 2
+ Timer2ComponentId 2 1
+ Timer2RelativeId 3 1
+ QueueType 0 1
+ QueueControlFlags 1 1
+ Abandoned 1 1 0 1
+ DisableIncrement 1 1 1 1
+ QueueReservedControlFlags 1 1 2 6
+ QueueSize 2 1
+ QueueReserved 3 1
+ ThreadType 0 1
+ ThreadReserved 1 1
+ ThreadControlFlags 2 1
+ CycleProfiling 2 1 0 1
+ CounterProfiling 2 1 1 1
+ GroupScheduling 2 1 2 1
+ AffinitySet 2 1 3 1
+ Tagged 2 1 4 1
+ EnergyProfiling 2 1 5 1
+ SchedulerAssist 2 1 6 1
+ ThreadReservedControlFlags 2 1 7 1
+ DebugActive 3 1
+ ActiveDR7 3 1 0 1
+ Instrumented 3 1 1 1
+ Minimal 3 1 2 1
+ Reserved4 3 1 3 2
+ AltSyscall 3 1 5 1
+ Emulation 3 1 6 1
+ Reserved5 3 1 7 1
+ MutantType 0 1
+ MutantSize 1 1
+ DpcActive 2 1
+ MutantReserved 3 1
+ SignalState 4 4
+ WaitListHead 8 16
+DISPLAY_DEVICEW 840
+ cb 0 4
+ DeviceName 4 64
+ DeviceString 68 256
+ StateFlags 324 4
+ DeviceID 328 256
+ DeviceKey 584 256
+DISPPARAMS 24
+ rgvarg 0 8
+ rgdispidNamedArgs 8 8
+ cArgs 16 4
+ cNamedArgs 20 4
+DLGITEMTEMPLATE 18
+ style 0 4
+ dwExtendedStyle 4 4
+ x 8 2
+ y 10 2
+ cx 12 2
+ cy 14 2
+ id 16 2
+DLGTEMPLATE 18
+ style 0 4
+ dwExtendedStyle 4 4
+ cdit 8 2
+ x 10 2
+ y 12 2
+ cx 14 2
+ cy 16 2
+DMA_ADAPTER 16
+ Version 0 2
+ Size 2 2
+ DmaOperations 8 8
+DMA_OPERATIONS 320
+ Size 0 4
+ PutDmaAdapter 8 8
+ AllocateCommonBuffer 16 8
+ FreeCommonBuffer 24 8
+ AllocateAdapterChannel 32 8
+ FlushAdapterBuffers 40 8
+ FreeAdapterChannel 48 8
+ FreeMapRegisters 56 8
+ MapTransfer 64 8
+ GetDmaAlignment 72 8
+ ReadDmaCounter 80 8
+ GetScatterGatherList 88 8
+ PutScatterGatherList 96 8
+ CalculateScatterGatherList 104 8
+ BuildScatterGatherList 112 8
+ BuildMdlFromScatterGatherList 120 8
+ GetDmaAdapterInfo 128 8
+ GetDmaTransferInfo 136 8
+ InitializeDmaTransferContext 144 8
+ AllocateCommonBufferEx 152 8
+ AllocateAdapterChannelEx 160 8
+ ConfigureAdapterChannel 168 8
+ CancelAdapterChannel 176 8
+ MapTransferEx 184 8
+ GetScatterGatherListEx 192 8
+ BuildScatterGatherListEx 200 8
+ FlushAdapterBuffersEx 208 8
+ FreeAdapterObject 216 8
+ CancelMappedTransfer 224 8
+ AllocateDomainCommonBuffer 232 8
+ FlushDmaBuffer 240 8
+ JoinDmaDomain 248 8
+ LeaveDmaDomain 256 8
+ GetDmaDomain 264 8
+ AllocateCommonBufferWithBounds 272 8
+ AllocateCommonBufferVector 280 8
+ GetCommonBufferFromVectorByIndex 288 8
+ FreeCommonBufferFromVector 296 8
+ FreeCommonBufferVector 304 8
+ CreateCommonBufferFromMdl 312 8
+DRAWITEMSTRUCT 64
+ CtlType 0 4
+ CtlID 4 4
+ itemID 8 4
+ itemAction 12 4
+ itemState 16 4
+ hwndItem 24 8
+ hDC 32 8
+ rcItem 40 16
+ itemData 56 8
+DRIVER_EXTENSION 40
+ DriverObject 0 8
+ AddDevice 8 8
+ Count 16 4
+ ServiceKeyName 24 16
+DRIVER_OBJECT 336
+ Type 0 2
+ Size 2 2
+ DeviceObject 8 8
+ Flags 16 4
+ DriverStart 24 8
+ DriverSize 32 4
+ DriverSection 40 8
+ DriverExtension 48 8
+ DriverName 56 16
+ HardwareDatabase 72 8
+ FastIoDispatch 80 8
+ DriverInit 88 8
+ DriverStartIo 96 8
+ DriverUnload 104 8
+ MajorFunction 112 224
+DRIVE_LAYOUT_INFORMATION_EX 192
+ PartitionStyle 0 4
+ PartitionCount 4 4
+ Mbr 8 8
+ Gpt 8 40
+ PartitionEntry 48 144
+DRIVE_LAYOUT_INFORMATION_GPT 40
+ DiskId 0 16
+ StartingUsableOffset 16 8
+ UsableLength 24 8
+ MaxPartitionCount 32 4
+DRIVE_LAYOUT_INFORMATION_MBR 8
+ Signature 0 4
+ CheckSum 4 4
+DROPFILES 20
+ pFiles 0 4
+ pt 4 8
+ fNC 12 4
+ fWide 16 4
+DSSSEED 24
+ counter 0 4
+ seed 4 20
+DVTARGETDEVICE 16
+ tdSize 0 4
+ tdDriverNameOffset 4 2
+ tdDeviceNameOffset 6 2
+ tdPortNameOffset 8 2
+ tdExtDevmodeOffset 10 2
+ tdData 12 1
+DYNAMIC_TIME_ZONE_INFORMATION 432
+ Bias 0 4
+ StandardName 4 64
+ StandardDate 68 16
+ StandardBias 84 4
+ DaylightName 88 64
+ DaylightDate 152 16
+ DaylightBias 168 4
+ TimeZoneKeyName 172 256
+ DynamicDaylightTimeDisabled 428 1
+DelayLoadInfo 72
+ cb 0 4
+ pidd 8 8
+ ppfn 16 8
+ szDll 24 8
+ dlp 32 16
+ hmodCur 48 8
+ pfnCur 56 8
+ dwLastError 64 4
+DelayLoadProc 16
+ fImportByName 0 4
+ szProcName 8 8
+ dwOrdinal 8 4
+ELEMDESC 32
+ tdesc 0 16
+ idldesc 16 16
+ paramdesc 16 16
+ENABLE_TRACE_PARAMETERS 48
+ Version 0 4
+ EnableProperty 4 4
+ ControlFlags 8 4
+ SourceId 12 16
+ EnableFilterDesc 32 8
+ FilterDescCount 40 4
+ENCLAVE_CREATE_INFO_VBS 36
+ Flags 0 4
+ OwnerID 4 32
+ENHMETAHEADER 108
+ iType 0 4
+ nSize 4 4
+ rclBounds 8 16
+ rclFrame 24 16
+ dSignature 40 4
+ nVersion 44 4
+ nBytes 48 4
+ nRecords 52 4
+ nHandles 56 2
+ sReserved 58 2
+ nDescription 60 4
+ offDescription 64 4
+ nPalEntries 68 4
+ szlDevice 72 8
+ szlMillimeters 80 8
+ cbPixelFormat 88 4
+ offPixelFormat 92 4
+ bOpenGL 96 4
+ szlMicrometers 100 8
+ENUM_SERVICE_STATUSW 48
+ lpServiceName 0 8
+ lpDisplayName 8 8
+ ServiceStatus 16 28
+ENUM_SERVICE_STATUS_PROCESSW 56
+ lpServiceName 0 8
+ lpDisplayName 8 8
+ ServiceStatusProcess 16 36
+ERESOURCE 104
+ SystemResourcesList 0 16
+ OwnerTable 16 8
+ ActiveCount 24 2
+ Flag 26 1
+ WaiterPriority 27 1
+ SharedWaiters 32 8
+ ExclusiveWaiters 40 8
+ OwnerEntry 48 16
+ ActiveEntries 64 4
+ ContentionCount 68 4
+ NumberOfSharedWaiters 72 4
+ NumberOfExclusiveWaiters 76 4
+ MiscFlags 80 1
+ Reserved1 81 3
+ ResourceTimeoutCount 84 4
+ Address 88 8
+ CreatorBackTraceIndex 88 8
+ SpinLock 96 8
+ETW_BUFFER_CONTEXT 4
+ ProcessorNumber 0 1
+ Alignment 1 1
+ ProcessorIndex 0 2
+ LoggerId 2 2
+EVENTLOGRECORD 56
+ Length 0 4
+ Reserved 4 4
+ RecordNumber 8 4
+ TimeGenerated 12 4
+ TimeWritten 16 4
+ EventID 20 4
+ EventType 24 2
+ NumStrings 26 2
+ EventCategory 28 2
+ ReservedFlags 30 2
+ ClosingRecordNumber 32 4
+ StringOffset 36 4
+ UserSidLength 40 4
+ UserSidOffset 44 4
+ DataLength 48 4
+ DataOffset 52 4
+EVENTMSG 24
+ message 0 4
+ paramL 4 4
+ paramH 8 4
+ time 12 4
+ hwnd 16 8
+EVENT_DATA_DESCRIPTOR 16
+ Ptr 0 8
+ Size 8 4
+ Reserved 12 4
+ Type 12 1
+ Reserved1 13 1
+ Reserved2 14 2
+EVENT_DESCRIPTOR 16
+ Id 0 2
+ Version 2 1
+ Channel 3 1
+ Level 4 1
+ Opcode 5 1
+ Task 6 2
+ Keyword 8 8
+EVENT_FILTER_DESCRIPTOR 16
+ Ptr 0 8
+ Size 8 4
+ Type 12 4
+EVENT_HEADER 80
+ Size 0 2
+ HeaderType 2 2
+ Flags 4 2
+ EventProperty 6 2
+ ThreadId 8 4
+ ProcessId 12 4
+ TimeStamp 16 8
+ ProviderId 24 16
+ EventDescriptor 40 16
+ KernelTime 56 4
+ UserTime 60 4
+ ProcessorTime 56 8
+ ActivityId 64 16
+EVENT_HEADER_EXTENDED_DATA_ITEM 16
+ Reserved1 0 2
+ ExtType 2 2
+ Linkage 4 2 0 1
+ Reserved2 4 2 1 15
+ DataSize 6 2
+ DataPtr 8 8
+EVENT_RECORD 112
+ EventHeader 0 80
+ BufferContext 80 4
+ ExtendedDataCount 84 2
+ UserDataLength 86 2
+ ExtendedData 88 8
+ UserData 96 8
+ UserContext 104 8
+EVENT_TRACE 88
+ Header 0 48
+ InstanceId 48 4
+ ParentInstanceId 52 4
+ ParentGuid 56 16
+ MofData 72 8
+ MofLength 80 4
+ ClientContext 84 4
+ BufferContext 84 4
+EVENT_TRACE_HEADER 48
+ Size 0 2
+ FieldTypeFlags 2 2
+ HeaderType 2 1
+ MarkerFlags 3 1
+ Version 4 4
+ Class 4 4
+ Class.Type 4 1
+ Class.Level 5 1
+ Class.Version 6 2
+ ThreadId 8 4
+ ProcessId 12 4
+ TimeStamp 16 8
+ Guid 24 16
+ GuidPtr 24 8
+ KernelTime 40 4
+ UserTime 44 4
+ ProcessorTime 40 8
+ ClientContext 40 4
+ Flags 44 4
+EVENT_TRACE_LOGFILEW 448
+ LogFileName 0 8
+ LoggerName 8 8
+ CurrentTime 16 8
+ BuffersRead 24 4
+ LogFileMode 28 4
+ ProcessTraceMode 28 4
+ CurrentEvent 32 88
+ LogfileHeader 120 280
+ BufferCallback 400 8
+ BufferSize 408 4
+ Filled 412 4
+ EventsLost 416 4
+ EventCallback 424 8
+ EventRecordCallback 424 8
+ IsKernelTrace 432 4
+ Context 440 8
+EVENT_TRACE_PROPERTIES 120
+ Wnode 0 48
+ BufferSize 48 4
+ MinimumBuffers 52 4
+ MaximumBuffers 56 4
+ MaximumFileSize 60 4
+ LogFileMode 64 4
+ FlushTimer 68 4
+ EnableFlags 72 4
+ AgeLimit 76 4
+ FlushThreshold 76 4
+ NumberOfBuffers 80 4
+ FreeBuffers 84 4
+ EventsLost 88 4
+ BuffersWritten 92 4
+ LogBuffersLost 96 4
+ RealTimeBuffersLost 100 4
+ LoggerThreadId 104 8
+ LogFileNameOffset 112 4
+ LoggerNameOffset 116 4
+EXCEPINFO 64
+ wCode 0 2
+ wReserved 2 2
+ bstrSource 8 8
+ bstrDescription 16 8
+ bstrHelpFile 24 8
+ dwHelpContext 32 4
+ pvReserved 40 8
+ pfnDeferredFillIn 48 8
+ scode 56 4
+EXCEPTION_DEBUG_INFO 160
+ ExceptionRecord 0 152
+ dwFirstChance 152 4
+EXCEPTION_POINTERS 16
+ ExceptionRecord 0 8
+ ContextRecord 8 8
+EXCEPTION_RECORD 152
+ ExceptionCode 0 4
+ ExceptionFlags 4 4
+ ExceptionRecord 8 8
+ ExceptionAddress 16 8
+ NumberParameters 24 4
+ ExceptionInformation 32 120
+EXCEPTION_RECORD32 80
+ ExceptionCode 0 4
+ ExceptionFlags 4 4
+ ExceptionRecord 8 4
+ ExceptionAddress 12 4
+ NumberParameters 16 4
+ ExceptionInformation 20 60
+EXCEPTION_RECORD64 152
+ ExceptionCode 0 4
+ ExceptionFlags 4 4
+ ExceptionRecord 8 8
+ ExceptionAddress 16 8
+ NumberParameters 24 4
+ __unusedAlignment 28 4
+ ExceptionInformation 32 120
+EXCEPTION_REGISTRATION_RECORD 16
+ Next 0 8
+ Handler 8 8
+EXIT_PROCESS_DEBUG_INFO 4
+ dwExitCode 0 4
+EXIT_THREAD_DEBUG_INFO 4
+ dwExitCode 0 4
+EXPLICIT_ACCESS_W 48
+ grfAccessPermissions 0 4
+ grfAccessMode 4 4
+ grfInheritance 8 4
+ Trustee 16 32
+EX_RUNDOWN_REF 8
+ Count 0 8
+ Ptr 0 8
+FAST_IO_DISPATCH 224
+ SizeOfFastIoDispatch 0 4
+ FastIoCheckIfPossible 8 8
+ FastIoRead 16 8
+ FastIoWrite 24 8
+ FastIoQueryBasicInfo 32 8
+ FastIoQueryStandardInfo 40 8
+ FastIoLock 48 8
+ FastIoUnlockSingle 56 8
+ FastIoUnlockAll 64 8
+ FastIoUnlockAllByKey 72 8
+ FastIoDeviceControl 80 8
+ AcquireFileForNtCreateSection 88 8
+ ReleaseFileForNtCreateSection 96 8
+ FastIoDetachDevice 104 8
+ FastIoQueryNetworkOpenInfo 112 8
+ AcquireForModWrite 120 8
+ MdlRead 128 8
+ MdlReadComplete 136 8
+ PrepareMdlWrite 144 8
+ MdlWriteComplete 152 8
+ FastIoReadCompressed 160 8
+ FastIoWriteCompressed 168 8
+ MdlReadCompleteCompressed 176 8
+ MdlWriteCompleteCompressed 184 8
+ FastIoQueryOpen 192 8
+ ReleaseForModWrite 200 8
+ AcquireForCcFlush 208 8
+ ReleaseForCcFlush 216 8
+FAST_MUTEX 56
+ Count 0 4
+ Owner 8 8
+ Contention 16 4
+ Event 24 24
+ OldIrql 48 4
+FD_SET 520
+ fd_count 0 4
+ fd_array 8 512
+FILETIME 8
+ dwLowDateTime 0 4
+ dwHighDateTime 4 4
+FILE_ACCESS_INFORMATION 4
+ AccessFlags 0 4
+FILE_ALIGNMENT_INFORMATION 4
+ AlignmentRequirement 0 4
+FILE_ALLOCATION_INFORMATION 8
+ AllocationSize 0 8
+FILE_ALL_INFORMATION 104
+ BasicInformation 0 40
+ StandardInformation 40 24
+ InternalInformation 64 8
+ EaInformation 72 4
+ AccessInformation 76 4
+ PositionInformation 80 8
+ ModeInformation 88 4
+ AlignmentInformation 92 4
+ NameInformation 96 8
+FILE_BASIC_INFO 40
+ CreationTime 0 8
+ LastAccessTime 8 8
+ LastWriteTime 16 8
+ ChangeTime 24 8
+ FileAttributes 32 4
+FILE_BASIC_INFORMATION 40
+ CreationTime 0 8
+ LastAccessTime 8 8
+ LastWriteTime 16 8
+ ChangeTime 24 8
+ FileAttributes 32 4
+FILE_BOTH_DIR_INFORMATION 96
+ NextEntryOffset 0 4
+ FileIndex 4 4
+ CreationTime 8 8
+ LastAccessTime 16 8
+ LastWriteTime 24 8
+ ChangeTime 32 8
+ EndOfFile 40 8
+ AllocationSize 48 8
+ FileAttributes 56 4
+ FileNameLength 60 4
+ EaSize 64 4
+ ShortNameLength 68 1
+ ShortName 70 24
+ FileName 94 2
+FILE_COMPLETION_INFORMATION 16
+ Port 0 8
+ Key 8 8
+FILE_DIRECTORY_INFORMATION 72
+ NextEntryOffset 0 4
+ FileIndex 4 4
+ CreationTime 8 8
+ LastAccessTime 16 8
+ LastWriteTime 24 8
+ ChangeTime 32 8
+ EndOfFile 40 8
+ AllocationSize 48 8
+ FileAttributes 56 4
+ FileNameLength 60 4
+ FileName 64 2
+FILE_DISPOSITION_INFO 1
+ DeleteFileA 0 1
+FILE_DISPOSITION_INFORMATION 1
+ DeleteFile 0 1
+FILE_DISPOSITION_INFORMATION_EX 4
+ Flags 0 4
+FILE_EA_INFORMATION 4
+ EaSize 0 4
+FILE_END_OF_FILE_INFORMATION 8
+ EndOfFile 0 8
+FILE_FS_ATTRIBUTE_INFORMATION 16
+ FileSystemAttributes 0 4
+ MaximumComponentNameLength 4 4
+ FileSystemNameLength 8 4
+ FileSystemName 12 2
+FILE_FS_DEVICE_INFORMATION 8
+ DeviceType 0 4
+ Characteristics 4 4
+FILE_FS_FULL_SIZE_INFORMATION 32
+ TotalAllocationUnits 0 8
+ CallerAvailableAllocationUnits 8 8
+ ActualAvailableAllocationUnits 16 8
+ SectorsPerAllocationUnit 24 4
+ BytesPerSector 28 4
+FILE_FS_SIZE_INFORMATION 24
+ TotalAllocationUnits 0 8
+ AvailableAllocationUnits 8 8
+ SectorsPerAllocationUnit 16 4
+ BytesPerSector 20 4
+FILE_FS_VOLUME_INFORMATION 24
+ VolumeCreationTime 0 8
+ VolumeSerialNumber 8 4
+ VolumeLabelLength 12 4
+ SupportsObjects 16 1
+ VolumeLabel 18 2
+FILE_FULL_DIR_INFORMATION 72
+ NextEntryOffset 0 4
+ FileIndex 4 4
+ CreationTime 8 8
+ LastAccessTime 16 8
+ LastWriteTime 24 8
+ ChangeTime 32 8
+ EndOfFile 40 8
+ AllocationSize 48 8
+ FileAttributes 56 4
+ FileNameLength 60 4
+ EaSize 64 4
+ FileName 68 2
+FILE_FULL_EA_INFORMATION 12
+ NextEntryOffset 0 4
+ Flags 4 1
+ EaNameLength 5 1
+ EaValueLength 6 2
+ EaName 8 1
+FILE_GET_EA_INFORMATION 8
+ NextEntryOffset 0 4
+ EaNameLength 4 1
+ EaName 5 1
+FILE_ID_128 16
+ Identifier 0 16
+FILE_ID_BOTH_DIR_INFO 112
+ NextEntryOffset 0 4
+ FileIndex 4 4
+ CreationTime 8 8
+ LastAccessTime 16 8
+ LastWriteTime 24 8
+ ChangeTime 32 8
+ EndOfFile 40 8
+ AllocationSize 48 8
+ FileAttributes 56 4
+ FileNameLength 60 4
+ EaSize 64 4
+ ShortNameLength 68 1
+ ShortName 70 24
+ FileId 96 8
+ FileName 104 2
+FILE_ID_BOTH_DIR_INFORMATION 112
+ NextEntryOffset 0 4
+ FileIndex 4 4
+ CreationTime 8 8
+ LastAccessTime 16 8
+ LastWriteTime 24 8
+ ChangeTime 32 8
+ EndOfFile 40 8
+ AllocationSize 48 8
+ FileAttributes 56 4
+ FileNameLength 60 4
+ EaSize 64 4
+ ShortNameLength 68 1
+ ShortName 70 24
+ FileId 96 8
+ FileName 104 2
+FILE_ID_FULL_DIR_INFORMATION 88
+ NextEntryOffset 0 4
+ FileIndex 4 4
+ CreationTime 8 8
+ LastAccessTime 16 8
+ LastWriteTime 24 8
+ ChangeTime 32 8
+ EndOfFile 40 8
+ AllocationSize 48 8
+ FileAttributes 56 4
+ FileNameLength 60 4
+ EaSize 64 4
+ FileId 72 8
+ FileName 80 2
+FILE_ID_INFO 24
+ VolumeSerialNumber 0 8
+ FileId 8 16
+FILE_INTERNAL_INFORMATION 8
+ IndexNumber 0 8
+FILE_LINK_INFORMATION 24
+ ReplaceIfExists 0 1
+ Flags 0 4
+ RootDirectory 8 8
+ FileNameLength 16 4
+ FileName 20 2
+FILE_LOCK 96
+ CompleteLockIrpRoutine 0 8
+ UnlockRoutine 8 8
+ FastIoIsQuestionable 16 1
+ SpareC 17 3
+ LockInformation 24 8
+ LastReturnedLockInfo 32 48
+ LastReturnedLock 80 8
+ LockRequestsInProgress 88 4
+FILE_LOCK_INFO 48
+ StartingByte 0 8
+ Length 8 8
+ ExclusiveLock 16 1
+ Key 20 4
+ FileObject 24 8
+ ProcessId 32 8
+ EndingByte 40 8
+FILE_MODE_INFORMATION 4
+ Mode 0 4
+FILE_NAMES_INFORMATION 16
+ NextEntryOffset 0 4
+ FileIndex 4 4
+ FileNameLength 8 4
+ FileName 12 2
+FILE_NAME_INFO 8
+ FileNameLength 0 4
+ FileName 4 2
+FILE_NAME_INFORMATION 8
+ FileNameLength 0 4
+ FileName 4 2
+FILE_NETWORK_OPEN_INFORMATION 56
+ CreationTime 0 8
+ LastAccessTime 8 8
+ LastWriteTime 16 8
+ ChangeTime 24 8
+ AllocationSize 32 8
+ EndOfFile 40 8
+ FileAttributes 48 4
+FILE_NOTIFY_INFORMATION 16
+ NextEntryOffset 0 4
+ Action 4 4
+ FileNameLength 8 4
+ FileName 12 2
+FILE_OBJECT 216
+ Type 0 2
+ Size 2 2
+ DeviceObject 8 8
+ Vpb 16 8
+ FsContext 24 8
+ FsContext2 32 8
+ SectionObjectPointer 40 8
+ PrivateCacheMap 48 8
+ FinalStatus 56 4
+ RelatedFileObject 64 8
+ LockOperation 72 1
+ DeletePending 73 1
+ ReadAccess 74 1
+ WriteAccess 75 1
+ DeleteAccess 76 1
+ SharedRead 77 1
+ SharedWrite 78 1
+ SharedDelete 79 1
+ Flags 80 4
+ FileName 88 16
+ CurrentByteOffset 104 8
+ Waiters 112 4
+ Busy 116 4
+ LastLock 120 8
+ Lock 128 24
+ Event 152 24
+ CompletionContext 176 8
+ IrpListLock 184 8
+ IrpList 192 16
+ FileObjectExtension 208 8
+FILE_PIPE_INFORMATION 8
+ ReadMode 0 4
+ CompletionMode 4 4
+FILE_PIPE_LOCAL_INFORMATION 40
+ NamedPipeType 0 4
+ NamedPipeConfiguration 4 4
+ MaximumInstances 8 4
+ CurrentInstances 12 4
+ InboundQuota 16 4
+ ReadDataAvailable 20 4
+ OutboundQuota 24 4
+ WriteQuotaAvailable 28 4
+ NamedPipeState 32 4
+ NamedPipeEnd 36 4
+FILE_POSITION_INFORMATION 8
+ CurrentByteOffset 0 8
+FILE_RENAME_INFO 24
+ ReplaceIfExists 0 1
+ Flags 0 4
+ RootDirectory 8 8
+ FileNameLength 16 4
+ FileName 20 2
+FILE_RENAME_INFORMATION 24
+ ReplaceIfExists 0 1
+ Flags 0 4
+ RootDirectory 8 8
+ FileNameLength 16 4
+ FileName 20 2
+FILE_STANDARD_INFO 24
+ AllocationSize 0 8
+ EndOfFile 8 8
+ NumberOfLinks 16 4
+ DeletePending 20 1
+ Directory 21 1
+FILE_STANDARD_INFORMATION 24
+ AllocationSize 0 8
+ EndOfFile 8 8
+ NumberOfLinks 16 4
+ DeletePending 20 1
+ Directory 21 1
+FILE_STREAM_INFO 32
+ NextEntryOffset 0 4
+ StreamNameLength 4 4
+ StreamSize 8 8
+ StreamAllocationSize 16 8
+ StreamName 24 2
+FILE_STREAM_INFORMATION 32
+ NextEntryOffset 0 4
+ StreamNameLength 4 4
+ StreamSize 8 8
+ StreamAllocationSize 16 8
+ StreamName 24 2
+FIXED_INFO_W2KSP1 600
+ HostName 0 132
+ DomainName 132 132
+ CurrentDnsServer 264 8
+ DnsServerList 272 48
+ NodeType 320 4
+ ScopeId 324 260
+ EnableRouting 584 4
+ EnableProxy 588 4
+ EnableDns 592 4
+FOCUS_EVENT_RECORD 4
+ bSetFocus 0 4
+FORMATETC 32
+ cfFormat 0 2
+ ptd 8 8
+ dwAspect 16 4
+ lindex 20 4
+ tymed 24 4
+FPO_DATA 16
+ ulOffStart 0 4
+ cbProcSize 4 4
+ cdwLocals 8 4
+ cdwParams 12 2
+ cbProlog 14 2 0 8
+ cbRegs 14 2 8 3
+ fHasSEH 14 2 11 1
+ fUseBP 14 2 12 1
+ reserved 14 2 13 1
+ cbFrame 14 2 14 2
+FSRTL_ADVANCED_FCB_HEADER 120
+ NodeTypeCode 0 2
+ NodeByteSize 2 2
+ Flags 4 1
+ IsFastIoPossible 5 1
+ Flags2 6 1
+ Reserved 7 1 0 4
+ Version 7 1 4 4
+ Resource 8 8
+ PagingIoResource 16 8
+ AllocationSize 24 8
+ FileSize 32 8
+ ValidDataLength 40 8
+ FastMutex 48 8
+ FilterContexts 56 16
+ PushLock 72 8
+ FileContextSupportPointer 80 8
+ Oplock 88 8
+ ReservedForRemote 88 8
+ AePushLock 96 8
+ BypassIoOpenCount 104 4
+ ReservedContext 112 8
+FSRTL_COMMON_FCB_HEADER 48
+ NodeTypeCode 0 2
+ NodeByteSize 2 2
+ Flags 4 1
+ IsFastIoPossible 5 1
+ Flags2 6 1
+ Reserved 7 1 0 4
+ Version 7 1 4 4
+ Resource 8 8
+ PagingIoResource 16 8
+ AllocationSize 24 8
+ FileSize 32 8
+ ValidDataLength 40 8
+FUNCDESC 88
+ memid 0 4
+ lprgscode 8 8
+ lprgelemdescParam 16 8
+ funckind 24 4
+ invkind 28 4
+ callconv 32 4
+ cParams 36 2
+ cParamsOpt 38 2
+ oVft 40 2
+ cScodes 42 2
+ elemdescFunc 48 32
+ wFuncFlags 80 2
+~GDI_TEB_BATCH 1256
+ Offset 0 4 0 31
+ HasRenderingCommand 0 4 31 1
+ HDC 8 8
+ Buffer 16 1240
+GENERAL_LOOKASIDE 128
+ ListHead 0 16
+ SingleListHead 0 8
+ Depth 16 2
+ MaximumDepth 18 2
+ TotalAllocates 20 4
+ AllocateMisses 24 4
+ AllocateHits 24 4
+ TotalFrees 28 4
+ FreeMisses 32 4
+ FreeHits 32 4
+ Type 36 4
+ Tag 40 4
+ Size 44 4
+ AllocateEx 48 8
+ Allocate 48 8
+ FreeEx 56 8
+ Free 56 8
+ ListEntry 64 16
+ LastTotalAllocates 80 4
+ LastAllocateMisses 84 4
+ LastAllocateHits 84 4
+ Future 88 8
+GENERAL_LOOKASIDE_POOL 96
+ ListHead 0 16
+ SingleListHead 0 8
+ Depth 16 2
+ MaximumDepth 18 2
+ TotalAllocates 20 4
+ AllocateMisses 24 4
+ AllocateHits 24 4
+ TotalFrees 28 4
+ FreeMisses 32 4
+ FreeHits 32 4
+ Type 36 4
+ Tag 40 4
+ Size 44 4
+ AllocateEx 48 8
+ Allocate 48 8
+ FreeEx 56 8
+ Free 56 8
+ ListEntry 64 16
+ LastTotalAllocates 80 4
+ LastAllocateMisses 84 4
+ LastAllocateHits 84 4
+ Future 88 8
+GENERIC_BINDING_ROUTINE_PAIR 16
+ pfnBind 0 8
+ pfnUnbind 8 8
+GENERIC_MAPPING 16
+ GenericRead 0 4
+ GenericWrite 4 4
+ GenericExecute 8 4
+ GenericAll 12 4
+GET_LENGTH_INFORMATION 8
+ Length 0 8
+GLYPHMETRICS 20
+ gmBlackBoxX 0 4
+ gmBlackBoxY 4 4
+ gmptGlyphOrigin 8 8
+ gmCellIncX 16 2
+ gmCellIncY 18 2
+GROUP_AFFINITY 16
+ Mask 0 8
+ Group 8 2
+ Reserved 10 6
+GROUP_RELATIONSHIP 72
+ MaximumGroupCount 0 2
+ ActiveGroupCount 2 2
+ Reserved 4 20
+ GroupInfo 24 48
+GUITHREADINFO 72
+ cbSize 0 4
+ flags 4 4
+ hwndActive 8 8
+ hwndFocus 16 8
+ hwndCapture 24 8
+ hwndMenuOwner 32 8
+ hwndMoveSize 40 8
+ hwndCaret 48 8
+ rcCaret 56 16
+HARDWAREINPUT 8
+ uMsg 0 4
+ wParamL 4 2
+ wParamH 6 2
+~HBASE_BLOCK 4096
+ Signature 0 4
+ Sequence1 4 4
+ Sequence2 8 4
+ TimeStamp 12 8
+ Major 20 4
+ Minor 24 4
+ Type 28 4
+ Format 32 4
+ RootCell 36 4
+ Length 40 4
+ Cluster 44 4
+ FileName 48 64
+ RmId 112 16
+ LogId 128 16
+ Flags 144 4
+ TmId 148 16
+ GuidSignature 164 4
+ LastReorganizeTime 168 8
+ Reserved1 176 332
+ CheckSum 508 4
+ Reserved2 512 3528
+ ThawTmId 4040 16
+ ThawRmId 4056 16
+ ThawLogId 4072 16
+ BootType 4088 4
+ BootRecover 4092 4
+~HBIN 32
+ Signature 0 4
+ FileOffset 4 4
+ Size 8 4
+ Reserved1 12 8
+ TimeStamp 20 8
+ Spare 28 4
+~HEAP 704
+ Segment 0 112
+ Entry 0 16
+ SegmentSignature 16 4
+ SegmentFlags 20 4
+ SegmentListEntry 24 16
+ Heap 40 8
+ BaseAddress 48 8
+ NumberOfPages 56 4
+ FirstEntry 64 8
+ LastValidEntry 72 8
+ NumberOfUnCommittedPages 80 4
+ NumberOfUnCommittedRanges 84 4
+ SegmentAllocatorBackTraceIndex 88 2
+ Reserved 90 2
+ UCRSegmentList 96 16
+ Flags 112 4
+ ForceFlags 116 4
+ CompatibilityFlags 120 4
+ EncodeFlagMask 124 4
+ Encoding 128 16
+ Interceptor 144 4
+ VirtualMemoryThreshold 148 4
+ Signature 152 4
+ SegmentReserve 160 8
+ SegmentCommit 168 8
+ DeCommitFreeBlockThreshold 176 8
+ DeCommitTotalFreeThreshold 184 8
+ TotalFreeSize 192 8
+ MaximumAllocationSize 200 8
+ ProcessHeapsListIndex 208 2
+ HeaderValidateLength 210 2
+ HeaderValidateCopy 216 8
+ NextAvailableTagIndex 224 2
+ MaximumTagIndex 226 2
+ TagEntries 232 8
+ UCRList 240 16
+ AlignRound 256 8
+ AlignMask 264 8
+ VirtualAllocdBlocks 272 16
+ SegmentList 288 16
+ AllocatorBackTraceIndex 304 2
+ NonDedicatedListLength 308 4
+ BlocksIndex 312 8
+ UCRIndex 320 8
+ PseudoTagEntries 328 8
+ FreeLists 336 16
+ LockVariable 352 8
+ CommitRoutine 360 8
+ StackTraceInitVar 368 8
+ CommitLimitData 376 32
+ FrontEndHeap 408 8
+ FrontHeapLockCount 416 2
+ FrontEndHeapType 418 1
+ RequestedFrontEndHeapType 419 1
+ FrontEndHeapUsageData 424 8
+ FrontEndHeapMaximumIndex 432 2
+ FrontEndHeapStatusBitmap 434 129
+ Counters 568 120
+ TuningParameters 688 16
+HEAPENTRY32 56
+ dwSize 0 8
+ hHandle 8 8
+ dwAddress 16 8
+ dwBlockSize 24 8
+ dwFlags 32 4
+ dwLockCount 36 4
+ dwResvd 40 4
+ th32ProcessID 44 4
+ th32HeapID 48 8
+HEAPLIST32 32
+ dwSize 0 8
+ th32ProcessID 8 4
+ th32HeapID 16 8
+ dwFlags 24 4
+~HEAP_COUNTERS 120
+ TotalMemoryReserved 0 8
+ TotalMemoryCommitted 8 8
+ TotalMemoryLargeUCR 16 8
+ TotalSizeInVirtualBlocks 24 8
+ TotalSegments 32 4
+ TotalUCRs 36 4
+ CommittOps 40 4
+ DeCommitOps 44 4
+ LockAcquires 48 4
+ LockCollisions 52 4
+ CommitRate 56 4
+ DecommittRate 60 4
+ CommitFailures 64 4
+ InBlockCommitFailures 68 4
+ PollIntervalCounter 72 4
+ DecommitsSinceLastCheck 76 4
+ HeapPollInterval 80 4
+ AllocAndFreeOps 84 4
+ AllocationIndicesActive 88 4
+ InBlockDeccommits 92 4
+ InBlockDeccomitSize 96 8
+ HighWatermarkSize 104 8
+ LastPolledSize 112 8
+~HEAP_ENTRY 16
+ UnpackedEntry 0 16
+ PreviousBlockPrivateData 0 8
+ Size 8 2
+ Flags 10 1
+ SmallTagIndex 11 1
+ SubSegmentCode 8 4
+ PreviousSize 12 2
+ SegmentOffset 14 1
+ LFHFlags 14 1
+ UnusedBytes 15 1
+ CompactHeader 8 8
+ ExtendedEntry 0 16
+ Reserved 0 8
+ FunctionIndex 8 2
+ ContextValue 10 2
+ InterceptorValue 8 4
+ UnusedBytesLength 12 2
+ EntryOffset 14 1
+ ExtendedBlockSignature 15 1
+ ReservedForAlignment 0 8
+ Code1 8 4
+ Code2 12 2
+ Code3 14 1
+ Code4 15 1
+ Code234 12 4
+ AgregateCode 8 8
+~HEAP_FREE_ENTRY 32
+ HeapEntry 0 16
+ UnpackedEntry 0 16
+ PreviousBlockPrivateData 0 8
+ Size 8 2
+ Flags 10 1
+ SmallTagIndex 11 1
+ SubSegmentCode 8 4
+ PreviousSize 12 2
+ SegmentOffset 14 1
+ LFHFlags 14 1
+ UnusedBytes 15 1
+ CompactHeader 8 8
+ ExtendedEntry 0 16
+ Reserved 0 8
+ FunctionIndex 8 2
+ ContextValue 10 2
+ InterceptorValue 8 4
+ UnusedBytesLength 12 2
+ EntryOffset 14 1
+ ExtendedBlockSignature 15 1
+ ReservedForAlignment 0 8
+ Code1 8 4
+ Code2 12 2
+ Code3 14 1
+ Code4 15 1
+ Code234 12 4
+ AgregateCode 8 8
+ FreeList 16 16
+~HEAP_SEGMENT 112
+ Entry 0 16
+ SegmentSignature 16 4
+ SegmentFlags 20 4
+ SegmentListEntry 24 16
+ Heap 40 8
+ BaseAddress 48 8
+ NumberOfPages 56 4
+ FirstEntry 64 8
+ LastValidEntry 72 8
+ NumberOfUnCommittedPages 80 4
+ NumberOfUnCommittedRanges 84 4
+ SegmentAllocatorBackTraceIndex 88 2
+ Reserved 90 2
+ UCRSegmentList 96 16
+~HEAP_TUNING_PARAMETERS 16
+ CommittThresholdShift 0 4
+ MaxPreCommittThreshold 8 8
+HMAC_INFO 40
+ HashAlgid 0 4
+ pbInnerString 8 8
+ cbInnerString 16 4
+ pbOuterString 24 8
+ cbOuterString 32 4
+HOSTENT 32
+ h_name 0 8
+ h_aliases 8 8
+ h_addrtype 16 2
+ h_length 18 2
+ h_addr_list 24 8
+ICONINFO 32
+ fIcon 0 4
+ xHotspot 4 4
+ yHotspot 8 4
+ hbmMask 16 8
+ hbmColor 24 8
+ICONINFOEXW 1080
+ cbSize 0 4
+ fIcon 4 4
+ xHotspot 8 4
+ yHotspot 12 4
+ hbmMask 16 8
+ hbmColor 24 8
+ wResID 32 2
+ szModName 34 520
+ szResName 554 520
+IClassFactoryVtbl 40
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ CreateInstance 24 8
+ LockServer 32 8
+IConnectionPointContainerVtbl 40
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ EnumConnectionPoints 24 8
+ FindConnectionPoint 32 8
+IConnectionPointVtbl 64
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ GetConnectionInterface 24 8
+ GetConnectionPointContainer 32 8
+ Advise 40 8
+ Unadvise 48 8
+ EnumConnections 56 8
+IContextMenuVtbl 48
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ QueryContextMenu 24 8
+ InvokeCommand 32 8
+ GetCommandString 40 8
+IDLDESC 16
+ dwReserved 0 8
+ wIDLFlags 8 2
+IDataObjectVtbl 96
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ GetData 24 8
+ GetDataHere 32 8
+ QueryGetData 40 8
+ GetCanonicalFormatEtc 48 8
+ SetData 56 8
+ EnumFormatEtc 64 8
+ DAdvise 72 8
+ DUnadvise 80 8
+ EnumDAdvise 88 8
+IDispatchVtbl 56
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ GetTypeInfoCount 24 8
+ GetTypeInfo 32 8
+ GetIDsOfNames 40 8
+ Invoke 48 8
+IDropTargetVtbl 56
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ DragEnter 24 8
+ DragOver 32 8
+ DragLeave 40 8
+ Drop 48 8
+IEnumVARIANTVtbl 56
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ Next 24 8
+ Skip 32 8
+ Reset 40 8
+ Clone 48 8
+IErrorInfoVtbl 64
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ GetGUID 24 8
+ GetSource 32 8
+ GetDescription 40 8
+ GetHelpFile 48 8
+ GetHelpContext 56 8
+IMAGEHLP_LINE64 40
+ SizeOfStruct 0 4
+ Key 8 8
+ LineNumber 16 4
+ FileName 24 8
+ Address 32 8
+IMAGEHLP_MODULE64 1680
+ SizeOfStruct 0 4
+ BaseOfImage 8 8
+ ImageSize 16 4
+ TimeDateStamp 20 4
+ CheckSum 24 4
+ NumSyms 28 4
+ SymType 32 4
+ ModuleName 36 32
+ ImageName 68 256
+ LoadedImageName 324 256
+ LoadedPdbName 580 256
+ CVSig 836 4
+ CVData 840 780
+ PdbSig 1620 4
+ PdbSig70 1624 16
+ PdbAge 1640 4
+ PdbUnmatched 1644 4
+ DbgUnmatched 1648 4
+ LineNumbers 1652 4
+ GlobalSymbols 1656 4
+ TypeInfo 1660 4
+ SourceIndexed 1664 4
+ Publics 1668 4
+ MachineType 1672 4
+ Reserved 1676 4
+IMAGEHLP_MODULEW64 3264
+ SizeOfStruct 0 4
+ BaseOfImage 8 8
+ ImageSize 16 4
+ TimeDateStamp 20 4
+ CheckSum 24 4
+ NumSyms 28 4
+ SymType 32 4
+ ModuleName 36 64
+ ImageName 100 512
+ LoadedImageName 612 512
+ LoadedPdbName 1124 512
+ CVSig 1636 4
+ CVData 1640 1560
+ PdbSig 3200 4
+ PdbSig70 3204 16
+ PdbAge 3220 4
+ PdbUnmatched 3224 4
+ DbgUnmatched 3228 4
+ LineNumbers 3232 4
+ GlobalSymbols 3236 4
+ TypeInfo 3240 4
+ SourceIndexed 3244 4
+ Publics 3248 4
+ MachineType 3252 4
+ Reserved 3256 4
+IMAGEHLP_SYMBOL64 32
+ SizeOfStruct 0 4
+ Address 8 8
+ Size 16 4
+ Flags 20 4
+ MaxNameLength 24 4
+ Name 28 1
+IMAGE_ARCHITECTURE_HEADER 8
+ AmaskValue 0 4 0 1
+ AmaskShift 0 4 8 8
+ FirstEntryRVA 4 4
+IMAGE_ARCHIVE_MEMBER_HEADER 60
+ Name 0 16
+ Date 16 12
+ UserID 28 6
+ GroupID 34 6
+ Mode 40 8
+ Size 48 10
+ EndHeader 58 2
+IMAGE_ARM64_RUNTIME_FUNCTION_ENTRY_XDATA 4
+ HeaderData 0 4
+ FunctionLength 0 4 0 18
+ Version 0 4 18 2
+ ExceptionDataPresent 0 4 20 1
+ EpilogInHeader 0 4 21 1
+ EpilogCount 0 4 22 5
+ CodeWords 0 4 27 5
+IMAGE_ARM_RUNTIME_FUNCTION_ENTRY 8
+ BeginAddress 0 4
+ UnwindData 4 4
+ Flag 4 4 0 2
+ FunctionLength 4 4 2 11
+ Ret 4 4 13 2
+ H 4 4 15 1
+ Reg 4 4 16 3
+ R 4 4 19 1
+ L 4 4 20 1
+ C 4 4 21 1
+ StackAdjust 4 4 22 10
+IMAGE_AUX_SYMBOL 18
+ Sym 0 18
+ Sym.TagIndex 0 4
+ Sym.Misc 4 4
+ Sym.Misc.LnSz 4 4
+ Sym.Misc.LnSz.Linenumber 4 2
+ Sym.Misc.LnSz.Size 6 2
+ Sym.Misc.TotalSize 4 4
+ Sym.FcnAry 8 8
+ Sym.FcnAry.Function 8 8
+ Sym.FcnAry.Function.PointerToLinenumber 8 4
+ Sym.FcnAry.Function.PointerToNextFunction 12 4
+ Sym.FcnAry.Array 8 8
+ Sym.FcnAry.Array.Dimension 8 8
+ Sym.TvIndex 16 2
+ File 0 18
+ File.Name 0 18
+ Section 0 18
+ Section.Length 0 4
+ Section.NumberOfRelocations 4 2
+ Section.NumberOfLinenumbers 6 2
+ Section.CheckSum 8 4
+ Section.Number 12 2
+ Section.Selection 14 1
+ Section.bReserved 15 1
+ Section.HighNumber 16 2
+ TokenDef 0 18
+ CRC 0 18
+ CRC.crc 0 4
+ CRC.rgbReserved 4 14
+IMAGE_AUX_SYMBOL_TOKEN_DEF 18
+ bAuxType 0 1
+ bReserved 1 1
+ SymbolTableIndex 2 4
+ rgbReserved 6 12
+IMAGE_BASE_RELOCATION 8
+ VirtualAddress 0 4
+ SizeOfBlock 4 4
+IMAGE_BDD_DYNAMIC_RELOCATION 8
+ Left 0 2
+ Right 2 2
+ Value 4 4
+IMAGE_BDD_INFO 8
+ Version 0 4
+ BDDSize 4 4
+IMAGE_BOUND_FORWARDER_REF 8
+ TimeDateStamp 0 4
+ OffsetModuleName 4 2
+ Reserved 6 2
+IMAGE_BOUND_IMPORT_DESCRIPTOR 8
+ TimeDateStamp 0 4
+ OffsetModuleName 4 2
+ NumberOfModuleForwarderRefs 6 2
+IMAGE_CE_RUNTIME_FUNCTION_ENTRY 8
+ FuncStart 0 4
+ PrologLen 4 4 0 8
+ FuncLen 4 4 8 22
+ ThirtyTwoBit 4 4 30 1
+ ExceptionFlag 4 4 31 1
+IMAGE_COFF_SYMBOLS_HEADER 32
+ NumberOfSymbols 0 4
+ LvaToFirstSymbol 4 4
+ NumberOfLinenumbers 8 4
+ LvaToFirstLinenumber 12 4
+ RvaToFirstByteOfCode 16 4
+ RvaToLastByteOfCode 20 4
+ RvaToFirstByteOfData 24 4
+ RvaToLastByteOfData 28 4
+IMAGE_COR20_HEADER 72
+ cb 0 4
+ MajorRuntimeVersion 4 2
+ MinorRuntimeVersion 6 2
+ MetaData 8 8
+ Flags 16 4
+ EntryPointToken 20 4
+ EntryPointRVA 20 4
+ Resources 24 8
+ StrongNameSignature 32 8
+ CodeManagerTable 40 8
+ VTableFixups 48 8
+ ExportAddressTableJumps 56 8
+ ManagedNativeHeader 64 8
+IMAGE_DATA_DIRECTORY 8
+ VirtualAddress 0 4
+ Size 4 4
+IMAGE_DEBUG_DIRECTORY 28
+ Characteristics 0 4
+ TimeDateStamp 4 4
+ MajorVersion 8 2
+ MinorVersion 10 2
+ Type 12 4
+ SizeOfData 16 4
+ AddressOfRawData 20 4
+ PointerToRawData 24 4
+IMAGE_DEBUG_MISC 16
+ DataType 0 4
+ Length 4 4
+ Unicode 8 1
+ Reserved 9 3
+ Data 12 1
+IMAGE_DELAYLOAD_DESCRIPTOR 32
+ Attributes 0 4
+ Attributes.AllAttributes 0 4
+ Attributes.RvaBased 0 4 0 1
+ Attributes.ReservedAttributes 0 4 1 31
+ DllNameRVA 4 4
+ ModuleHandleRVA 8 4
+ ImportAddressTableRVA 12 4
+ ImportNameTableRVA 16 4
+ BoundImportAddressTableRVA 20 4
+ UnloadInformationTableRVA 24 4
+ TimeDateStamp 28 4
+IMAGE_DOS_HEADER 64
+ e_magic 0 2
+ e_cblp 2 2
+ e_cp 4 2
+ e_crlc 6 2
+ e_cparhdr 8 2
+ e_minalloc 10 2
+ e_maxalloc 12 2
+ e_ss 14 2
+ e_sp 16 2
+ e_csum 18 2
+ e_ip 20 2
+ e_cs 22 2
+ e_lfarlc 24 2
+ e_ovno 26 2
+ e_res 28 8
+ e_oemid 36 2
+ e_oeminfo 38 2
+ e_res2 40 20
+ e_lfanew 60 4
+IMAGE_DYNAMIC_RELOCATION32 8
+ Symbol 0 4
+ BaseRelocSize 4 4
+IMAGE_DYNAMIC_RELOCATION32_V2 20
+ HeaderSize 0 4
+ FixupInfoSize 4 4
+ Symbol 8 4
+ SymbolGroup 12 4
+ Flags 16 4
+IMAGE_DYNAMIC_RELOCATION64 12
+ Symbol 0 8
+ BaseRelocSize 8 4
+IMAGE_DYNAMIC_RELOCATION64_V2 24
+ HeaderSize 0 4
+ FixupInfoSize 4 4
+ Symbol 8 8
+ SymbolGroup 16 4
+ Flags 20 4
+IMAGE_DYNAMIC_RELOCATION_TABLE 8
+ Version 0 4
+ Size 4 4
+IMAGE_ENCLAVE_CONFIG32 76
+ Size 0 4
+ MinimumRequiredConfigSize 4 4
+ PolicyFlags 8 4
+ NumberOfImports 12 4
+ ImportList 16 4
+ ImportEntrySize 20 4
+ FamilyID 24 16
+ ImageID 40 16
+ ImageVersion 56 4
+ SecurityVersion 60 4
+ EnclaveSize 64 4
+ NumberOfThreads 68 4
+ EnclaveFlags 72 4
+IMAGE_ENCLAVE_CONFIG64 80
+ Size 0 4
+ MinimumRequiredConfigSize 4 4
+ PolicyFlags 8 4
+ NumberOfImports 12 4
+ ImportList 16 4
+ ImportEntrySize 20 4
+ FamilyID 24 16
+ ImageID 40 16
+ ImageVersion 56 4
+ SecurityVersion 60 4
+ EnclaveSize 64 8
+ NumberOfThreads 72 4
+ EnclaveFlags 76 4
+IMAGE_ENCLAVE_IMPORT 80
+ MatchType 0 4
+ MinimumSecurityVersion 4 4
+ UniqueOrAuthorID 8 32
+ FamilyID 40 16
+ ImageID 56 16
+ ImportName 72 4
+ Reserved 76 4
+IMAGE_EXPORT_DIRECTORY 40
+ Characteristics 0 4
+ TimeDateStamp 4 4
+ MajorVersion 8 2
+ MinorVersion 10 2
+ Name 12 4
+ Base 16 4
+ NumberOfFunctions 20 4
+ NumberOfNames 24 4
+ AddressOfFunctions 28 4
+ AddressOfNames 32 4
+ AddressOfNameOrdinals 36 4
+IMAGE_FILE_HEADER 20
+ Machine 0 2
+ NumberOfSections 2 2
+ TimeDateStamp 4 4
+ PointerToSymbolTable 8 4
+ NumberOfSymbols 12 4
+ SizeOfOptionalHeader 16 2
+ Characteristics 18 2
+IMAGE_FUNCTION_ENTRY 12
+ StartingAddress 0 4
+ EndingAddress 4 4
+ EndOfPrologue 8 4
+IMAGE_FUNCTION_OVERRIDE_HEADER 4
+ FuncOverrideSize 0 4
+IMAGE_HOT_PATCH_BASE 32
+ SequenceNumber 0 4
+ Flags 4 4
+ OriginalTimeDateStamp 8 4
+ OriginalCheckSum 12 4
+ CodeIntegrityInfo 16 4
+ CodeIntegritySize 20 4
+ PatchTable 24 4
+ BufferOffset 28 4
+IMAGE_HOT_PATCH_HASHES 52
+ SHA256 0 32
+ SHA1 32 20
+IMAGE_HOT_PATCH_INFO 36
+ Version 0 4
+ Size 4 4
+ SequenceNumber 8 4
+ BaseImageList 12 4
+ BaseImageCount 16 4
+ BufferOffset 20 4
+ ExtraPatchSize 24 4
+ MinSequenceNumber 28 4
+ Flags 32 4
+IMAGE_IMPORT_BY_NAME 4
+ Hint 0 2
+ Name 2 1
+IMAGE_IMPORT_CONTROL_TRANSFER_DYNAMIC_RELOCATION 4
+ PageRelativeOffset 0 4 0 12
+ IndirectCall 0 4 12 1
+ IATIndex 0 4 13 19
+IMAGE_IMPORT_DESCRIPTOR 20
+ Characteristics 0 4
+ OriginalFirstThunk 0 4
+ TimeDateStamp 4 4
+ ForwarderChain 8 4
+ Name 12 4
+ FirstThunk 16 4
+IMAGE_INDIR_CONTROL_TRANSFER_DYNAMIC_RELOCATION 2
+ PageRelativeOffset 0 2 0 12
+ IndirectCall 0 2 12 1
+ RexWPrefix 0 2 13 1
+ CfgCheck 0 2 14 1
+ Reserved 0 2 15 1
+IMAGE_INFO 40
+ Properties 0 4
+ ImageAddressingMode 0 4 0 8
+ SystemModeImage 0 4 8 1
+ ImageMappedToAllPids 0 4 9 1
+ ExtendedInfoPresent 0 4 10 1
+ MachineTypeMismatch 0 4 11 1
+ ImageSignatureLevel 0 4 12 4
+ ImageSignatureType 0 4 16 3
+ ImagePartialMap 0 4 19 1
+ Reserved 0 4 20 12
+ ImageBase 8 8
+ ImageSelector 16 4
+ ImageSize 24 8
+ ImageSectionNumber 32 4
+IMAGE_INFO_EX 56
+ Size 0 8
+ ImageInfo 8 40
+ FileObject 48 8
+IMAGE_LINENUMBER 6
+ Type 0 4
+ Type.SymbolTableIndex 0 4
+ Type.VirtualAddress 0 4
+ Linenumber 4 2
+IMAGE_LOAD_CONFIG_CODE_INTEGRITY 12
+ Flags 0 2
+ Catalog 2 2
+ CatalogOffset 4 4
+ Reserved 8 4
+IMAGE_LOAD_CONFIG_DIRECTORY32 196
+ Size 0 4
+ TimeDateStamp 4 4
+ MajorVersion 8 2
+ MinorVersion 10 2
+ GlobalFlagsClear 12 4
+ GlobalFlagsSet 16 4
+ CriticalSectionDefaultTimeout 20 4
+ DeCommitFreeBlockThreshold 24 4
+ DeCommitTotalFreeThreshold 28 4
+ LockPrefixTable 32 4
+ MaximumAllocationSize 36 4
+ VirtualMemoryThreshold 40 4
+ ProcessHeapFlags 44 4
+ ProcessAffinityMask 48 4
+ CSDVersion 52 2
+ DependentLoadFlags 54 2
+ EditList 56 4
+ SecurityCookie 60 4
+ SEHandlerTable 64 4
+ SEHandlerCount 68 4
+ GuardCFCheckFunctionPointer 72 4
+ GuardCFDispatchFunctionPointer 76 4
+ GuardCFFunctionTable 80 4
+ GuardCFFunctionCount 84 4
+ GuardFlags 88 4
+ CodeIntegrity 92 12
+ GuardAddressTakenIatEntryTable 104 4
+ GuardAddressTakenIatEntryCount 108 4
+ GuardLongJumpTargetTable 112 4
+ GuardLongJumpTargetCount 116 4
+ DynamicValueRelocTable 120 4
+ CHPEMetadataPointer 124 4
+ GuardRFFailureRoutine 128 4
+ GuardRFFailureRoutineFunctionPointer 132 4
+ DynamicValueRelocTableOffset 136 4
+ DynamicValueRelocTableSection 140 2
+ Reserved2 142 2
+ GuardRFVerifyStackPointerFunctionPointer 144 4
+ HotPatchTableOffset 148 4
+ Reserved3 152 4
+ EnclaveConfigurationPointer 156 4
+ VolatileMetadataPointer 160 4
+ GuardEHContinuationTable 164 4
+ GuardEHContinuationCount 168 4
+ GuardXFGCheckFunctionPointer 172 4
+ GuardXFGDispatchFunctionPointer 176 4
+ GuardXFGTableDispatchFunctionPointer 180 4
+ CastGuardOsDeterminedFailureMode 184 4
+ GuardMemcpyFunctionPointer 188 4
+ UmaFunctionPointers 192 4
+IMAGE_LOAD_CONFIG_DIRECTORY64 328
+ Size 0 4
+ TimeDateStamp 4 4
+ MajorVersion 8 2
+ MinorVersion 10 2
+ GlobalFlagsClear 12 4
+ GlobalFlagsSet 16 4
+ CriticalSectionDefaultTimeout 20 4
+ DeCommitFreeBlockThreshold 24 8
+ DeCommitTotalFreeThreshold 32 8
+ LockPrefixTable 40 8
+ MaximumAllocationSize 48 8
+ VirtualMemoryThreshold 56 8
+ ProcessAffinityMask 64 8
+ ProcessHeapFlags 72 4
+ CSDVersion 76 2
+ DependentLoadFlags 78 2
+ EditList 80 8
+ SecurityCookie 88 8
+ SEHandlerTable 96 8
+ SEHandlerCount 104 8
+ GuardCFCheckFunctionPointer 112 8
+ GuardCFDispatchFunctionPointer 120 8
+ GuardCFFunctionTable 128 8
+ GuardCFFunctionCount 136 8
+ GuardFlags 144 4
+ CodeIntegrity 148 12
+ GuardAddressTakenIatEntryTable 160 8
+ GuardAddressTakenIatEntryCount 168 8
+ GuardLongJumpTargetTable 176 8
+ GuardLongJumpTargetCount 184 8
+ DynamicValueRelocTable 192 8
+ CHPEMetadataPointer 200 8
+ GuardRFFailureRoutine 208 8
+ GuardRFFailureRoutineFunctionPointer 216 8
+ DynamicValueRelocTableOffset 224 4
+ DynamicValueRelocTableSection 228 2
+ Reserved2 230 2
+ GuardRFVerifyStackPointerFunctionPointer 232 8
+ HotPatchTableOffset 240 4
+ Reserved3 244 4
+ EnclaveConfigurationPointer 248 8
+ VolatileMetadataPointer 256 8
+ GuardEHContinuationTable 264 8
+ GuardEHContinuationCount 272 8
+ GuardXFGCheckFunctionPointer 280 8
+ GuardXFGDispatchFunctionPointer 288 8
+ GuardXFGTableDispatchFunctionPointer 296 8
+ CastGuardOsDeterminedFailureMode 304 8
+ GuardMemcpyFunctionPointer 312 8
+ UmaFunctionPointers 320 8
+IMAGE_NT_HEADERS32 248
+ Signature 0 4
+ FileHeader 4 20
+ OptionalHeader 24 224
+IMAGE_NT_HEADERS64 264
+ Signature 0 4
+ FileHeader 4 20
+ OptionalHeader 24 240
+IMAGE_OPTIONAL_HEADER32 224
+ Magic 0 2
+ MajorLinkerVersion 2 1
+ MinorLinkerVersion 3 1
+ SizeOfCode 4 4
+ SizeOfInitializedData 8 4
+ SizeOfUninitializedData 12 4
+ AddressOfEntryPoint 16 4
+ BaseOfCode 20 4
+ BaseOfData 24 4
+ ImageBase 28 4
+ SectionAlignment 32 4
+ FileAlignment 36 4
+ MajorOperatingSystemVersion 40 2
+ MinorOperatingSystemVersion 42 2
+ MajorImageVersion 44 2
+ MinorImageVersion 46 2
+ MajorSubsystemVersion 48 2
+ MinorSubsystemVersion 50 2
+ Win32VersionValue 52 4
+ SizeOfImage 56 4
+ SizeOfHeaders 60 4
+ CheckSum 64 4
+ Subsystem 68 2
+ DllCharacteristics 70 2
+ SizeOfStackReserve 72 4
+ SizeOfStackCommit 76 4
+ SizeOfHeapReserve 80 4
+ SizeOfHeapCommit 84 4
+ LoaderFlags 88 4
+ NumberOfRvaAndSizes 92 4
+ DataDirectory 96 128
+IMAGE_OPTIONAL_HEADER64 240
+ Magic 0 2
+ MajorLinkerVersion 2 1
+ MinorLinkerVersion 3 1
+ SizeOfCode 4 4
+ SizeOfInitializedData 8 4
+ SizeOfUninitializedData 12 4
+ AddressOfEntryPoint 16 4
+ BaseOfCode 20 4
+ ImageBase 24 8
+ SectionAlignment 32 4
+ FileAlignment 36 4
+ MajorOperatingSystemVersion 40 2
+ MinorOperatingSystemVersion 42 2
+ MajorImageVersion 44 2
+ MinorImageVersion 46 2
+ MajorSubsystemVersion 48 2
+ MinorSubsystemVersion 50 2
+ Win32VersionValue 52 4
+ SizeOfImage 56 4
+ SizeOfHeaders 60 4
+ CheckSum 64 4
+ Subsystem 68 2
+ DllCharacteristics 70 2
+ SizeOfStackReserve 72 8
+ SizeOfStackCommit 80 8
+ SizeOfHeapReserve 88 8
+ SizeOfHeapCommit 96 8
+ LoaderFlags 104 4
+ NumberOfRvaAndSizes 108 4
+ DataDirectory 112 128
+IMAGE_OS2_HEADER 64
+ ne_magic 0 2
+ ne_ver 2 1
+ ne_rev 3 1
+ ne_enttab 4 2
+ ne_cbenttab 6 2
+ ne_crc 8 4
+ ne_flags 12 2
+ ne_autodata 14 2
+ ne_heap 16 2
+ ne_stack 18 2
+ ne_csip 20 4
+ ne_sssp 24 4
+ ne_cseg 28 2
+ ne_cmod 30 2
+ ne_cbnrestab 32 2
+ ne_segtab 34 2
+ ne_rsrctab 36 2
+ ne_restab 38 2
+ ne_modtab 40 2
+ ne_imptab 42 2
+ ne_nrestab 44 4
+ ne_cmovent 48 2
+ ne_align 50 2
+ ne_cres 52 2
+ ne_exetyp 54 1
+ ne_flagsothers 55 1
+ ne_pretthunks 56 2
+ ne_psegrefbytes 58 2
+ ne_swaparea 60 2
+ ne_expver 62 2
+IMAGE_RELOCATION 10
+ VirtualAddress 0 4
+ RelocCount 0 4
+ SymbolTableIndex 4 4
+ Type 8 2
+IMAGE_RESOURCE_DATA_ENTRY 16
+ OffsetToData 0 4
+ Size 4 4
+ CodePage 8 4
+ Reserved 12 4
+IMAGE_RESOURCE_DIRECTORY 16
+ Characteristics 0 4
+ TimeDateStamp 4 4
+ MajorVersion 8 2
+ MinorVersion 10 2
+ NumberOfNamedEntries 12 2
+ NumberOfIdEntries 14 2
+IMAGE_RESOURCE_DIRECTORY_ENTRY 8
+ NameOffset 0 4 0 31
+ NameIsString 0 4 31 1
+ Name 0 4
+ Id 0 2
+ OffsetToData 4 4
+ OffsetToDirectory 4 4 0 31
+ DataIsDirectory 4 4 31 1
+IMAGE_RESOURCE_DIRECTORY_STRING 4
+ Length 0 2
+ NameString 2 1
+IMAGE_RESOURCE_DIR_STRING_U 4
+ Length 0 2
+ NameString 2 2
+IMAGE_ROM_HEADERS 76
+ FileHeader 0 20
+ OptionalHeader 20 56
+IMAGE_ROM_OPTIONAL_HEADER 56
+ Magic 0 2
+ MajorLinkerVersion 2 1
+ MinorLinkerVersion 3 1
+ SizeOfCode 4 4
+ SizeOfInitializedData 8 4
+ SizeOfUninitializedData 12 4
+ AddressOfEntryPoint 16 4
+ BaseOfCode 20 4
+ BaseOfData 24 4
+ BaseOfBss 28 4
+ GprMask 32 4
+ CprMask 36 16
+ GpValue 52 4
+IMAGE_SECTION_HEADER 40
+ Name 0 8
+ Misc 8 4
+ Misc.PhysicalAddress 8 4
+ Misc.VirtualSize 8 4
+ VirtualAddress 12 4
+ SizeOfRawData 16 4
+ PointerToRawData 20 4
+ PointerToRelocations 24 4
+ PointerToLinenumbers 28 4
+ NumberOfRelocations 32 2
+ NumberOfLinenumbers 34 2
+ Characteristics 36 4
+IMAGE_SEPARATE_DEBUG_HEADER 48
+ Signature 0 2
+ Flags 2 2
+ Machine 4 2
+ Characteristics 6 2
+ TimeDateStamp 8 4
+ CheckSum 12 4
+ ImageBase 16 4
+ SizeOfImage 20 4
+ NumberOfSections 24 4
+ ExportedNamesSize 28 4
+ DebugDirectorySize 32 4
+ SectionAlignment 36 4
+ Reserved 40 8
+IMAGE_SWITCHTABLE_BRANCH_DYNAMIC_RELOCATION 2
+ PageRelativeOffset 0 2 0 12
+ RegisterNumber 0 2 12 4
+IMAGE_SYMBOL 18
+ N 0 8
+ N.ShortName 0 8
+ N.Name 0 8
+ N.Name.Short 0 4
+ N.Name.Long 4 4
+ N.LongName 0 8
+ Value 8 4
+ SectionNumber 12 2
+ Type 14 2
+ StorageClass 16 1
+ NumberOfAuxSymbols 17 1
+IMAGE_SYMBOL_EX 20
+ N 0 8
+ N.ShortName 0 8
+ N.Name 0 8
+ N.Name.Short 0 4
+ N.Name.Long 4 4
+ N.LongName 0 8
+ Value 8 4
+ SectionNumber 12 4
+ Type 16 2
+ StorageClass 18 1
+ NumberOfAuxSymbols 19 1
+IMAGE_THUNK_DATA32 4
+ u1 0 4
+ u1.ForwarderString 0 4
+ u1.Function 0 4
+ u1.Ordinal 0 4
+ u1.AddressOfData 0 4
+IMAGE_THUNK_DATA64 8
+ u1 0 8
+ u1.ForwarderString 0 8
+ u1.Function 0 8
+ u1.Ordinal 0 8
+ u1.AddressOfData 0 8
+IMAGE_TLS_DIRECTORY32 24
+ StartAddressOfRawData 0 4
+ EndAddressOfRawData 4 4
+ AddressOfIndex 8 4
+ AddressOfCallBacks 12 4
+ SizeOfZeroFill 16 4
+ Characteristics 20 4
+ Reserved0 20 4 0 20
+ Alignment 20 4 20 4
+ Reserved1 20 4 24 8
+IMAGE_TLS_DIRECTORY64 40
+ StartAddressOfRawData 0 8
+ EndAddressOfRawData 8 8
+ AddressOfIndex 16 8
+ AddressOfCallBacks 24 8
+ SizeOfZeroFill 32 4
+ Characteristics 36 4
+ Reserved0 36 4 0 20
+ Alignment 36 4 20 4
+ Reserved1 36 4 24 8
+IMAGE_VXD_HEADER 196
+ e32_magic 0 2
+ e32_border 2 1
+ e32_worder 3 1
+ e32_level 4 4
+ e32_cpu 8 2
+ e32_os 10 2
+ e32_ver 12 4
+ e32_mflags 16 4
+ e32_mpages 20 4
+ e32_startobj 24 4
+ e32_eip 28 4
+ e32_stackobj 32 4
+ e32_esp 36 4
+ e32_pagesize 40 4
+ e32_lastpagesize 44 4
+ e32_fixupsize 48 4
+ e32_fixupsum 52 4
+ e32_ldrsize 56 4
+ e32_ldrsum 60 4
+ e32_objtab 64 4
+ e32_objcnt 68 4
+ e32_objmap 72 4
+ e32_itermap 76 4
+ e32_rsrctab 80 4
+ e32_rsrccnt 84 4
+ e32_restab 88 4
+ e32_enttab 92 4
+ e32_dirtab 96 4
+ e32_dircnt 100 4
+ e32_fpagetab 104 4
+ e32_frectab 108 4
+ e32_impmod 112 4
+ e32_impmodcnt 116 4
+ e32_impproc 120 4
+ e32_pagesum 124 4
+ e32_datapage 128 4
+ e32_preload 132 4
+ e32_nrestab 136 4
+ e32_cbnrestab 140 4
+ e32_nressum 144 4
+ e32_autodata 148 4
+ e32_debuginfo 152 4
+ e32_debuglen 156 4
+ e32_instpreload 160 4
+ e32_instdemand 164 4
+ e32_heapsize 168 4
+ e32_res3 172 12
+ e32_winresoff 184 4
+ e32_winreslen 188 4
+ e32_devid 192 2
+ e32_ddkver 194 2
+IMPORT_OBJECT_HEADER 20
+ Sig1 0 2
+ Sig2 2 2
+ Version 4 2
+ Machine 6 2
+ TimeDateStamp 8 4
+ SizeOfData 12 4
+ Ordinal 16 2
+ Hint 16 2
+ Type 18 2 0 2
+ NameType 18 2 2 3
+ Reserved 18 2 5 11
+IMallocVtbl 72
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ Alloc 24 8
+ Realloc 32 8
+ Free 40 8
+ GetSize 48 8
+ DidAlloc 56 8
+ HeapMinimize 64 8
+IMarshalVtbl 72
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ GetUnmarshalClass 24 8
+ GetMarshalSizeMax 32 8
+ MarshalInterface 40 8
+ UnmarshalInterface 48 8
+ ReleaseMarshalData 56 8
+ DisconnectObject 64 8
+IMonikerVtbl 184
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ GetClassID 24 8
+ IsDirty 32 8
+ Load 40 8
+ Save 48 8
+ GetSizeMax 56 8
+ BindToObject 64 8
+ BindToStorage 72 8
+ Reduce 80 8
+ ComposeWith 88 8
+ Enum 96 8
+ IsEqual 104 8
+ Hash 112 8
+ IsRunning 120 8
+ GetTimeOfLastChange 128 8
+ Inverse 136 8
+ CommonPrefixWith 144 8
+ RelativePathTo 152 8
+ GetDisplayName 160 8
+ ParseDisplayName 168 8
+ IsSystemMoniker 176 8
+IN6_ADDR 16
+ u 0 16
+ u.Byte 0 16
+ u.Word 0 16
+INITCOMMONCONTROLSEX 8
+ dwSize 0 4
+ dwICC 4 4
+INITIAL_PRIVILEGE_SET 44
+ PrivilegeCount 0 4
+ Control 4 4
+ Privilege 8 36
+INPUT 40
+ type 0 4
+ mi 8 32
+ ki 8 24
+ hi 8 8
+INPUT_RECORD 20
+ EventType 0 2
+ Event 4 16
+ Event.KeyEvent 4 16
+ Event.MouseEvent 4 16
+ Event.WindowBufferSizeEvent 4 4
+ Event.MenuEvent 4 4
+ Event.FocusEvent 4 4
+INTERFACE 32
+ Size 0 2
+ Version 2 2
+ Context 8 8
+ InterfaceReference 16 8
+ InterfaceDereference 24 8
+INTERFACEINFO 32
+ pUnk 0 8
+ iid 8 16
+ wMethod 24 2
+IN_ADDR 4
+ S_un 0 4
+ S_un.S_un_b 0 4
+ S_un.S_un_b.s_b1 0 1
+ S_un.S_un_b.s_b2 1 1
+ S_un.S_un_b.s_b3 2 1
+ S_un.S_un_b.s_b4 3 1
+ S_un.S_un_w 0 4
+ S_un.S_un_w.s_w1 0 2
+ S_un.S_un_w.s_w2 2 2
+ S_un.S_addr 0 4
+IO_COUNTERS 48
+ ReadOperationCount 0 8
+ WriteOperationCount 8 8
+ OtherOperationCount 16 8
+ ReadTransferCount 24 8
+ WriteTransferCount 32 8
+ OtherTransferCount 40 8
+IO_REMOVE_LOCK 32
+ Common 0 32
+IO_REMOVE_LOCK_COMMON_BLOCK 32
+ Removed 0 1
+ Reserved 1 3
+ IoCount 4 4
+ RemoveEvent 8 24
+IO_RESOURCE_DESCRIPTOR 32
+ Option 0 1
+ Type 1 1
+ ShareDisposition 2 1
+ Spare1 3 1
+ Flags 4 2
+ Spare2 6 2
+ u 8 24
+ u.Port 8 24
+ u.Port.Length 8 4
+ u.Port.Alignment 12 4
+ u.Port.MinimumAddress 16 8
+ u.Port.MaximumAddress 24 8
+ u.Memory 8 24
+ u.Memory.Length 8 4
+ u.Memory.Alignment 12 4
+ u.Memory.MinimumAddress 16 8
+ u.Memory.MaximumAddress 24 8
+ u.Interrupt 8 24
+ u.Interrupt.MinimumVector 8 4
+ u.Interrupt.MaximumVector 12 4
+ u.Interrupt.AffinityPolicy 16 2
+ u.Interrupt.Group 18 2
+ u.Interrupt.PriorityPolicy 20 4
+ u.Interrupt.TargetedProcessors 24 8
+ u.Dma 8 8
+ u.Dma.MinimumChannel 8 4
+ u.Dma.MaximumChannel 12 4
+ u.DmaV3 8 16
+ u.DmaV3.RequestLine 8 4
+ u.DmaV3.Reserved 12 4
+ u.DmaV3.Channel 16 4
+ u.DmaV3.TransferWidth 20 4
+ u.Generic 8 24
+ u.Generic.Length 8 4
+ u.Generic.Alignment 12 4
+ u.Generic.MinimumAddress 16 8
+ u.Generic.MaximumAddress 24 8
+ u.DevicePrivate 8 12
+ u.DevicePrivate.Data 8 12
+ u.BusNumber 8 16
+ u.BusNumber.Length 8 4
+ u.BusNumber.MinBusNumber 12 4
+ u.BusNumber.MaxBusNumber 16 4
+ u.BusNumber.Reserved 20 4
+ u.ConfigData 8 12
+ u.ConfigData.Priority 8 4
+ u.ConfigData.Reserved1 12 4
+ u.ConfigData.Reserved2 16 4
+ u.Memory40 8 24
+ u.Memory40.Length40 8 4
+ u.Memory40.Alignment40 12 4
+ u.Memory40.MinimumAddress 16 8
+ u.Memory40.MaximumAddress 24 8
+ u.Memory48 8 24
+ u.Memory48.Length48 8 4
+ u.Memory48.Alignment48 12 4
+ u.Memory48.MinimumAddress 16 8
+ u.Memory48.MaximumAddress 24 8
+ u.Memory64 8 24
+ u.Memory64.Length64 8 4
+ u.Memory64.Alignment64 12 4
+ u.Memory64.MinimumAddress 16 8
+ u.Memory64.MaximumAddress 24 8
+ u.Connection 8 12
+ u.Connection.Class 8 1
+ u.Connection.Type 9 1
+ u.Connection.Reserved1 10 1
+ u.Connection.Reserved2 11 1
+ u.Connection.IdLowPart 12 4
+ u.Connection.IdHighPart 16 4
+IO_RESOURCE_LIST 40
+ Version 0 2
+ Revision 2 2
+ Count 4 4
+ Descriptors 8 32
+IO_RESOURCE_REQUIREMENTS_LIST 72
+ ListSize 0 4
+ InterfaceType 4 4
+ BusNumber 8 4
+ SlotNumber 12 4
+ Reserved 16 12
+ AlternativeLists 28 4
+ List 32 40
+IO_SECURITY_CONTEXT 24
+ SecurityQos 0 8
+ AccessState 8 8
+ DesiredAccess 16 4
+ FullCreateOptions 20 4
+IO_STACK_LOCATION 72
+ MajorFunction 0 1
+ MinorFunction 1 1
+ Flags 2 1
+ Control 3 1
+ Parameters 8 32
+ Parameters.Create 8 32
+ Parameters.Create.SecurityContext 8 8
+ Parameters.Create.Options 16 4
+ Parameters.Create.FileAttributes 24 2
+ Parameters.Create.ShareAccess 26 2
+ Parameters.Create.EaLength 32 4
+ Parameters.CreatePipe 8 32
+ Parameters.CreatePipe.SecurityContext 8 8
+ Parameters.CreatePipe.Options 16 4
+ Parameters.CreatePipe.Reserved 24 2
+ Parameters.CreatePipe.ShareAccess 26 2
+ Parameters.CreatePipe.Parameters 32 8
+ Parameters.CreateMailslot 8 32
+ Parameters.CreateMailslot.SecurityContext 8 8
+ Parameters.CreateMailslot.Options 16 4
+ Parameters.CreateMailslot.Reserved 24 2
+ Parameters.CreateMailslot.ShareAccess 26 2
+ Parameters.CreateMailslot.Parameters 32 8
+ Parameters.Read 8 24
+ Parameters.Read.Length 8 4
+ Parameters.Read.Key 16 4
+ Parameters.Read.Flags 20 4
+ Parameters.Read.ByteOffset 24 8
+ Parameters.Write 8 24
+ Parameters.Write.Length 8 4
+ Parameters.Write.Key 16 4
+ Parameters.Write.Flags 20 4
+ Parameters.Write.ByteOffset 24 8
+ Parameters.QueryDirectory 8 32
+ Parameters.QueryDirectory.Length 8 4
+ Parameters.QueryDirectory.FileName 16 8
+ Parameters.QueryDirectory.FileInformationClass 24 4
+ Parameters.QueryDirectory.FileIndex 32 4
+ Parameters.NotifyDirectory 8 16
+ Parameters.NotifyDirectory.Length 8 4
+ Parameters.NotifyDirectory.CompletionFilter 16 4
+ Parameters.NotifyDirectoryEx 8 24
+ Parameters.NotifyDirectoryEx.Length 8 4
+ Parameters.NotifyDirectoryEx.CompletionFilter 16 4
+ Parameters.NotifyDirectoryEx.DirectoryNotifyInformationClass 24 4
+ Parameters.QueryFile 8 16
+ Parameters.QueryFile.Length 8 4
+ Parameters.QueryFile.FileInformationClass 16 4
+ Parameters.SetFile 8 32
+ Parameters.SetFile.Length 8 4
+ Parameters.SetFile.FileInformationClass 16 4
+ Parameters.SetFile.FileObject 24 8
+ Parameters.SetFile.ReplaceIfExists 32 1
+ Parameters.SetFile.AdvanceOnly 33 1
+ Parameters.SetFile.ClusterCount 32 4
+ Parameters.SetFile.DeleteHandle 32 8
+ Parameters.QueryEa 8 32
+ Parameters.QueryEa.Length 8 4
+ Parameters.QueryEa.EaList 16 8
+ Parameters.QueryEa.EaListLength 24 4
+ Parameters.QueryEa.EaIndex 32 4
+ Parameters.SetEa 8 4
+ Parameters.SetEa.Length 8 4
+ Parameters.QueryVolume 8 16
+ Parameters.QueryVolume.Length 8 4
+ Parameters.QueryVolume.FsInformationClass 16 4
+ Parameters.SetVolume 8 16
+ Parameters.SetVolume.Length 8 4
+ Parameters.SetVolume.FsInformationClass 16 4
+ Parameters.FileSystemControl 8 32
+ Parameters.FileSystemControl.OutputBufferLength 8 4
+ Parameters.FileSystemControl.InputBufferLength 16 4
+ Parameters.FileSystemControl.FsControlCode 24 4
+ Parameters.FileSystemControl.Type3InputBuffer 32 8
+ Parameters.LockControl 8 24
+ Parameters.LockControl.Length 8 8
+ Parameters.LockControl.Key 16 4
+ Parameters.LockControl.ByteOffset 24 8
+ Parameters.DeviceIoControl 8 32
+ Parameters.DeviceIoControl.OutputBufferLength 8 4
+ Parameters.DeviceIoControl.InputBufferLength 16 4
+ Parameters.DeviceIoControl.IoControlCode 24 4
+ Parameters.DeviceIoControl.Type3InputBuffer 32 8
+ Parameters.QuerySecurity 8 16
+ Parameters.QuerySecurity.SecurityInformation 8 4
+ Parameters.QuerySecurity.Length 16 4
+ Parameters.SetSecurity 8 16
+ Parameters.SetSecurity.SecurityInformation 8 4
+ Parameters.SetSecurity.SecurityDescriptor 16 8
+ Parameters.MountVolume 8 24
+ Parameters.MountVolume.Vpb 8 8
+ Parameters.MountVolume.DeviceObject 16 8
+ Parameters.MountVolume.OutputBufferLength 24 4
+ Parameters.VerifyVolume 8 16
+ Parameters.VerifyVolume.Vpb 8 8
+ Parameters.VerifyVolume.DeviceObject 16 8
+ Parameters.Scsi 8 8
+ Parameters.Scsi.Srb 8 8
+ Parameters.QueryQuota 8 32
+ Parameters.QueryQuota.Length 8 4
+ Parameters.QueryQuota.StartSid 16 8
+ Parameters.QueryQuota.SidList 24 8
+ Parameters.QueryQuota.SidListLength 32 4
+ Parameters.SetQuota 8 4
+ Parameters.SetQuota.Length 8 4
+ Parameters.QueryDeviceRelations 8 4
+ Parameters.QueryDeviceRelations.Type 8 4
+ Parameters.QueryInterface 8 32
+ Parameters.QueryInterface.InterfaceType 8 8
+ Parameters.QueryInterface.Size 16 2
+ Parameters.QueryInterface.Version 18 2
+ Parameters.QueryInterface.Interface 24 8
+ Parameters.QueryInterface.InterfaceSpecificData 32 8
+ Parameters.DeviceCapabilities 8 8
+ Parameters.DeviceCapabilities.Capabilities 8 8
+ Parameters.FilterResourceRequirements 8 8
+ Parameters.FilterResourceRequirements.IoResourceRequirementList 8 8
+ Parameters.ReadWriteConfig 8 32
+ Parameters.ReadWriteConfig.WhichSpace 8 4
+ Parameters.ReadWriteConfig.Buffer 16 8
+ Parameters.ReadWriteConfig.Offset 24 4
+ Parameters.ReadWriteConfig.Length 32 4
+ Parameters.SetLock 8 1
+ Parameters.SetLock.Lock 8 1
+ Parameters.QueryId 8 4
+ Parameters.QueryId.IdType 8 4
+ Parameters.QueryDeviceText 8 16
+ Parameters.QueryDeviceText.DeviceTextType 8 4
+ Parameters.QueryDeviceText.LocaleId 16 4
+ Parameters.UsageNotification 8 16
+ Parameters.UsageNotification.InPath 8 1
+ Parameters.UsageNotification.Reserved 9 3
+ Parameters.UsageNotification.Type 16 4
+ Parameters.WaitWake 8 4
+ Parameters.WaitWake.PowerState 8 4
+ Parameters.PowerSequence 8 8
+ Parameters.PowerSequence.PowerSequence 8 8
+ Parameters.Power 8 32
+ Parameters.Power.SystemContext 8 4
+ Parameters.Power.SystemPowerStateContext 8 4
+ Parameters.Power.Type 16 4
+ Parameters.Power.State 24 4
+ Parameters.Power.ShutdownType 32 4
+ Parameters.StartDevice 8 16
+ Parameters.StartDevice.AllocatedResources 8 8
+ Parameters.StartDevice.AllocatedResourcesTranslated 16 8
+ Parameters.WMI 8 32
+ Parameters.WMI.ProviderId 8 8
+ Parameters.WMI.DataPath 16 8
+ Parameters.WMI.BufferSize 24 4
+ Parameters.WMI.Buffer 32 8
+ Parameters.Others 8 32
+ Parameters.Others.Argument1 8 8
+ Parameters.Others.Argument2 16 8
+ Parameters.Others.Argument3 24 8
+ Parameters.Others.Argument4 32 8
+ DeviceObject 40 8
+ FileObject 48 8
+ CompletionRoutine 56 8
+ Context 64 8
+IO_STATUS_BLOCK 16
+ Status 0 4
+ Pointer 0 8
+ Information 8 8
+IP_ADAPTER_ADDRESSES_LH 448
+ Alignment 0 8
+ Length 0 4
+ IfIndex 4 4
+ Next 8 8
+ AdapterName 16 8
+ FirstUnicastAddress 24 8
+ FirstAnycastAddress 32 8
+ FirstMulticastAddress 40 8
+ FirstDnsServerAddress 48 8
+ DnsSuffix 56 8
+ Description 64 8
+ FriendlyName 72 8
+ PhysicalAddress 80 8
+ PhysicalAddressLength 88 4
+ Flags 92 4
+ DdnsEnabled 92 4 0 1
+ RegisterAdapterSuffix 92 4 1 1
+ Dhcpv4Enabled 92 4 2 1
+ ReceiveOnly 92 4 3 1
+ NoMulticast 92 4 4 1
+ Ipv6OtherStatefulConfig 92 4 5 1
+ NetbiosOverTcpipEnabled 92 4 6 1
+ Ipv4Enabled 92 4 7 1
+ Ipv6Enabled 92 4 8 1
+ Ipv6ManagedAddressConfigurationSupported 92 4 9 1
+ Mtu 96 4
+ IfType 100 4
+ OperStatus 104 4
+ Ipv6IfIndex 108 4
+ ZoneIndices 112 64
+ FirstPrefix 176 8
+ TransmitLinkSpeed 184 8
+ ReceiveLinkSpeed 192 8
+ FirstWinsServerAddress 200 8
+ FirstGatewayAddress 208 8
+ Ipv4Metric 216 4
+ Ipv6Metric 220 4
+ Luid 224 8
+ Dhcpv4Server 232 16
+ CompartmentId 248 4
+ NetworkGuid 252 16
+ ConnectionType 268 4
+ TunnelType 272 4
+ Dhcpv6Server 280 16
+ Dhcpv6ClientDuid 296 130
+ Dhcpv6ClientDuidLength 428 4
+ Dhcpv6Iaid 432 4
+ FirstDnsSuffix 440 8
+IP_ADAPTER_INFO 704
+ Next 0 8
+ ComboIndex 8 4
+ AdapterName 12 260
+ Description 272 132
+ AddressLength 404 4
+ Address 408 8
+ Index 416 4
+ Type 420 4
+ DhcpEnabled 424 4
+ CurrentIpAddress 432 8
+ IpAddressList 440 48
+ GatewayList 488 48
+ DhcpServer 536 48
+ HaveWins 584 4
+ PrimaryWinsServer 592 48
+ SecondaryWinsServer 640 48
+ LeaseObtained 688 8
+ LeaseExpires 696 8
+IP_ADAPTER_UNICAST_ADDRESS_LH 64
+ Alignment 0 8
+ Length 0 4
+ Flags 4 4
+ Next 8 8
+ Address 16 16
+ PrefixOrigin 32 4
+ SuffixOrigin 36 4
+ DadState 40 4
+ ValidLifetime 44 4
+ PreferredLifetime 48 4
+ LeaseLifetime 52 4
+ OnLinkPrefixLength 56 1
+IP_ADDRESS_STRING 16
+ String 0 16
+IP_ADDR_STRING 48
+ Next 0 8
+ IpAddress 8 16
+ IpMask 24 16
+ Context 40 4
+IP_MREQ 8
+ imr_multiaddr 0 4
+ imr_interface 4 4
+IPersistFileVtbl 72
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ GetClassID 24 8
+ IsDirty 32 8
+ Load 40 8
+ Save 48 8
+ SaveCompleted 56 8
+ GetCurFile 64 8
+IPersistStreamVtbl 64
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ GetClassID 24 8
+ IsDirty 32 8
+ Load 40 8
+ Save 48 8
+ GetSizeMax 56 8
+IPersistVtbl 32
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ GetClassID 24 8
+IRP 208
+ Type 0 2
+ Size 2 2
+ MdlAddress 8 8
+ Flags 16 4
+ AssociatedIrp 24 8
+ AssociatedIrp.MasterIrp 24 8
+ AssociatedIrp.IrpCount 24 4
+ AssociatedIrp.SystemBuffer 24 8
+ ThreadListEntry 32 16
+ IoStatus 48 16
+ RequestorMode 64 1
+ PendingReturned 65 1
+ StackCount 66 1
+ CurrentLocation 67 1
+ Cancel 68 1
+ CancelIrql 69 1
+ ApcEnvironment 70 1
+ AllocationFlags 71 1
+ UserIosb 72 8
+ IoRingContext 72 8
+ UserEvent 80 8
+ Overlay 88 16
+ Overlay.AsynchronousParameters 88 16
+ Overlay.AsynchronousParameters.UserApcRoutine 88 8
+ Overlay.AsynchronousParameters.IssuingProcess 88 8
+ Overlay.AsynchronousParameters.UserApcContext 96 8
+ Overlay.AsynchronousParameters.IoRing 96 8
+ Overlay.AllocationSize 88 8
+ CancelRoutine 104 8
+ UserBuffer 112 8
+ Tail 120 88
+ Tail.Overlay 120 80
+ Tail.Overlay.DeviceQueueEntry 120 24
+ Tail.Overlay.DriverContext 120 32
+ Tail.Overlay.Thread 152 8
+ Tail.Overlay.AuxiliaryBuffer 160 8
+ Tail.Overlay.ListEntry 168 16
+ Tail.Overlay.CurrentStackLocation 184 8
+ Tail.Overlay.PacketType 184 4
+ Tail.Overlay.OriginalFileObject 192 8
+ Tail.Apc 120 88
+ Tail.CompletionKey 120 8
+IRunningObjectTableVtbl 80
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ Register 24 8
+ Revoke 32 8
+ IsRunning 40 8
+ GetObjectA 48 8
+ NoteChangeTime 56 8
+ GetTimeOfLastChange 64 8
+ EnumRunning 72 8
+ISequentialStreamVtbl 40
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ Read 24 8
+ Write 32 8
+IShellExtInitVtbl 32
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ Initialize 24 8
+IShellFolderVtbl 104
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ ParseDisplayName 24 8
+ EnumObjects 32 8
+ BindToObject 40 8
+ BindToStorage 48 8
+ CompareIDs 56 8
+ CreateViewObject 64 8
+ GetAttributesOf 72 8
+ GetUIObjectOf 80 8
+ GetDisplayNameOf 88 8
+ SetNameOf 96 8
+IShellLinkWVtbl 168
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ GetPath 24 8
+ GetIDList 32 8
+ SetIDList 40 8
+ GetDescription 48 8
+ SetDescription 56 8
+ GetWorkingDirectory 64 8
+ SetWorkingDirectory 72 8
+ GetArguments 80 8
+ SetArguments 88 8
+ GetHotkey 96 8
+ SetHotkey 104 8
+ GetShowCmd 112 8
+ SetShowCmd 120 8
+ GetIconLocation 128 8
+ SetIconLocation 136 8
+ SetRelativePath 144 8
+ Resolve 152 8
+ SetPath 160 8
+IStorageVtbl 144
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ CreateStream 24 8
+ OpenStream 32 8
+ CreateStorage 40 8
+ OpenStorage 48 8
+ CopyTo 56 8
+ MoveElementTo 64 8
+ Commit 72 8
+ Revert 80 8
+ EnumElements 88 8
+ DestroyElement 96 8
+ RenameElement 104 8
+ SetElementTimes 112 8
+ SetClass 120 8
+ SetStateBits 128 8
+ Stat 136 8
+IStreamVtbl 112
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ Read 24 8
+ Write 32 8
+ Seek 40 8
+ SetSize 48 8
+ CopyTo 56 8
+ Commit 64 8
+ Revert 72 8
+ LockRegion 80 8
+ UnlockRegion 88 8
+ Stat 96 8
+ Clone 104 8
+ISupportErrorInfoVtbl 32
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ InterfaceSupportsErrorInfo 24 8
+ITEMIDLIST 3
+ mkid 0 3
+ITypeInfoVtbl 176
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ GetTypeAttr 24 8
+ GetTypeComp 32 8
+ GetFuncDesc 40 8
+ GetVarDesc 48 8
+ GetNames 56 8
+ GetRefTypeOfImplType 64 8
+ GetImplTypeFlags 72 8
+ GetIDsOfNames 80 8
+ Invoke 88 8
+ GetDocumentation 96 8
+ GetDllEntry 104 8
+ GetRefTypeInfo 112 8
+ AddressOfMember 120 8
+ CreateInstance 128 8
+ GetMops 136 8
+ GetContainingTypeLib 144 8
+ ReleaseTypeAttr 152 8
+ ReleaseFuncDesc 160 8
+ ReleaseVarDesc 168 8
+ITypeLibVtbl 104
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ GetTypeInfoCount 24 8
+ GetTypeInfo 32 8
+ GetTypeInfoType 40 8
+ GetTypeInfoOfGuid 48 8
+ GetLibAttr 56 8
+ GetTypeComp 64 8
+ GetDocumentation 72 8
+ IsName 80 8
+ FindName 88 8
+ ReleaseTLibAttr 96 8
+IUnknownVtbl 24
+ QueryInterface 0 8
+ AddRef 8 8
+ Release 16 8
+ImgDelayDescr 32
+ grAttrs 0 4
+ rvaDLLName 4 4
+ rvaHmod 8 4
+ rvaIAT 12 4
+ rvaINT 16 4
+ rvaBoundIAT 20 4
+ rvaUnloadIAT 24 4
+ dwTimeStamp 28 4
+JOBOBJECT_ASSOCIATE_COMPLETION_PORT 16
+ CompletionKey 0 8
+ CompletionPort 8 8
+JOBOBJECT_BASIC_ACCOUNTING_INFORMATION 48
+ TotalUserTime 0 8
+ TotalKernelTime 8 8
+ ThisPeriodTotalUserTime 16 8
+ ThisPeriodTotalKernelTime 24 8
+ TotalPageFaultCount 32 4
+ TotalProcesses 36 4
+ ActiveProcesses 40 4
+ TotalTerminatedProcesses 44 4
+JOBOBJECT_BASIC_LIMIT_INFORMATION 64
+ PerProcessUserTimeLimit 0 8
+ PerJobUserTimeLimit 8 8
+ LimitFlags 16 4
+ MinimumWorkingSetSize 24 8
+ MaximumWorkingSetSize 32 8
+ ActiveProcessLimit 40 4
+ Affinity 48 8
+ PriorityClass 56 4
+ SchedulingClass 60 4
+JOBOBJECT_BASIC_PROCESS_ID_LIST 16
+ NumberOfAssignedProcesses 0 4
+ NumberOfProcessIdsInList 4 4
+ ProcessIdList 8 8
+JOBOBJECT_BASIC_UI_RESTRICTIONS 4
+ UIRestrictionsClass 0 4
+JOBOBJECT_EXTENDED_LIMIT_INFORMATION 144
+ BasicLimitInformation 0 64
+ IoInfo 64 48
+ ProcessMemoryLimit 112 8
+ JobMemoryLimit 120 8
+ PeakProcessMemoryUsed 128 8
+ PeakJobMemoryUsed 136 8
+KAPC 88
+ Type 0 1
+ AllFlags 1 1
+ Size 2 1
+ SpareByte1 3 1
+ SpareLong0 4 4
+ Thread 8 8
+ ApcListEntry 16 16
+ Reserved 32 24
+ NormalContext 56 8
+ SystemArgument1 64 8
+ SystemArgument2 72 8
+ ApcStateIndex 80 1
+ ApcMode 81 1
+ Inserted 82 1
+KAPC_STATE 48
+ ApcListHead 0 32
+ Process 32 8
+ InProgressFlags 40 1
+ KernelApcInProgress 40 1 0 1
+ SpecialApcInProgress 40 1 1 1
+ KernelApcPending 41 1
+ UserApcPendingAll 42 1
+ SpecialUserApcPending 42 1 0 1
+ UserApcPending 42 1 1 1
+KBDLLHOOKSTRUCT 24
+ vkCode 0 4
+ scanCode 4 4
+ flags 8 4
+ time 12 4
+ dwExtraInfo 16 8
+KBUGCHECK_CALLBACK_RECORD 64
+ Entry 0 16
+ CallbackRoutine 16 8
+ Buffer 24 8
+ Length 32 4
+ Component 40 8
+ Checksum 48 8
+ State 56 1
+KBUGCHECK_REASON_CALLBACK_RECORD 48
+ Entry 0 16
+ CallbackRoutine 16 8
+ Component 24 8
+ Checksum 32 8
+ Reason 40 4
+ State 44 1
+KDEVICE_QUEUE 40
+ Type 0 2
+ Size 2 2
+ DeviceListHead 8 16
+ Lock 24 8
+ Busy 32 1
+ Reserved 32 8 0 8
+ Hint 32 8 8 56
+KDEVICE_QUEUE_ENTRY 24
+ DeviceListEntry 0 16
+ SortKey 16 4
+ Inserted 20 1
+KDHELP64 112
+ Thread 0 8
+ ThCallbackStack 8 4
+ ThCallbackBStore 12 4
+ NextCallback 16 4
+ FramePointer 20 4
+ KiCallUserMode 24 8
+ KeUserCallbackDispatcher 32 8
+ SystemRangeStart 40 8
+ KiUserExceptionDispatcher 48 8
+ StackBase 56 8
+ StackLimit 64 8
+ BuildVersion 72 4
+ RetpolineStubFunctionTableSize 76 4
+ RetpolineStubFunctionTable 80 8
+ RetpolineStubOffset 88 4
+ RetpolineStubSize 92 4
+ Reserved0 96 16
+KDPC 64
+ TargetInfoAsUlong 0 4
+ Type 0 1
+ Importance 1 1
+ Number 2 2
+ DpcListEntry 8 8
+ ProcessorHistory 16 8
+ DeferredRoutine 24 8
+ DeferredContext 32 8
+ SystemArgument1 40 8
+ SystemArgument2 48 8
+ DpcData 56 8
+KERNINGPAIR 8
+ wFirst 0 2
+ wSecond 2 2
+ iKernAmount 4 4
+KEVENT 24
+ Header 0 24
+KEYBDINPUT 24
+ wVk 0 2
+ wScan 2 2
+ dwFlags 4 4
+ time 8 4
+ dwExtraInfo 16 8
+KEY_BASIC_INFORMATION 24
+ LastWriteTime 0 8
+ TitleIndex 8 4
+ NameLength 12 4
+ Name 16 2
+KEY_CACHED_INFORMATION 40
+ LastWriteTime 0 8
+ TitleIndex 8 4
+ SubKeys 12 4
+ MaxNameLen 16 4
+ Values 20 4
+ MaxValueNameLen 24 4
+ MaxValueDataLen 28 4
+ NameLength 32 4
+KEY_EVENT_RECORD 16
+ bKeyDown 0 4
+ wRepeatCount 4 2
+ wVirtualKeyCode 6 2
+ wVirtualScanCode 8 2
+ uChar 10 2
+ uChar.UnicodeChar 10 2
+ uChar.AsciiChar 10 1
+ dwControlKeyState 12 4
+KEY_FULL_INFORMATION 48
+ LastWriteTime 0 8
+ TitleIndex 8 4
+ ClassOffset 12 4
+ ClassLength 16 4
+ SubKeys 20 4
+ MaxNameLen 24 4
+ MaxClassLen 28 4
+ Values 32 4
+ MaxValueNameLen 36 4
+ MaxValueDataLen 40 4
+ Class 44 2
+KEY_NAME_INFORMATION 8
+ NameLength 0 4
+ Name 4 2
+KEY_NODE_INFORMATION 32
+ LastWriteTime 0 8
+ TitleIndex 8 4
+ ClassOffset 12 4
+ ClassLength 16 4
+ NameLength 20 4
+ Name 24 2
+KEY_VALUE_BASIC_INFORMATION 16
+ TitleIndex 0 4
+ Type 4 4
+ NameLength 8 4
+ Name 12 2
+KEY_VALUE_ENTRY 24
+ ValueName 0 8
+ DataLength 8 4
+ DataOffset 12 4
+ Type 16 4
+KEY_VALUE_FULL_INFORMATION 24
+ TitleIndex 0 4
+ Type 4 4
+ DataOffset 8 4
+ DataLength 12 4
+ NameLength 16 4
+ Name 20 2
+KEY_VALUE_PARTIAL_INFORMATION 16
+ TitleIndex 0 4
+ Type 4 4
+ DataLength 8 4
+ Data 12 1
+KEY_VALUE_PARTIAL_INFORMATION_ALIGN64 12
+ Type 0 4
+ DataLength 4 4
+ Data 8 1
+KEY_VIRTUALIZATION_INFORMATION 4
+ VirtualizationCandidate 0 4 0 1
+ VirtualizationEnabled 0 4 1 1
+ VirtualTarget 0 4 2 1
+ VirtualStore 0 4 3 1
+ VirtualSource 0 4 4 1
+ Reserved 0 4 5 27
+KFLOATING_SAVE 4
+ Dummy 0 4
+~KGDTENTRY64 16
+ LimitLow 0 2
+ BaseLow 2 2
+ Bytes 4 4
+ Bytes.BaseMiddle 4 1
+ Bytes.Flags1 5 1
+ Bytes.Flags2 6 1
+ Bytes.BaseHigh 7 1
+ Bits 4 4
+ Bits.BaseMiddle 4 4 0 8
+ Bits.Type 4 4 8 5
+ Bits.Dpl 4 4 13 2
+ Bits.Present 4 4 15 1
+ Bits.LimitHigh 4 4 16 4
+ Bits.System 4 4 20 1
+ Bits.LongMode 4 4 21 1
+ Bits.DefaultBig 4 4 22 1
+ Bits.Granularity 4 4 23 1
+ Bits.BaseHigh 4 4 24 8
+ BaseUpper 8 4
+ MustBeZero 12 4
+ DataLow 0 8
+ DataHigh 8 8
+~KIDTENTRY64 16
+ OffsetLow 0 2
+ Selector 2 2
+ IstIndex 4 2 0 3
+ Reserved0 4 2 3 5
+ Type 4 2 8 5
+ Dpl 4 2 13 2
+ Present 4 2 15 1
+ OffsetMiddle 6 2
+ OffsetHigh 8 4
+ Reserved1 12 4
+ Alignment 0 8
+~KLDR_DATA_TABLE_ENTRY 160
+ InLoadOrderLinks 0 16
+ ExceptionTable 16 8
+ ExceptionTableSize 24 4
+ GpValue 32 8
+ NonPagedDebugInfo 40 8
+ DllBase 48 8
+ EntryPoint 56 8
+ SizeOfImage 64 4
+ FullDllName 72 16
+ BaseDllName 88 16
+ Flags 104 4
+ LoadCount 108 2
+ u1 110 2
+ u1.SignatureLevel 110 2 0 4
+ u1.SignatureType 110 2 4 3
+ u1.Unused 110 2 7 9
+ u1.EntireField 110 2
+ SectionPointer 112 8
+ CheckSum 120 4
+ CoverageSectionSize 124 4
+ CoverageSection 128 8
+ LoadedImports 136 8
+ Spare 144 8
+ SizeOfImageNotRounded 152 4
+ TimeDateStamp 156 4
+KLOCK_QUEUE_HANDLE 24
+ LockQueue 0 16
+ OldIrql 16 1
+KMUTANT 56
+ Header 0 24
+ MutantListEntry 24 16
+ OwnerThread 40 8
+ MutantFlags 48 1
+ Abandoned 48 1 0 1
+ Spare1 48 1 1 7
+ ApcDisable 49 1
+KNONVOLATILE_CONTEXT_POINTERS 256
+ FloatingContext 0 128
+ Xmm0 0 8
+ Xmm1 8 8
+ Xmm2 16 8
+ Xmm3 24 8
+ Xmm4 32 8
+ Xmm5 40 8
+ Xmm6 48 8
+ Xmm7 56 8
+ Xmm8 64 8
+ Xmm9 72 8
+ Xmm10 80 8
+ Xmm11 88 8
+ Xmm12 96 8
+ Xmm13 104 8
+ Xmm14 112 8
+ Xmm15 120 8
+ IntegerContext 128 128
+ Rax 128 8
+ Rcx 136 8
+ Rdx 144 8
+ Rbx 152 8
+ Rsp 160 8
+ Rbp 168 8
+ Rsi 176 8
+ Rdi 184 8
+ R8 192 8
+ R9 200 8
+ R10 208 8
+ R11 216 8
+ R12 224 8
+ R13 232 8
+ R14 240 8
+ R15 248 8
+KPCR 376
+ NtTib 0 56
+ GdtBase 0 8
+ TssBase 8 8
+ UserRsp 16 8
+ Self 24 8
+ CurrentPrcb 32 8
+ LockArray 40 8
+ Used_Self 48 8
+ IdtBase 56 8
+ Unused 64 16
+ Irql 80 1
+ SecondLevelCacheAssociativity 81 1
+ ObsoleteNumber 82 1
+ Fill0 83 1
+ Unused0 84 12
+ MajorVersion 96 2
+ MinorVersion 98 2
+ StallScaleFactor 100 4
+ Unused1 104 24
+ KernelReserved 128 60
+ SecondLevelCacheSize 188 4
+ HalReserved 192 64
+ Unused2 256 4
+ KdVersionBlock 264 8
+ Unused3 272 8
+ PcrAlign1 280 96
+KSEMAPHORE 32
+ Header 0 24
+ Limit 24 4
+KSPIN_LOCK_QUEUE 16
+ Next 0 8
+ Lock 8 8
+KSYSTEM_TIME 12
+ LowPart 0 4
+ High1Time 4 4
+ High2Time 8 4
+KTIMER 64
+ Header 0 24
+ DueTime 24 8
+ TimerListEntry 32 16
+ Dpc 48 8
+ Processor 56 2
+ TimerType 58 1
+ TimerDifObjTracking 59 1
+ Period 60 4
+~KTSS64 104
+ Reserved0 0 4
+ Rsp0 4 8
+ Rsp1 12 8
+ Rsp2 20 8
+ Ist 28 64
+ Reserved1 92 8
+ Reserved2 100 2
+ IoMapBase 102 2
+KUSER_SHARED_DATA 2720
+ TickCountLowDeprecated 0 4
+ TickCountMultiplier 4 4
+ InterruptTime 8 12
+ SystemTime 20 12
+ TimeZoneBias 32 12
+ ImageNumberLow 44 2
+ ImageNumberHigh 46 2
+ NtSystemRoot 48 520
+ MaxStackTraceDepth 568 4
+ CryptoExponent 572 4
+ TimeZoneId 576 4
+ LargePageMinimum 580 4
+ AitSamplingValue 584 4
+ AppCompatFlag 588 4
+ RNGSeedVersion 592 8
+ GlobalValidationRunlevel 600 4
+ TimeZoneBiasStamp 604 4
+ NtBuildNumber 608 4
+ NtProductType 612 4
+ ProductTypeIsValid 616 1
+ Reserved0 617 1
+ NativeProcessorArchitecture 618 2
+ NtMajorVersion 620 4
+ NtMinorVersion 624 4
+ ProcessorFeatures 628 64
+ Reserved1 692 4
+ Reserved3 696 4
+ TimeSlip 700 4
+ AlternativeArchitecture 704 4
+ BootId 708 4
+ SystemExpirationDate 712 8
+ SuiteMask 720 4
+ KdDebuggerEnabled 724 1
+ MitigationPolicies 725 1
+ NXSupportPolicy 725 1 0 2
+ SEHValidationPolicy 725 1 2 2
+ CurDirDevicesSkippedForDlls 725 1 4 2
+ Reserved 725 1 6 2
+ CyclesPerYield 726 2
+ ActiveConsoleId 728 4
+ DismountCount 732 4
+ ComPlusPackage 736 4
+ LastSystemRITEventTickCount 740 4
+ NumberOfPhysicalPages 744 4
+ SafeBootMode 748 1
+ VirtualizationFlags 749 1
+ Reserved12 750 2
+ SharedDataFlags 752 4
+ DbgErrorPortPresent 752 4 0 1
+ DbgElevationEnabled 752 4 1 1
+ DbgVirtEnabled 752 4 2 1
+ DbgInstallerDetectEnabled 752 4 3 1
+ DbgLkgEnabled 752 4 4 1
+ DbgDynProcessorEnabled 752 4 5 1
+ DbgConsoleBrokerEnabled 752 4 6 1
+ DbgSecureBootEnabled 752 4 7 1
+ DbgMultiSessionSku 752 4 8 1
+ DbgMultiUsersInSessionSku 752 4 9 1
+ DbgStateSeparationEnabled 752 4 10 1
+ SpareBits 752 4 11 21
+ DataFlagsPad 756 4
+ TestRetInstruction 760 8
+ QpcFrequency 768 8
+ SystemCall 776 4
+ Reserved2 780 4
+ FullNumberOfPhysicalPages 784 8
+ SystemCallPad 792 8
+ TickCount 800 12
+ TickCountQuad 800 8
+ ReservedTickCountOverlay 800 12
+ TickCountPad 812 4
+ Cookie 816 4
+ CookiePad 820 4
+ ConsoleSessionForegroundProcessId 824 8
+ TimeUpdateLock 832 8
+ BaselineSystemTimeQpc 840 8
+ BaselineInterruptTimeQpc 848 8
+ QpcSystemTimeIncrement 856 8
+ QpcInterruptTimeIncrement 864 8
+ QpcSystemTimeIncrementShift 872 1
+ QpcInterruptTimeIncrementShift 873 1
+ UnparkedProcessorCount 874 2
+ EnclaveFeatureMask 876 16
+ TelemetryCoverageRound 892 4
+ UserModeGlobalLogger 896 32
+ ImageFileExecutionOptions 928 4
+ LangGenerationCount 932 4
+ Reserved4 936 8
+ InterruptTimeBias 944 8
+ QpcBias 952 8
+ ActiveProcessorCount 960 4
+ ActiveGroupCount 964 1
+ Reserved9 965 1
+ QpcData 966 2
+ QpcBypassEnabled 966 1
+ QpcReserved 967 1
+ TimeZoneBiasEffectiveStart 968 8
+ TimeZoneBiasEffectiveEnd 976 8
+ XState 984 856
+ UserPointerAuthMask 1840 8
+ Reserved10 1848 856
+ FeatureConfigurationChangeStamp 2704 12
+ Spare 2716 4
+KWAIT_BLOCK 48
+ WaitListEntry 0 16
+ WaitType 16 1
+ BlockState 17 1
+ WaitKey 18 2
+ SpareLong 20 4
+ Thread 24 8
+ NotificationQueue 24 8
+ Dpc 24 8
+ Object 32 8
+ SparePtr 40 8
+LARGE_INTEGER 8
+ LowPart 0 4
+ HighPart 4 4
+ u 0 8
+ u.LowPart 0 4
+ u.HighPart 4 4
+ QuadPart 0 8
+LASTINPUTINFO 8
+ cbSize 0 4
+ dwTime 4 4
+~LDRP_CSLIST 8
+ Tail 0 8
+~LDR_DATA_TABLE_ENTRY 288
+ InLoadOrderLinks 0 16
+ InMemoryOrderLinks 16 16
+ InInitializationOrderLinks 32 16
+ DllBase 48 8
+ EntryPoint 56 8
+ SizeOfImage 64 4
+ FullDllName 72 16
+ BaseDllName 88 16
+ FlagGroup 104 4
+ Flags 104 4
+ PackagedBinary 104 4 0 1
+ MarkedForRemoval 104 4 1 1
+ ImageDll 104 4 2 1
+ LoadNotificationsSent 104 4 3 1
+ TelemetryEntryProcessed 104 4 4 1
+ ProcessStaticImport 104 4 5 1
+ InLegacyLists 104 4 6 1
+ InIndexes 104 4 7 1
+ ShimDll 104 4 8 1
+ InExceptionTable 104 4 9 1
+ ReservedFlags1 104 4 10 2
+ LoadInProgress 104 4 12 1
+ LoadConfigProcessed 104 4 13 1
+ EntryProcessed 104 4 14 1
+ ProtectDelayLoad 104 4 15 1
+ ReservedFlags3 104 4 16 2
+ DontCallForThreads 104 4 18 1
+ ProcessAttachCalled 104 4 19 1
+ ProcessAttachFailed 104 4 20 1
+ CorDeferredValidate 104 4 21 1
+ CorImage 104 4 22 1
+ DontRelocate 104 4 23 1
+ CorILOnly 104 4 24 1
+ ChpeImage 104 4 25 1
+ ReservedFlags5 104 4 26 2
+ Redirected 104 4 28 1
+ ReservedFlags6 104 4 29 2
+ CompatDatabaseProcessed 104 4 31 1
+ ObsoleteLoadCount 108 2
+ TlsIndex 110 2
+ HashLinks 112 16
+ TimeDateStamp 128 4
+ EntryPointActivationContext 136 8
+ Lock 144 8
+ DdagNode 152 8
+ NodeModuleLink 160 16
+ LoadContext 176 8
+ ParentDllBase 184 8
+ SwitchBackContext 192 8
+ BaseAddressIndexNode 200 24
+ MappingInfoIndexNode 224 24
+ OriginalBase 248 8
+ LoadTime 256 8
+ BaseNameHashValue 264 4
+ LoadReason 268 4
+ ImplicitPathOptions 272 4
+ ReferenceCount 276 4
+ DependentLoadFlags 280 4
+ SigningLevel 284 1
+~LDR_DDAG_NODE 80
+ Modules 0 16
+ ServiceTagList 16 8
+ LoadCount 24 4
+ LoadWhileUnloadingCount 28 4
+ LowestLink 32 4
+ Dependencies 40 8
+ IncomingDependencies 48 8
+ State 56 4
+ CondenseLink 64 8
+ PreorderNumber 72 4
+~LDR_SERVICE_TAG_RECORD 16
+ Next 0 8
+ ServiceTag 8 4
+LDT_ENTRY 8
+ LimitLow 0 2
+ BaseLow 2 2
+ HighWord 4 4
+ HighWord.Bytes 4 4
+ HighWord.Bytes.BaseMid 4 1
+ HighWord.Bytes.Flags1 5 1
+ HighWord.Bytes.Flags2 6 1
+ HighWord.Bytes.BaseHi 7 1
+ HighWord.Bits 4 4
+ HighWord.Bits.BaseMid 4 4 0 8
+ HighWord.Bits.Type 4 4 8 5
+ HighWord.Bits.Dpl 4 4 13 2
+ HighWord.Bits.Pres 4 4 15 1
+ HighWord.Bits.LimitHi 4 4 16 4
+ HighWord.Bits.Sys 4 4 20 1
+ HighWord.Bits.Reserved_0 4 4 21 1
+ HighWord.Bits.Default_Big 4 4 22 1
+ HighWord.Bits.Granularity 4 4 23 1
+ HighWord.Bits.BaseHi 4 4 24 8
+~LEAP_SECOND_DATA 16
+ Enabled 0 1
+ Count 4 4
+ Data 8 8
+LINGER 4
+ l_onoff 0 2
+ l_linger 2 2
+LIST_ENTRY 16
+ Flink 0 8
+ Blink 8 8
+LIST_ENTRY32 8
+ Flink 0 4
+ Blink 4 4
+LIST_ENTRY64 16
+ Flink 0 8
+ Blink 8 8
+LOADED_IMAGE 88
+ ModuleName 0 8
+ hFile 8 8
+ MappedAddress 16 8
+ FileHeader 24 8
+ LastRvaSection 32 8
+ NumberOfSections 40 4
+ Sections 48 8
+ Characteristics 56 4
+ fSystemImage 60 1
+ fDOSImage 61 1
+ fReadOnly 62 1
+ Version 63 1
+ Links 64 16
+ SizeOfImage 80 4
+LOAD_DLL_DEBUG_INFO 40
+ hFile 0 8
+ lpBaseOfDll 8 8
+ dwDebugInfoFileOffset 16 4
+ nDebugInfoSize 20 4
+ lpImageName 24 8
+ fUnicode 32 2
+LOGBRUSH 16
+ lbStyle 0 4
+ lbColor 4 4
+ lbHatch 8 8
+LOGFONTA 60
+ lfHeight 0 4
+ lfWidth 4 4
+ lfEscapement 8 4
+ lfOrientation 12 4
+ lfWeight 16 4
+ lfItalic 20 1
+ lfUnderline 21 1
+ lfStrikeOut 22 1
+ lfCharSet 23 1
+ lfOutPrecision 24 1
+ lfClipPrecision 25 1
+ lfQuality 26 1
+ lfPitchAndFamily 27 1
+ lfFaceName 28 32
+LOGFONTW 92
+ lfHeight 0 4
+ lfWidth 4 4
+ lfEscapement 8 4
+ lfOrientation 12 4
+ lfWeight 16 4
+ lfItalic 20 1
+ lfUnderline 21 1
+ lfStrikeOut 22 1
+ lfCharSet 23 1
+ lfOutPrecision 24 1
+ lfClipPrecision 25 1
+ lfQuality 26 1
+ lfPitchAndFamily 27 1
+ lfFaceName 28 64
+LOGPALETTE 8
+ palVersion 0 2
+ palNumEntries 2 2
+ palPalEntry 4 4
+LOGPEN 16
+ lopnStyle 0 4
+ lopnWidth 4 8
+ lopnColor 12 4
+LOOKASIDE_LIST_EX 96
+ L 0 96
+LUID 8
+ LowPart 0 4
+ HighPart 4 4
+LUID_AND_ATTRIBUTES 12
+ Luid 0 8
+ Attributes 8 4
+LVCOLUMNW 56
+ mask 0 4
+ fmt 4 4
+ cx 8 4
+ pszText 16 8
+ cchTextMax 24 4
+ iSubItem 28 4
+ iImage 32 4
+ iOrder 36 4
+ cxMin 40 4
+ cxDefault 44 4
+ cxIdeal 48 4
+LVITEMW 88
+ mask 0 4
+ iItem 4 4
+ iSubItem 8 4
+ state 12 4
+ stateMask 16 4
+ pszText 24 8
+ cchTextMax 32 4
+ iImage 36 4
+ lParam 40 8
+ iIndent 48 4
+ iGroupId 52 4
+ cColumns 56 4
+ puColumns 64 8
+ piColFmt 72 8
+ iGroup 80 4
+M128A 16
+ Low 0 8
+ High 8 8
+MCG_STATUS 8
+ RestartIpValid 0 4 0 1
+ ErrorIpValid 0 4 1 1
+ MachineCheckInProgress 0 4 2 1
+ LocalMceValid 0 4 3 1
+ Reserved1 0 4 4 28
+ Reserved2 4 4
+ QuadPart 0 8
+MDL 48
+ Next 0 8
+ Size 8 2
+ MdlFlags 10 2
+ Process 16 8
+ MappedSystemVa 24 8
+ StartVa 32 8
+ ByteCount 40 4
+ ByteOffset 44 4
+MEASUREITEMSTRUCT 32
+ CtlType 0 4
+ CtlID 4 4
+ itemID 8 4
+ itemWidth 12 4
+ itemHeight 16 4
+ itemData 24 8
+MEMORYSTATUS 56
+ dwLength 0 4
+ dwMemoryLoad 4 4
+ dwTotalPhys 8 8
+ dwAvailPhys 16 8
+ dwTotalPageFile 24 8
+ dwAvailPageFile 32 8
+ dwTotalVirtual 40 8
+ dwAvailVirtual 48 8
+MEMORYSTATUSEX 64
+ dwLength 0 4
+ dwMemoryLoad 4 4
+ ullTotalPhys 8 8
+ ullAvailPhys 16 8
+ ullTotalPageFile 24 8
+ ullAvailPageFile 32 8
+ ullTotalVirtual 40 8
+ ullAvailVirtual 48 8
+ ullAvailExtendedVirtual 56 8
+MEMORY_BASIC_INFORMATION 48
+ BaseAddress 0 8
+ AllocationBase 8 8
+ AllocationProtect 16 4
+ PartitionId 20 2
+ RegionSize 24 8
+ State 32 4
+ Protect 36 4
+ Type 40 4
+MEMORY_BASIC_INFORMATION32 28
+ BaseAddress 0 4
+ AllocationBase 4 4
+ AllocationProtect 8 4
+ RegionSize 12 4
+ State 16 4
+ Protect 20 4
+ Type 24 4
+MEMORY_BASIC_INFORMATION64 48
+ BaseAddress 0 8
+ AllocationBase 8 8
+ AllocationProtect 16 4
+ __alignment1 20 4
+ RegionSize 24 8
+ State 32 4
+ Protect 36 4
+ Type 40 4
+ __alignment2 44 4
+MENUITEMINFOA 80
+ cbSize 0 4
+ fMask 4 4
+ fType 8 4
+ fState 12 4
+ wID 16 4
+ hSubMenu 24 8
+ hbmpChecked 32 8
+ hbmpUnchecked 40 8
+ dwItemData 48 8
+ dwTypeData 56 8
+ cch 64 4
+ hbmpItem 72 8
+MENUITEMINFOW 80
+ cbSize 0 4
+ fMask 4 4
+ fType 8 4
+ fState 12 4
+ wID 16 4
+ hSubMenu 24 8
+ hbmpChecked 32 8
+ hbmpUnchecked 40 8
+ dwItemData 48 8
+ dwTypeData 56 8
+ cch 64 4
+ hbmpItem 72 8
+MENU_EVENT_RECORD 4
+ dwCommandId 0 4
+METAFILEPICT 24
+ mm 0 4
+ xExt 4 4
+ yExt 8 4
+ hMF 16 8
+METAHEADER 18
+ mtType 0 2
+ mtHeaderSize 2 2
+ mtVersion 4 2
+ mtSize 6 4
+ mtNoObjects 10 2
+ mtMaxRecord 12 4
+ mtNoParameters 16 2
+MIB_IFROW 860
+ wszName 0 512
+ dwIndex 512 4
+ dwType 516 4
+ dwMtu 520 4
+ dwSpeed 524 4
+ dwPhysAddrLen 528 4
+ bPhysAddr 532 8
+ dwAdminStatus 540 4
+ dwOperStatus 544 4
+ dwLastChange 548 4
+ dwInOctets 552 4
+ dwInUcastPkts 556 4
+ dwInNUcastPkts 560 4
+ dwInDiscards 564 4
+ dwInErrors 568 4
+ dwInUnknownProtos 572 4
+ dwOutOctets 576 4
+ dwOutUcastPkts 580 4
+ dwOutNUcastPkts 584 4
+ dwOutDiscards 588 4
+ dwOutErrors 592 4
+ dwOutQLen 596 4
+ dwDescrLen 600 4
+ bDescr 604 256
+MIB_IPADDRROW_XP 24
+ dwAddr 0 4
+ dwIndex 4 4
+ dwMask 8 4
+ dwBCastAddr 12 4
+ dwReasmSize 16 4
+ unused1 20 2
+ wType 22 2
+MIB_IPFORWARDROW 56
+ dwForwardDest 0 4
+ dwForwardMask 4 4
+ dwForwardPolicy 8 4
+ dwForwardNextHop 12 4
+ dwForwardIfIndex 16 4
+ dwForwardType 20 4
+ ForwardType 20 4
+ dwForwardProto 24 4
+ ForwardProto 24 4
+ dwForwardAge 28 4
+ dwForwardNextHopAS 32 4
+ dwForwardMetric1 36 4
+ dwForwardMetric2 40 4
+ dwForwardMetric3 44 4
+ dwForwardMetric4 48 4
+ dwForwardMetric5 52 4
+MIB_TCP6ROW_OWNER_PID 56
+ ucLocalAddr 0 16
+ dwLocalScopeId 16 4
+ dwLocalPort 20 4
+ ucRemoteAddr 24 16
+ dwRemoteScopeId 40 4
+ dwRemotePort 44 4
+ dwState 48 4
+ dwOwningPid 52 4
+MIB_TCPROW_LH 20
+ dwState 0 4
+ State 0 4
+ dwLocalAddr 4 4
+ dwLocalPort 8 4
+ dwRemoteAddr 12 4
+ dwRemotePort 16 4
+MIB_TCPROW_OWNER_MODULE 160
+ dwState 0 4
+ dwLocalAddr 4 4
+ dwLocalPort 8 4
+ dwRemoteAddr 12 4
+ dwRemotePort 16 4
+ dwOwningPid 20 4
+ liCreateTimestamp 24 8
+ OwningModuleInfo 32 128
+MIB_TCPROW_OWNER_PID 24
+ dwState 0 4
+ dwLocalAddr 4 4
+ dwLocalPort 8 4
+ dwRemoteAddr 12 4
+ dwRemotePort 16 4
+ dwOwningPid 20 4
+MIB_TCPTABLE_OWNER_PID 28
+ dwNumEntries 0 4
+ table 4 24
+MIB_UDPROW_OWNER_PID 12
+ dwLocalAddr 0 4
+ dwLocalPort 4 4
+ dwOwningPid 8 4
+MIDL_STUBLESS_PROXY_INFO 48
+ pStubDesc 0 8
+ ProcFormatString 8 8
+ FormatStringOffset 16 8
+ pTransferSyntax 24 8
+ nCount 32 8
+ pSyntaxInfo 40 8
+MIDL_STUB_DESC 152
+ RpcInterfaceInformation 0 8
+ pfnAllocate 8 8
+ pfnFree 16 8
+ IMPLICIT_HANDLE_INFO 24 8
+ IMPLICIT_HANDLE_INFO.pAutoHandle 24 8
+ IMPLICIT_HANDLE_INFO.pPrimitiveHandle 24 8
+ IMPLICIT_HANDLE_INFO.pGenericBindingInfo 24 8
+ apfnNdrRundownRoutines 32 8
+ aGenericBindingRoutinePairs 40 8
+ apfnExprEval 48 8
+ aXmitQuintuple 56 8
+ pFormatTypes 64 8
+ fCheckBounds 72 4
+ Version 76 4
+ pMallocFreeStruct 80 8
+ MIDLVersion 88 4
+ CommFaultOffsets 96 8
+ aUserMarshalQuadruple 104 8
+ NotifyRoutineTable 112 8
+ mFlags 120 8
+ CsRoutineTables 128 8
+ ProxyServerInfo 136 8
+ pExprInfo 144 8
+MINIDUMP_CALLBACK_INPUT 1312
+ ProcessId 0 4
+ ProcessHandle 4 8
+ CallbackType 12 4
+ Status 16 4
+ Thread 16 1280
+ ThreadEx 16 1296
+ Module 16 104
+ IncludeThread 16 4
+ IncludeModule 16 8
+ Io 16 28
+ ReadMemoryFailure 16 16
+ SecondaryFlags 16 4
+ VmQuery 16 8
+ VmPreRead 16 20
+ VmPostRead 16 28
+ CompressedMemoryStreamFinish 16 12
+MINIDUMP_CALLBACK_OUTPUT 52
+ ModuleWriteFlags 0 4
+ ThreadWriteFlags 0 4
+ SecondaryFlags 0 4
+ MemoryBase 0 8
+ MemorySize 8 4
+ CheckCancel 0 4
+ Cancel 4 4
+ Handle 0 8
+ VmRegion 0 48
+ Continue 48 4
+ VmQueryStatus 0 4
+ VmQueryResult 4 48
+ VmReadStatus 0 4
+ VmReadBytesCompleted 4 4
+ CompressedMemoryStreamStart 0 24
+ Status 0 4
+MINIDUMP_COMPRESSED_MEMORY_STREAM_FINISH_CALLBACK 12
+ CompressedStreamSize 0 8
+ StreamCompressionRate 8 4
+MINIDUMP_COMPRESSED_MEMORY_STREAM_START_CALLBACK 24
+ MaxParallelism 0 4
+ MaxTransferSize 4 4
+ NumaNodeInfoArray 8 8
+ NumaNodeInfoArraySize 16 4
+ Reserved 20 4
+MINIDUMP_DIRECTORY 12
+ StreamType 0 4
+ Location 4 8
+MINIDUMP_EXCEPTION 152
+ ExceptionCode 0 4
+ ExceptionFlags 4 4
+ ExceptionRecord 8 8
+ ExceptionAddress 16 8
+ NumberParameters 24 4
+ __unusedAlignment 28 4
+ ExceptionInformation 32 120
+MINIDUMP_EXCEPTION_INFORMATION 16
+ ThreadId 0 4
+ ExceptionPointers 4 8
+ ClientPointers 12 4
+MINIDUMP_EXCEPTION_STREAM 168
+ ThreadId 0 4
+ __alignment 4 4
+ ExceptionRecord 8 152
+ ThreadContext 160 8
+MINIDUMP_HANDLE_DATA_STREAM 16
+ SizeOfHeader 0 4
+ SizeOfDescriptor 4 4
+ NumberOfDescriptors 8 4
+ Reserved 12 4
+MINIDUMP_HANDLE_DESCRIPTOR 32
+ Handle 0 8
+ TypeNameRva 8 4
+ ObjectNameRva 12 4
+ Attributes 16 4
+ GrantedAccess 20 4
+ HandleCount 24 4
+ PointerCount 28 4
+MINIDUMP_HANDLE_DESCRIPTOR_2 40
+ Handle 0 8
+ TypeNameRva 8 4
+ ObjectNameRva 12 4
+ Attributes 16 4
+ GrantedAccess 20 4
+ HandleCount 24 4
+ PointerCount 28 4
+ ObjectInfoRva 32 4
+ Reserved0 36 4
+MINIDUMP_HANDLE_OBJECT_INFORMATION 12
+ NextInfoRva 0 4
+ InfoType 4 4
+ SizeOfInfo 8 4
+MINIDUMP_HANDLE_OPERATION_LIST 16
+ SizeOfHeader 0 4
+ SizeOfEntry 4 4
+ NumberOfEntries 8 4
+ Reserved 12 4
+MINIDUMP_HEADER 32
+ Signature 0 4
+ Version 4 4
+ NumberOfStreams 8 4
+ StreamDirectoryRva 12 4
+ CheckSum 16 4
+ Reserved 20 4
+ TimeDateStamp 20 4
+ Flags 24 8
+MINIDUMP_INCLUDE_MODULE_CALLBACK 8
+ BaseOfImage 0 8
+MINIDUMP_INCLUDE_THREAD_CALLBACK 4
+ ThreadId 0 4
+MINIDUMP_IO_CALLBACK 28
+ Handle 0 8
+ Offset 8 8
+ Buffer 16 8
+ BufferBytes 24 4
+MINIDUMP_LOCATION_DESCRIPTOR 8
+ DataSize 0 4
+ Rva 4 4
+MINIDUMP_LOCATION_DESCRIPTOR64 16
+ DataSize 0 8
+ Rva 8 8
+MINIDUMP_MEMORY64_LIST 16
+ NumberOfMemoryRanges 0 8
+ BaseRva 8 8
+ MemoryRanges 16 0
+MINIDUMP_MEMORY_DESCRIPTOR 16
+ StartOfMemoryRange 0 8
+ Memory 8 8
+MINIDUMP_MEMORY_DESCRIPTOR64 16
+ StartOfMemoryRange 0 8
+ DataSize 8 8
+MINIDUMP_MEMORY_INFO 48
+ BaseAddress 0 8
+ AllocationBase 8 8
+ AllocationProtect 16 4
+ __alignment1 20 4
+ RegionSize 24 8
+ State 32 4
+ Protect 36 4
+ Type 40 4
+ __alignment2 44 4
+MINIDUMP_MEMORY_INFO_LIST 16
+ SizeOfHeader 0 4
+ SizeOfEntry 4 4
+ NumberOfEntries 8 8
+MINIDUMP_MEMORY_LIST 4
+ NumberOfMemoryRanges 0 4
+ MemoryRanges 4 0
+MINIDUMP_MISC_INFO 24
+ SizeOfInfo 0 4
+ Flags1 4 4
+ ProcessId 8 4
+ ProcessCreateTime 12 4
+ ProcessUserTime 16 4
+ ProcessKernelTime 20 4
+MINIDUMP_MISC_INFO_5 1364
+ SizeOfInfo 0 4
+ Flags1 4 4
+ ProcessId 8 4
+ ProcessCreateTime 12 4
+ ProcessUserTime 16 4
+ ProcessKernelTime 20 4
+ ProcessorMaxMhz 24 4
+ ProcessorCurrentMhz 28 4
+ ProcessorMhzLimit 32 4
+ ProcessorMaxIdleState 36 4
+ ProcessorCurrentIdleState 40 4
+ ProcessIntegrityLevel 44 4
+ ProcessExecuteFlags 48 4
+ ProtectedProcess 52 4
+ TimeZoneId 56 4
+ TimeZone 60 172
+ BuildString 232 520
+ DbgBldStr 752 80
+ XStateData 832 528
+ ProcessCookie 1360 4
+MINIDUMP_MODULE 108
+ BaseOfImage 0 8
+ SizeOfImage 8 4
+ CheckSum 12 4
+ TimeDateStamp 16 4
+ ModuleNameRva 20 4
+ VersionInfo 24 52
+ CvRecord 76 8
+ MiscRecord 84 8
+ Reserved0 92 8
+ Reserved1 100 8
+MINIDUMP_MODULE_CALLBACK 104
+ FullPath 0 8
+ BaseOfImage 8 8
+ SizeOfImage 16 4
+ CheckSum 20 4
+ TimeDateStamp 24 4
+ VersionInfo 28 52
+ CvRecord 80 8
+ SizeOfCvRecord 88 4
+ MiscRecord 92 8
+ SizeOfMiscRecord 100 4
+MINIDUMP_MODULE_LIST 4
+ NumberOfModules 0 4
+ Modules 4 0
+MINIDUMP_PROCESS_VM_COUNTERS_1 80
+ Revision 0 2
+ PageFaultCount 4 4
+ PeakWorkingSetSize 8 8
+ WorkingSetSize 16 8
+ QuotaPeakPagedPoolUsage 24 8
+ QuotaPagedPoolUsage 32 8
+ QuotaPeakNonPagedPoolUsage 40 8
+ QuotaNonPagedPoolUsage 48 8
+ PagefileUsage 56 8
+ PeakPagefileUsage 64 8
+ PrivateUsage 72 8
+MINIDUMP_READ_MEMORY_FAILURE_CALLBACK 16
+ Offset 0 8
+ Bytes 8 4
+ FailureStatus 12 4
+MINIDUMP_STRING 4
+ Length 0 4
+ Buffer 4 0
+MINIDUMP_SYSTEM_BASIC_INFORMATION 52
+ TimerResolution 0 4
+ PageSize 4 4
+ NumberOfPhysicalPages 8 4
+ LowestPhysicalPageNumber 12 4
+ HighestPhysicalPageNumber 16 4
+ AllocationGranularity 20 4
+ MinimumUserModeAddress 24 8
+ MaximumUserModeAddress 32 8
+ ActiveProcessorsAffinityMask 40 8
+ NumberOfProcessors 48 4
+MINIDUMP_SYSTEM_BASIC_PERFORMANCE_INFORMATION 32
+ AvailablePages 0 8
+ CommittedPages 8 8
+ CommitLimit 16 8
+ PeakCommitment 24 8
+MINIDUMP_SYSTEM_FILECACHE_INFORMATION 60
+ CurrentSize 0 8
+ PeakSize 8 8
+ PageFaultCount 16 4
+ MinimumWorkingSet 20 8
+ MaximumWorkingSet 28 8
+ CurrentSizeIncludingTransitionInPages 36 8
+ PeakSizeIncludingTransitionInPages 44 8
+ TransitionRePurposeCount 52 4
+ Flags 56 4
+MINIDUMP_SYSTEM_INFO 56
+ ProcessorArchitecture 0 2
+ ProcessorLevel 2 2
+ ProcessorRevision 4 2
+ Reserved0 6 2
+ NumberOfProcessors 6 1
+ ProductType 7 1
+ MajorVersion 8 4
+ MinorVersion 12 4
+ BuildNumber 16 4
+ PlatformId 20 4
+ CSDVersionRva 24 4
+ Reserved1 28 4
+ SuiteMask 28 2
+ Reserved2 30 2
+ Cpu 32 24
+MINIDUMP_SYSTEM_MEMORY_INFO_1 492
+ Revision 0 2
+ Flags 2 2
+ BasicInfo 4 52
+ FileCacheInfo 56 60
+ BasicPerfInfo 116 32
+ PerfInfo 148 344
+MINIDUMP_SYSTEM_PERFORMANCE_INFORMATION 344
+ IdleProcessTime 0 8
+ IoReadTransferCount 8 8
+ IoWriteTransferCount 16 8
+ IoOtherTransferCount 24 8
+ IoReadOperationCount 32 4
+ IoWriteOperationCount 36 4
+ IoOtherOperationCount 40 4
+ AvailablePages 44 4
+ CommittedPages 48 4
+ CommitLimit 52 4
+ PeakCommitment 56 4
+ PageFaultCount 60 4
+ CopyOnWriteCount 64 4
+ TransitionCount 68 4
+ CacheTransitionCount 72 4
+ DemandZeroCount 76 4
+ PageReadCount 80 4
+ PageReadIoCount 84 4
+ CacheReadCount 88 4
+ CacheIoCount 92 4
+ DirtyPagesWriteCount 96 4
+ DirtyWriteIoCount 100 4
+ MappedPagesWriteCount 104 4
+ MappedWriteIoCount 108 4
+ PagedPoolPages 112 4
+ NonPagedPoolPages 116 4
+ PagedPoolAllocs 120 4
+ PagedPoolFrees 124 4
+ NonPagedPoolAllocs 128 4
+ NonPagedPoolFrees 132 4
+ FreeSystemPtes 136 4
+ ResidentSystemCodePage 140 4
+ TotalSystemDriverPages 144 4
+ TotalSystemCodePages 148 4
+ NonPagedPoolLookasideHits 152 4
+ PagedPoolLookasideHits 156 4
+ AvailablePagedPoolPages 160 4
+ ResidentSystemCachePage 164 4
+ ResidentPagedPoolPage 168 4
+ ResidentSystemDriverPage 172 4
+ CcFastReadNoWait 176 4
+ CcFastReadWait 180 4
+ CcFastReadResourceMiss 184 4
+ CcFastReadNotPossible 188 4
+ CcFastMdlReadNoWait 192 4
+ CcFastMdlReadWait 196 4
+ CcFastMdlReadResourceMiss 200 4
+ CcFastMdlReadNotPossible 204 4
+ CcMapDataNoWait 208 4
+ CcMapDataWait 212 4
+ CcMapDataNoWaitMiss 216 4
+ CcMapDataWaitMiss 220 4
+ CcPinMappedDataCount 224 4
+ CcPinReadNoWait 228 4
+ CcPinReadWait 232 4
+ CcPinReadNoWaitMiss 236 4
+ CcPinReadWaitMiss 240 4
+ CcCopyReadNoWait 244 4
+ CcCopyReadWait 248 4
+ CcCopyReadNoWaitMiss 252 4
+ CcCopyReadWaitMiss 256 4
+ CcMdlReadNoWait 260 4
+ CcMdlReadWait 264 4
+ CcMdlReadNoWaitMiss 268 4
+ CcMdlReadWaitMiss 272 4
+ CcReadAheadIos 276 4
+ CcLazyWriteIos 280 4
+ CcLazyWritePages 284 4
+ CcDataFlushes 288 4
+ CcDataPages 292 4
+ ContextSwitches 296 4
+ FirstLevelTbFills 300 4
+ SecondLevelTbFills 304 4
+ SystemCalls 308 4
+ CcTotalDirtyPages 312 8
+ CcDirtyPageThreshold 320 8
+ ResidentAvailablePages 328 8
+ SharedCommittedPages 336 8
+MINIDUMP_THREAD 48
+ ThreadId 0 4
+ SuspendCount 4 4
+ PriorityClass 8 4
+ Priority 12 4
+ Teb 16 8
+ Stack 24 16
+ ThreadContext 40 8
+MINIDUMP_THREAD_CALLBACK 1280
+ ThreadId 0 4
+ ThreadHandle 4 8
+ Context 16 1232
+ SizeOfContext 1248 4
+ StackBase 1252 8
+ StackEnd 1260 8
+MINIDUMP_THREAD_EX 64
+ ThreadId 0 4
+ SuspendCount 4 4
+ PriorityClass 8 4
+ Priority 12 4
+ Teb 16 8
+ Stack 24 16
+ ThreadContext 40 8
+ BackingStore 48 16
+MINIDUMP_THREAD_EX_CALLBACK 1296
+ ThreadId 0 4
+ ThreadHandle 4 8
+ Context 16 1232
+ SizeOfContext 1248 4
+ StackBase 1252 8
+ StackEnd 1260 8
+ BackingStoreBase 1268 8
+ BackingStoreEnd 1276 8
+MINIDUMP_THREAD_EX_LIST 4
+ NumberOfThreads 0 4
+ Threads 4 0
+MINIDUMP_THREAD_INFO 64
+ ThreadId 0 4
+ DumpFlags 4 4
+ DumpError 8 4
+ ExitStatus 12 4
+ CreateTime 16 8
+ ExitTime 24 8
+ KernelTime 32 8
+ UserTime 40 8
+ StartAddress 48 8
+ Affinity 56 8
+MINIDUMP_THREAD_INFO_LIST 12
+ SizeOfHeader 0 4
+ SizeOfEntry 4 4
+ NumberOfEntries 8 4
+MINIDUMP_THREAD_LIST 4
+ NumberOfThreads 0 4
+ Threads 4 0
+MINIDUMP_THREAD_NAME 12
+ ThreadId 0 4
+ RvaOfThreadName 4 8
+MINIDUMP_THREAD_NAME_LIST 4
+ NumberOfThreadNames 0 4
+ ThreadNames 4 0
+MINIDUMP_TOKEN_INFO_HEADER 16
+ TokenSize 0 4
+ TokenId 4 4
+ TokenHandle 8 8
+MINIDUMP_UNLOADED_MODULE 24
+ BaseOfImage 0 8
+ SizeOfImage 8 4
+ CheckSum 12 4
+ TimeDateStamp 16 4
+ ModuleNameRva 20 4
+MINIDUMP_UNLOADED_MODULE_LIST 12
+ SizeOfHeader 0 4
+ SizeOfEntry 4 4
+ NumberOfEntries 8 4
+MINIDUMP_USER_RECORD 12
+ Type 0 4
+ Memory 4 8
+MINIDUMP_USER_STREAM 16
+ Type 0 4
+ BufferSize 4 4
+ Buffer 8 8
+MINIDUMP_USER_STREAM_INFORMATION 12
+ UserStreamCount 0 4
+ UserStreamArray 4 8
+MINIDUMP_VM_POST_READ_CALLBACK 28
+ Offset 0 8
+ Buffer 8 8
+ Size 16 4
+ Completed 20 4
+ Status 24 4
+MINIDUMP_VM_PRE_READ_CALLBACK 20
+ Offset 0 8
+ Buffer 8 8
+ Size 16 4
+MINIDUMP_VM_QUERY_CALLBACK 8
+ Offset 0 8
+MINMAXINFO 40
+ ptReserved 0 8
+ ptMaxSize 8 8
+ ptMaxPosition 16 8
+ ptMinTrackSize 24 8
+ ptMaxTrackSize 32 8
+MODLOAD_DATA 24
+ ssize 0 4
+ ssig 4 4
+ data 8 8
+ size 16 4
+ flags 20 4
+MODULEENTRY32 568
+ dwSize 0 4
+ th32ModuleID 4 4
+ th32ProcessID 8 4
+ GlblcntUsage 12 4
+ ProccntUsage 16 4
+ modBaseAddr 24 8
+ modBaseSize 32 4
+ hModule 40 8
+ szModule 48 256
+ szExePath 304 260
+MODULEENTRY32W 1080
+ dwSize 0 4
+ th32ModuleID 4 4
+ th32ProcessID 8 4
+ GlblcntUsage 12 4
+ ProccntUsage 16 4
+ modBaseAddr 24 8
+ modBaseSize 32 4
+ hModule 40 8
+ szModule 48 512
+ szExePath 560 520
+MODULEINFO 24
+ lpBaseOfDll 0 8
+ SizeOfImage 8 4
+ EntryPoint 16 8
+MONITORINFO 40
+ cbSize 0 4
+ rcMonitor 4 16
+ rcWork 20 16
+ dwFlags 36 4
+MONITORINFOEXW 104
+ cbSize 0 4
+ rcMonitor 4 16
+ rcWork 20 16
+ dwFlags 36 4
+ szDevice 40 64
+MOUSEHOOKSTRUCT 32
+ pt 0 8
+ hwnd 8 8
+ wHitTestCode 16 4
+ dwExtraInfo 24 8
+MOUSEINPUT 32
+ dx 0 4
+ dy 4 4
+ mouseData 8 4
+ dwFlags 12 4
+ time 16 4
+ dwExtraInfo 24 8
+MOUSE_EVENT_RECORD 16
+ dwMousePosition 0 4
+ dwButtonState 4 4
+ dwControlKeyState 8 4
+ dwEventFlags 12 4
+MSG 48
+ hwnd 0 8
+ message 8 4
+ wParam 16 8
+ lParam 24 8
+ time 32 4
+ pt 36 8
+MSGBOXPARAMSW 80
+ cbSize 0 4
+ hwndOwner 8 8
+ hInstance 16 8
+ lpszText 24 8
+ lpszCaption 32 8
+ dwStyle 40 4
+ lpszIcon 48 8
+ dwContextHelpId 56 8
+ lpfnMsgBoxCallback 64 8
+ dwLanguageId 72 4
+MSLLHOOKSTRUCT 32
+ pt 0 8
+ mouseData 8 4
+ flags 12 4
+ time 16 4
+ dwExtraInfo 24 8
+MULTI_QI 24
+ pIID 0 8
+ pItf 8 8
+ hr 16 4
+NCCALCSIZE_PARAMS 56
+ rgrc 0 48
+ lppos 48 8
+NET_LUID_LH 8
+ Value 0 8
+ Info 0 8
+ Info.Reserved 0 8 0 24
+ Info.NetLuidIndex 0 8 24 24
+ Info.IfType 0 8 48 16
+NLSVERSIONINFOEX 32
+ dwNLSVersionInfoSize 0 4
+ dwNLSVersion 4 4
+ dwDefinedVersion 8 4
+ dwEffectiveId 12 4
+ guidCustomVersion 16 16
+NMHDR 24
+ hwndFrom 0 8
+ idFrom 8 8
+ code 16 4
+NONCLIENTMETRICSW 504
+ cbSize 0 4
+ iBorderWidth 4 4
+ iScrollWidth 8 4
+ iScrollHeight 12 4
+ iCaptionWidth 16 4
+ iCaptionHeight 20 4
+ lfCaptionFont 24 92
+ iSmCaptionWidth 116 4
+ iSmCaptionHeight 120 4
+ lfSmCaptionFont 124 92
+ iMenuWidth 216 4
+ iMenuHeight 220 4
+ lfMenuFont 224 92
+ lfStatusFont 316 92
+ lfMessageFont 408 92
+ iPaddedBorderWidth 500 4
+NON_PAGED_DEBUG_INFO 32
+ Signature 0 2
+ Flags 2 2
+ Size 4 4
+ Machine 8 2
+ Characteristics 10 2
+ TimeDateStamp 12 4
+ CheckSum 16 4
+ SizeOfImage 20 4
+ ImageBase 24 8
+NOTIFYICONDATAA 528
+ cbSize 0 4
+ hWnd 8 8
+ uID 16 4
+ uFlags 20 4
+ uCallbackMessage 24 4
+ hIcon 32 8
+ szTip 40 128
+ dwState 168 4
+ dwStateMask 172 4
+ szInfo 176 256
+ uTimeout 432 4
+ uVersion 432 4
+ szInfoTitle 436 64
+ dwInfoFlags 500 4
+ guidItem 504 16
+ hBalloonIcon 520 8
+NOTIFYICONDATAW 976
+ cbSize 0 4
+ hWnd 8 8
+ uID 16 4
+ uFlags 20 4
+ uCallbackMessage 24 4
+ hIcon 32 8
+ szTip 40 256
+ dwState 296 4
+ dwStateMask 300 4
+ szInfo 304 512
+ uTimeout 816 4
+ uVersion 816 4
+ szInfoTitle 820 128
+ dwInfoFlags 948 4
+ guidItem 952 16
+ hBalloonIcon 968 8
+NPAGED_LOOKASIDE_LIST 128
+ L 0 128
+NTFS_VOLUME_DATA_BUFFER 96
+ VolumeSerialNumber 0 8
+ NumberSectors 8 8
+ TotalClusters 16 8
+ FreeClusters 24 8
+ TotalReserved 32 8
+ BytesPerSector 40 4
+ BytesPerCluster 44 4
+ BytesPerFileRecordSegment 48 4
+ ClustersPerFileRecordSegment 52 4
+ MftValidDataLength 56 8
+ MftStartLcn 64 8
+ Mft2StartLcn 72 8
+ MftZoneStart 80 8
+ MftZoneEnd 88 8
+NT_TIB 56
+ ExceptionList 0 8
+ StackBase 8 8
+ StackLimit 16 8
+ SubSystemTib 24 8
+ FiberData 32 8
+ Version 32 4
+ ArbitraryUserPointer 40 8
+ Self 48 8
+NT_TIB32 28
+ ExceptionList 0 4
+ StackBase 4 4
+ StackLimit 8 4
+ SubSystemTib 12 4
+ FiberData 16 4
+ Version 16 4
+ ArbitraryUserPointer 20 4
+ Self 24 4
+NT_TIB64 56
+ ExceptionList 0 8
+ StackBase 8 8
+ StackLimit 16 8
+ SubSystemTib 24 8
+ FiberData 32 8
+ Version 32 4
+ ArbitraryUserPointer 40 8
+ Self 48 8
+NUMA_NODE_RELATIONSHIP 40
+ NodeNumber 0 4
+ Reserved 4 18
+ GroupCount 22 2
+ GroupMask 24 16
+ GroupMasks 24 16
+OBJECTDESCRIPTOR 52
+ cbSize 0 4
+ clsid 4 16
+ dwDrawAspect 20 4
+ sizel 24 8
+ pointl 32 8
+ dwStatus 40 4
+ dwFullUserTypeName 44 4
+ dwSrcOfCopy 48 4
+OBJECT_ATTRIBUTES 48
+ Length 0 4
+ RootDirectory 8 8
+ ObjectName 16 8
+ Attributes 24 4
+ SecurityDescriptor 32 8
+ SecurityQualityOfService 40 8
+OBJECT_NAME_INFORMATION 16
+ Name 0 16
+OBJECT_TYPE_LIST 16
+ Level 0 2
+ Sbz 2 2
+ ObjectType 8 8
+OB_CALLBACK_REGISTRATION 40
+ Version 0 2
+ OperationRegistrationCount 2 2
+ Altitude 8 16
+ RegistrationContext 24 8
+ OperationRegistration 32 8
+OB_OPERATION_REGISTRATION 32
+ ObjectType 0 8
+ Operations 8 4
+ PreOperation 16 8
+ PostOperation 24 8
+OB_POST_OPERATION_INFORMATION 48
+ Operation 0 4
+ Flags 4 4
+ KernelHandle 4 4 0 1
+ Reserved 4 4 1 31
+ Object 8 8
+ ObjectType 16 8
+ CallContext 24 8
+ ReturnStatus 32 4
+ Parameters 40 8
+OB_PRE_OPERATION_INFORMATION 40
+ Operation 0 4
+ Flags 4 4
+ KernelHandle 4 4 0 1
+ Reserved 4 4 1 31
+ Object 8 8
+ ObjectType 16 8
+ CallContext 24 8
+ Parameters 32 8
+OFSTRUCT 136
+ cBytes 0 1
+ fFixedDisk 1 1
+ nErrCode 2 2
+ Reserved1 4 2
+ Reserved2 6 2
+ szPathName 8 128
+OPENFILENAMEA 152
+ lStructSize 0 4
+ hwndOwner 8 8
+ hInstance 16 8
+ lpstrFilter 24 8
+ lpstrCustomFilter 32 8
+ nMaxCustFilter 40 4
+ nFilterIndex 44 4
+ lpstrFile 48 8
+ nMaxFile 56 4
+ lpstrFileTitle 64 8
+ nMaxFileTitle 72 4
+ lpstrInitialDir 80 8
+ lpstrTitle 88 8
+ Flags 96 4
+ nFileOffset 100 2
+ nFileExtension 102 2
+ lpstrDefExt 104 8
+ lCustData 112 8
+ lpfnHook 120 8
+ lpTemplateName 128 8
+ pvReserved 136 8
+ dwReserved 144 4
+ FlagsEx 148 4
+OPENFILENAMEW 152
+ lStructSize 0 4
+ hwndOwner 8 8
+ hInstance 16 8
+ lpstrFilter 24 8
+ lpstrCustomFilter 32 8
+ nMaxCustFilter 40 4
+ nFilterIndex 44 4
+ lpstrFile 48 8
+ nMaxFile 56 4
+ lpstrFileTitle 64 8
+ nMaxFileTitle 72 4
+ lpstrInitialDir 80 8
+ lpstrTitle 88 8
+ Flags 96 4
+ nFileOffset 100 2
+ nFileExtension 102 2
+ lpstrDefExt 104 8
+ lCustData 112 8
+ lpfnHook 120 8
+ lpTemplateName 128 8
+ pvReserved 136 8
+ dwReserved 144 4
+ FlagsEx 148 4
+OPLOCK_KEY_ECP_CONTEXT 20
+ OplockKey 0 16
+ Reserved 16 4
+OSVERSIONINFOA 148
+ dwOSVersionInfoSize 0 4
+ dwMajorVersion 4 4
+ dwMinorVersion 8 4
+ dwBuildNumber 12 4
+ dwPlatformId 16 4
+ szCSDVersion 20 128
+OSVERSIONINFOEXA 156
+ dwOSVersionInfoSize 0 4
+ dwMajorVersion 4 4
+ dwMinorVersion 8 4
+ dwBuildNumber 12 4
+ dwPlatformId 16 4
+ szCSDVersion 20 128
+ wServicePackMajor 148 2
+ wServicePackMinor 150 2
+ wSuiteMask 152 2
+ wProductType 154 1
+ wReserved 155 1
+OSVERSIONINFOEXW 284
+ dwOSVersionInfoSize 0 4
+ dwMajorVersion 4 4
+ dwMinorVersion 8 4
+ dwBuildNumber 12 4
+ dwPlatformId 16 4
+ szCSDVersion 20 256
+ wServicePackMajor 276 2
+ wServicePackMinor 278 2
+ wSuiteMask 280 2
+ wProductType 282 1
+ wReserved 283 1
+OSVERSIONINFOW 276
+ dwOSVersionInfoSize 0 4
+ dwMajorVersion 4 4
+ dwMinorVersion 8 4
+ dwBuildNumber 12 4
+ dwPlatformId 16 4
+ szCSDVersion 20 256
+OUTPUT_DEBUG_STRING_INFO 16
+ lpDebugStringData 0 8
+ fUnicode 8 2
+ nDebugStringLength 10 2
+OVERLAPPED 32
+ Internal 0 8
+ InternalHigh 8 8
+ Offset 16 4
+ OffsetHigh 20 4
+ Pointer 16 8
+ hEvent 24 8
+OVERLAPPED_ENTRY 32
+ lpCompletionKey 0 8
+ lpOverlapped 8 8
+ Internal 16 8
+ dwNumberOfBytesTransferred 24 4
+OWNER_ENTRY 16
+ OwnerThread 0 8
+ EntryCounts 8 4
+ TableSize 8 4
+OWNER_ENTRY_COUNTS 4
+ Value 0 4
+ IoPriorityBoosted 0 4 0 1
+ OwnerReferenced 0 4 1 1
+ IoQoSPriorityBoosted 0 4 2 1
+ OwnerCount 0 4 3 29
+PAGED_LOOKASIDE_LIST 128
+ L 0 128
+PAINTSTRUCT 72
+ hdc 0 8
+ fErase 8 4
+ rcPaint 12 16
+ fRestore 28 4
+ fIncUpdate 32 4
+ rgbReserved 36 32
+PALETTEENTRY 4
+ peRed 0 1
+ peGreen 1 1
+ peBlue 2 1
+ peFlags 3 1
+PARAMDESC 16
+ pparamdescex 0 8
+ wParamFlags 8 2
+PARTITION_INFORMATION 32
+ StartingOffset 0 8
+ PartitionLength 8 8
+ HiddenSectors 16 4
+ PartitionNumber 20 4
+ PartitionType 24 1
+ BootIndicator 25 1
+ RecognizedPartition 26 1
+ RewritePartition 27 1
+PARTITION_INFORMATION_EX 144
+ PartitionStyle 0 4
+ StartingOffset 8 8
+ PartitionLength 16 8
+ PartitionNumber 24 4
+ RewritePartition 28 1
+ IsServicePartition 29 1
+ Mbr 32 24
+ Gpt 32 112
+PARTITION_INFORMATION_GPT 112
+ PartitionType 0 16
+ PartitionId 16 16
+ Attributes 32 8
+ Name 40 72
+PARTITION_INFORMATION_MBR 24
+ PartitionType 0 1
+ BootIndicator 1 1
+ RecognizedPartition 2 1
+ HiddenSectors 4 4
+ PartitionId 8 16
+PCI_CAPABILITIES_HEADER 2
+ CapabilityID 0 1
+ Next 1 1
+PCI_COMMON_CONFIG 256
+ VendorID 0 2
+ DeviceID 2 2
+ Command 4 2
+ Status 6 2
+ RevisionID 8 1
+ ProgIf 9 1
+ SubClass 10 1
+ BaseClass 11 1
+ CacheLineSize 12 1
+ LatencyTimer 13 1
+ HeaderType 14 1
+ BIST 15 1
+ u 16 48
+ u.type0 16 48
+ u.type1 16 48
+ u.type2 16 48
+ DeviceSpecific 64 192
+PCI_COMMON_HEADER 64
+ VendorID 0 2
+ DeviceID 2 2
+ Command 4 2
+ Status 6 2
+ RevisionID 8 1
+ ProgIf 9 1
+ SubClass 10 1
+ BaseClass 11 1
+ CacheLineSize 12 1
+ LatencyTimer 13 1
+ HeaderType 14 1
+ BIST 15 1
+ u 16 48
+ u.type0 16 48
+ u.type1 16 48
+ u.type2 16 48
+PCI_EXPRESS_CAPABILITIES_REGISTER 2
+ CapabilityVersion 0 2 0 4
+ DeviceType 0 2 4 4
+ SlotImplemented 0 2 8 1
+ InterruptMessageNumber 0 2 9 5
+ Rsvd 0 2 14 1
+ FlitModeSupported 0 2 15 1
+ AsUSHORT 0 2
+PCI_EXPRESS_CAPABILITY 52
+ Header 0 2
+ ExpressCapabilities 2 2
+ DeviceCapabilities 4 4
+ DeviceControl 8 2
+ DeviceStatus 10 2
+ LinkCapabilities 12 4
+ LinkControl 16 2
+ LinkStatus 18 2
+ SlotCapabilities 20 4
+ SlotControl 24 2
+ SlotStatus 26 2
+ RootControl 28 2
+ RootCapabilities 30 2
+ RootStatus 32 4
+ DeviceCapabilities2 36 4
+ DeviceControl2 40 2
+ DeviceStatus2 42 2
+ LinkCapabilities2 44 4
+ LinkControl2 48 2
+ LinkStatus2 50 2
+PCI_EXPRESS_DEVICE_CAPABILITIES_2_REGISTER 4
+ CompletionTimeoutRangesSupported 0 4 0 4
+ CompletionTimeoutDisableSupported 0 4 4 1
+ AriForwardingSupported 0 4 5 1
+ AtomicOpRoutingSupported 0 4 6 1
+ AtomicOpCompleterSupported32Bit 0 4 7 1
+ AtomicOpCompleterSupported64Bit 0 4 8 1
+ CASCompleterSupported128Bit 0 4 9 1
+ NoROEnabledPRPRPassing 0 4 10 1
+ LTRMechanismSupported 0 4 11 1
+ TPHCompleterSupported 0 4 12 2
+ Rsvd 0 4 14 4
+ OBFFSupported 0 4 18 2
+ ExtendedFmtFieldSuported 0 4 20 1
+ EndEndTLPPrefixSupported 0 4 21 1
+ MaxEndEndTLPPrefixes 0 4 22 2
+ Rsvd2 0 4 24 4
+ DmwrCompleterSupported 0 4 28 1
+ DmwrLengthsSupported 0 4 29 2
+ Rsvd3 0 4 31 1
+ AsULONG 0 4
+PCI_EXPRESS_DEVICE_CAPABILITIES_REGISTER 4
+ MaxPayloadSizeSupported 0 4 0 3
+ PhantomFunctionsSupported 0 4 3 2
+ ExtendedTagSupported 0 4 5 1
+ L0sAcceptableLatency 0 4 6 3
+ L1AcceptableLatency 0 4 9 3
+ Undefined 0 4 12 3
+ RoleBasedErrorReporting 0 4 15 1
+ Rsvd1 0 4 16 2
+ CapturedSlotPowerLimit 0 4 18 8
+ CapturedSlotPowerLimitScale 0 4 26 2
+ FunctionLevelResetCapability 0 4 28 1
+ MixedMpsSupported 0 4 29 1
+ TeeIOSupported 0 4 30 1
+ Rsvd2 0 4 31 1
+ AsULONG 0 4
+PCI_EXPRESS_DEVICE_CONTROL_2_REGISTER 2
+ CompletionTimeoutValue 0 2 0 4
+ CompletionTimeoutDisable 0 2 4 1
+ AriForwardingEnable 0 2 5 1
+ AtomicOpRequesterEnable 0 2 6 1
+ AtomicOpEgresBlocking 0 2 7 1
+ IDORequestEnable 0 2 8 1
+ IDOCompletionEnable 0 2 9 1
+ LTRMechanismEnable 0 2 10 1
+ Rsvd 0 2 11 2
+ OBFFEnable 0 2 13 2
+ EndEndTLPPrefixBlocking 0 2 15 1
+ AsUSHORT 0 2
+PCI_EXPRESS_DEVICE_CONTROL_REGISTER 2
+ CorrectableErrorEnable 0 2 0 1
+ NonFatalErrorEnable 0 2 1 1
+ FatalErrorEnable 0 2 2 1
+ UnsupportedRequestErrorEnable 0 2 3 1
+ EnableRelaxedOrder 0 2 4 1
+ MaxPayloadSize 0 2 5 3
+ ExtendedTagEnable 0 2 8 1
+ PhantomFunctionsEnable 0 2 9 1
+ AuxPowerEnable 0 2 10 1
+ NoSnoopEnable 0 2 11 1
+ MaxReadRequestSize 0 2 12 3
+ BridgeConfigRetryEnable 0 2 15 1
+ InitiateFunctionLevelReset 0 2 15 1
+ AsUSHORT 0 2
+PCI_EXPRESS_DEVICE_STATUS_2_REGISTER 2
+ Rsvd 0 2 0 16
+ AsUSHORT 0 2
+PCI_EXPRESS_DEVICE_STATUS_REGISTER 2
+ CorrectableErrorDetected 0 2 0 1
+ NonFatalErrorDetected 0 2 1 1
+ FatalErrorDetected 0 2 2 1
+ UnsupportedRequestDetected 0 2 3 1
+ AuxPowerDetected 0 2 4 1
+ TransactionsPending 0 2 5 1
+ Rsvd 0 2 6 10
+ AsUSHORT 0 2
+PCI_EXPRESS_LINK_CAPABILITIES_2_REGISTER 4
+ Rsvd0 0 4 0 1
+ SupportedLinkSpeedsVector 0 4 1 7
+ Rsvd8_31 0 4 8 24
+ AsULONG 0 4
+PCI_EXPRESS_LINK_CAPABILITIES_REGISTER 4
+ MaximumLinkSpeed 0 4 0 4
+ MaximumLinkWidth 0 4 4 6
+ ActiveStatePMSupport 0 4 10 2
+ L0sExitLatency 0 4 12 3
+ L1ExitLatency 0 4 15 3
+ ClockPowerManagement 0 4 18 1
+ SurpriseDownErrorReportingCapable 0 4 19 1
+ DataLinkLayerActiveReportingCapable 0 4 20 1
+ LinkBandwidthNotificationCapability 0 4 21 1
+ AspmOptionalityCompliance 0 4 22 1
+ Rsvd 0 4 23 1
+ PortNumber 0 4 24 8
+ AsULONG 0 4
+PCI_EXPRESS_LINK_CONTROL_2_REGISTER 2
+ TargetLinkSpeed 0 2 0 4
+ Rsvd4_15 0 2 4 12
+ AsUSHORT 0 2
+PCI_EXPRESS_LINK_CONTROL_REGISTER 2
+ ActiveStatePMControl 0 2 0 2
+ Rsvd1 0 2 2 1
+ ReadCompletionBoundary 0 2 3 1
+ LinkDisable 0 2 4 1
+ RetrainLink 0 2 5 1
+ CommonClockConfig 0 2 6 1
+ ExtendedSynch 0 2 7 1
+ EnableClockPowerManagement 0 2 8 1
+ Rsvd2 0 2 9 1
+ BandwidthManagementInterrupt 0 2 10 1
+ AutonomousBandwidthInterrupt 0 2 11 1
+ Rsvd3 0 2 12 4
+ AsUSHORT 0 2
+PCI_EXPRESS_LINK_STATUS_2_REGISTER 2
+ Rsvd0_15 0 2 0 16
+ AsUSHORT 0 2
+PCI_EXPRESS_LINK_STATUS_REGISTER 2
+ LinkSpeed 0 2 0 4
+ LinkWidth 0 2 4 6
+ Undefined 0 2 10 1
+ LinkTraining 0 2 11 1
+ SlotClockConfig 0 2 12 1
+ DataLinkLayerActive 0 2 13 1
+ BandwidthManagementStatus 0 2 14 1
+ AutonomousManagementStatus 0 2 15 1
+ AsUSHORT 0 2
+PCI_EXPRESS_ROOT_CAPABILITIES_REGISTER 2
+ CRSSoftwareVisibility 0 2 0 1
+ Rsvd 0 2 1 15
+ AsUSHORT 0 2
+PCI_EXPRESS_ROOT_CONTROL_REGISTER 2
+ CorrectableSerrEnable 0 2 0 1
+ NonFatalSerrEnable 0 2 1 1
+ FatalSerrEnable 0 2 2 1
+ PMEInterruptEnable 0 2 3 1
+ CRSSoftwareVisibilityEnable 0 2 4 1
+ Rsvd 0 2 5 11
+ AsUSHORT 0 2
+PCI_EXPRESS_ROOT_STATUS_REGISTER 4
+ PMERequestorId 0 4 0 16
+ PMEStatus 0 4 16 1
+ PMEPending 0 4 17 1
+ Rsvd 0 4 18 14
+ AsULONG 0 4
+PCI_EXPRESS_SLOT_CAPABILITIES_REGISTER 4
+ AttentionButtonPresent 0 4 0 1
+ PowerControllerPresent 0 4 1 1
+ MRLSensorPresent 0 4 2 1
+ AttentionIndicatorPresent 0 4 3 1
+ PowerIndicatorPresent 0 4 4 1
+ HotPlugSurprise 0 4 5 1
+ HotPlugCapable 0 4 6 1
+ SlotPowerLimit 0 4 7 8
+ SlotPowerLimitScale 0 4 15 2
+ ElectromechanicalLockPresent 0 4 17 1
+ NoCommandCompletedSupport 0 4 18 1
+ PhysicalSlotNumber 0 4 19 13
+ AsULONG 0 4
+PCI_EXPRESS_SLOT_CONTROL_REGISTER 2
+ AttentionButtonEnable 0 2 0 1
+ PowerFaultDetectEnable 0 2 1 1
+ MRLSensorEnable 0 2 2 1
+ PresenceDetectEnable 0 2 3 1
+ CommandCompletedEnable 0 2 4 1
+ HotPlugInterruptEnable 0 2 5 1
+ AttentionIndicatorControl 0 2 6 2
+ PowerIndicatorControl 0 2 8 2
+ PowerControllerControl 0 2 10 1
+ ElectromechanicalLockControl 0 2 11 1
+ DataLinkStateChangeEnable 0 2 12 1
+ Rsvd 0 2 13 3
+ AsUSHORT 0 2
+PCI_EXPRESS_SLOT_STATUS_REGISTER 2
+ AttentionButtonPressed 0 2 0 1
+ PowerFaultDetected 0 2 1 1
+ MRLSensorChanged 0 2 2 1
+ PresenceDetectChanged 0 2 3 1
+ CommandCompleted 0 2 4 1
+ MRLSensorState 0 2 5 1
+ PresenceDetectState 0 2 6 1
+ ElectromechanicalLockEngaged 0 2 7 1
+ DataLinkStateChanged 0 2 8 1
+ Rsvd 0 2 9 7
+ AsUSHORT 0 2
+~PEB 1992
+ InheritedAddressSpace 0 1
+ ReadImageFileExecOptions 1 1
+ BeingDebugged 2 1
+ BitField 3 1
+ ImageUsesLargePages 3 1 0 1
+ IsProtectedProcess 3 1 1 1
+ IsImageDynamicallyRelocated 3 1 2 1
+ SkipPatchingUser32Forwarders 3 1 3 1
+ IsPackagedProcess 3 1 4 1
+ IsAppContainer 3 1 5 1
+ IsProtectedProcessLight 3 1 6 1
+ IsLongPathAwareProcess 3 1 7 1
+ Padding0 4 4
+ Mutant 8 8
+ ImageBaseAddress 16 8
+ Ldr 24 8
+ ProcessParameters 32 8
+ SubSystemData 40 8
+ ProcessHeap 48 8
+ FastPebLock 56 8
+ AtlThunkSListPtr 64 8
+ IFEOKey 72 8
+ CrossProcessFlags 80 4
+ ProcessInJob 80 4 0 1
+ ProcessInitializing 80 4 1 1
+ ProcessUsingVEH 80 4 2 1
+ ProcessUsingVCH 80 4 3 1
+ ProcessUsingFTH 80 4 4 1
+ ProcessPreviouslyThrottled 80 4 5 1
+ ProcessCurrentlyThrottled 80 4 6 1
+ ProcessImagesHotPatched 80 4 7 1
+ ReservedBits0 80 4 8 24
+ Padding1 84 4
+ KernelCallbackTable 88 8
+ UserSharedInfoPtr 88 8
+ SystemReserved 96 4
+ AtlThunkSListPtr32 100 4
+ ApiSetMap 104 8
+ TlsExpansionCounter 112 4
+ Padding2 116 4
+ TlsBitmap 120 8
+ TlsBitmapBits 128 8
+ ReadOnlySharedMemoryBase 136 8
+ SharedData 144 8
+ ReadOnlyStaticServerData 152 8
+ AnsiCodePageData 160 8
+ OemCodePageData 168 8
+ UnicodeCaseTableData 176 8
+ NumberOfProcessors 184 4
+ NtGlobalFlag 188 4
+ CriticalSectionTimeout 192 8
+ HeapSegmentReserve 200 8
+ HeapSegmentCommit 208 8
+ HeapDeCommitTotalFreeThreshold 216 8
+ HeapDeCommitFreeBlockThreshold 224 8
+ NumberOfHeaps 232 4
+ MaximumNumberOfHeaps 236 4
+ ProcessHeaps 240 8
+ GdiSharedHandleTable 248 8
+ ProcessStarterHelper 256 8
+ GdiDCAttributeList 264 4
+ Padding3 268 4
+ LoaderLock 272 8
+ OSMajorVersion 280 4
+ OSMinorVersion 284 4
+ OSBuildNumber 288 2
+ OSCSDVersion 290 2
+ OSPlatformId 292 4
+ ImageSubsystem 296 4
+ ImageSubsystemMajorVersion 300 4
+ ImageSubsystemMinorVersion 304 4
+ Padding4 308 4
+ ActiveProcessAffinityMask 312 8
+ GdiHandleBuffer 320 240
+ PostProcessInitRoutine 560 8
+ TlsExpansionBitmap 568 8
+ TlsExpansionBitmapBits 576 128
+ SessionId 704 4
+ Padding5 708 4
+ AppCompatFlags 712 8
+ AppCompatFlagsUser 720 8
+ pShimData 728 8
+ AppCompatInfo 736 8
+ CSDVersion 744 16
+ ActivationContextData 760 8
+ ProcessAssemblyStorageMap 768 8
+ SystemDefaultActivationContextData 776 8
+ SystemAssemblyStorageMap 784 8
+ MinimumStackCommit 792 8
+ FlsCallback 800 8
+ FlsListHead 808 16
+ FlsBitmap 824 8
+ FlsBitmapBits 832 16
+ FlsHighIndex 848 4
+ WerRegistrationData 856 8
+ WerShipAssertPtr 864 8
+ pUnused 872 8
+ pImageHeaderHash 880 8
+ TracingFlags 888 4
+ HeapTracingEnabled 888 4 0 1
+ CritSecTracingEnabled 888 4 1 1
+ LibLoaderTracingEnabled 888 4 2 1
+ SpareTracingBits 888 4 3 29
+ Padding6 892 4
+ CsrServerReadOnlySharedMemoryBase 896 8
+ TppWorkerpListLock 904 8
+ TppWorkerpList 912 16
+ WaitOnAddressHashTable 928 1024
+ TelemetryCoverageHeader 1952 8
+ CloudFileFlags 1960 4
+ CloudFileDiagFlags 1964 4
+ PlaceholderCompatibilityMode 1968 1
+ PlaceholderCompatibilityModeReserved 1969 7
+ LeapSecondData 1976 8
+ LeapSecondFlags 1984 4
+ SixtySecondEnabled 1984 4 0 1
+ Reserved 1984 4 1 31
+ NtGlobalFlag2 1988 4
+~PEB_LDR_DATA 88
+ Length 0 4
+ Initialized 4 1
+ SsHandle 8 8
+ InLoadOrderModuleList 16 16
+ InMemoryOrderModuleList 32 16
+ InInitializationOrderModuleList 48 16
+ EntryInProgress 64 8
+ ShutdownInProgress 72 1
+ ShutdownThreadId 80 8
+PERFORMANCE_INFORMATION 104
+ cb 0 4
+ CommitTotal 8 8
+ CommitLimit 16 8
+ CommitPeak 24 8
+ PhysicalTotal 32 8
+ PhysicalAvailable 40 8
+ SystemCache 48 8
+ KernelTotal 56 8
+ KernelPaged 64 8
+ KernelNonpaged 72 8
+ PageSize 80 8
+ HandleCount 88 4
+ ProcessCount 92 4
+ ThreadCount 96 4
+PHYSICAL_MEMORY_RANGE 16
+ BaseAddress 0 8
+ NumberOfBytes 8 8
+PIXELFORMATDESCRIPTOR 40
+ nSize 0 2
+ nVersion 2 2
+ dwFlags 4 4
+ iPixelType 8 1
+ cColorBits 9 1
+ cRedBits 10 1
+ cRedShift 11 1
+ cGreenBits 12 1
+ cGreenShift 13 1
+ cBlueBits 14 1
+ cBlueShift 15 1
+ cAlphaBits 16 1
+ cAlphaShift 17 1
+ cAccumBits 18 1
+ cAccumRedBits 19 1
+ cAccumGreenBits 20 1
+ cAccumBlueBits 21 1
+ cAccumAlphaBits 22 1
+ cDepthBits 23 1
+ cStencilBits 24 1
+ cAuxBuffers 25 1
+ iLayerType 26 1
+ bReserved 27 1
+ dwLayerMask 28 4
+ dwVisibleMask 32 4
+ dwDamageMask 36 4
+PNP_BUS_INFORMATION 24
+ BusTypeGuid 0 16
+ LegacyBusType 16 4
+ BusNumber 20 4
+POINT 8
+ x 0 4
+ y 4 4
+POINTL 8
+ x 0 4
+ y 4 4
+POINTS 4
+ x 0 2
+ y 2 2
+~POOL_HEADER 16
+ PreviousSize 0 2 0 8
+ PoolIndex 0 2 8 8
+ BlockSize 2 2 0 8
+ PoolType 2 2 8 8
+ Ulong1 0 4
+ PoolTag 4 4
+ ProcessBilled 8 8
+ AllocatorBackTraceIndex 8 2
+ PoolTagHash 10 2
+~PORT_MESSAGE 40
+ u1 0 4
+ u1.s1 0 4
+ u1.s1.DataLength 0 2
+ u1.s1.TotalLength 2 2
+ u1.Length 0 4
+ u2 4 4
+ u2.s2 4 4
+ u2.s2.Type 4 2
+ u2.s2.DataInfoOffset 6 2
+ u2.ZeroInit 4 4
+ ClientId 8 16
+ DoNotUseThisField 8 8
+ MessageId 24 4
+ ClientViewSize 32 8
+ CallbackId 32 4
+POWER_SEQUENCE 12
+ SequenceD1 0 4
+ SequenceD2 4 4
+ SequenceD3 8 4
+POWER_STATE 4
+ SystemState 0 4
+ DeviceState 0 4
+PRIVILEGE_SET 20
+ PrivilegeCount 0 4
+ Control 4 4
+ Privilege 8 12
+PROCESSENTRY32 304
+ dwSize 0 4
+ cntUsage 4 4
+ th32ProcessID 8 4
+ th32DefaultHeapID 16 8
+ th32ModuleID 24 4
+ cntThreads 28 4
+ th32ParentProcessID 32 4
+ pcPriClassBase 36 4
+ dwFlags 40 4
+ szExeFile 44 260
+PROCESSENTRY32W 568
+ dwSize 0 4
+ cntUsage 4 4
+ th32ProcessID 8 4
+ th32DefaultHeapID 16 8
+ th32ModuleID 24 4
+ cntThreads 28 4
+ th32ParentProcessID 32 4
+ pcPriClassBase 36 4
+ dwFlags 40 4
+ szExeFile 44 520
+PROCESSOR_GROUP_INFO 48
+ MaximumProcessorCount 0 1
+ ActiveProcessorCount 1 1
+ Reserved 2 38
+ ActiveProcessorMask 40 8
+PROCESSOR_NUMBER 4
+ Group 0 2
+ Number 2 1
+ Reserved 3 1
+PROCESSOR_RELATIONSHIP 40
+ Flags 0 1
+ EfficiencyClass 1 1
+ RelativePerformance 2 2
+ RelativeEfficiency 4 2
+ Reserved 6 16
+ GroupCount 22 2
+ GroupMask 24 16
+PROCESS_HEAP_ENTRY 40
+ lpData 0 8
+ cbData 8 4
+ cbOverhead 12 1
+ iRegionIndex 13 1
+ wFlags 14 2
+ Block 16 24
+ Block.hMem 16 8
+ Block.dwReserved 24 12
+ Region 16 24
+ Region.dwCommittedSize 16 4
+ Region.dwUnCommittedSize 20 4
+ Region.lpFirstBlock 24 8
+ Region.lpLastBlock 32 8
+PROCESS_INFORMATION 24
+ hProcess 0 8
+ hThread 8 8
+ dwProcessId 16 4
+ dwThreadId 20 4
+PROCESS_MEMORY_COUNTERS 72
+ cb 0 4
+ PageFaultCount 4 4
+ PeakWorkingSetSize 8 8
+ WorkingSetSize 16 8
+ QuotaPeakPagedPoolUsage 24 8
+ QuotaPagedPoolUsage 32 8
+ QuotaPeakNonPagedPoolUsage 40 8
+ QuotaNonPagedPoolUsage 48 8
+ PagefileUsage 56 8
+ PeakPagefileUsage 64 8
+PROCESS_MEMORY_COUNTERS_EX 80
+ cb 0 4
+ PageFaultCount 4 4
+ PeakWorkingSetSize 8 8
+ WorkingSetSize 16 8
+ QuotaPeakPagedPoolUsage 24 8
+ QuotaPagedPoolUsage 32 8
+ QuotaPeakNonPagedPoolUsage 40 8
+ QuotaNonPagedPoolUsage 48 8
+ PagefileUsage 56 8
+ PeakPagefileUsage 64 8
+ PrivateUsage 72 8
+PROCESS_MITIGATION_ASLR_POLICY 4
+ Flags 0 4
+ EnableBottomUpRandomization 0 4 0 1
+ EnableForceRelocateImages 0 4 1 1
+ EnableHighEntropy 0 4 2 1
+ DisallowStrippedImages 0 4 3 1
+ ReservedFlags 0 4 4 28
+PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY 4
+ Flags 0 4
+ MicrosoftSignedOnly 0 4 0 1
+ StoreSignedOnly 0 4 1 1
+ MitigationOptIn 0 4 2 1
+ AuditMicrosoftSignedOnly 0 4 3 1
+ AuditStoreSignedOnly 0 4 4 1
+ ReservedFlags 0 4 5 27
+PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY 4
+ Flags 0 4
+ EnableControlFlowGuard 0 4 0 1
+ EnableExportSuppression 0 4 1 1
+ StrictMode 0 4 2 1
+ EnableXfg 0 4 3 1
+ EnableXfgAuditMode 0 4 4 1
+ ReservedFlags 0 4 5 27
+PROCESS_MITIGATION_DEP_POLICY 8
+ Flags 0 4
+ Enable 0 4 0 1
+ DisableAtlThunkEmulation 0 4 1 1
+ ReservedFlags 0 4 2 30
+ Permanent 4 1
+PROCESS_MITIGATION_DYNAMIC_CODE_POLICY 4
+ Flags 0 4
+ ProhibitDynamicCode 0 4 0 1
+ AllowThreadOptOut 0 4 1 1
+ AllowRemoteDowngrade 0 4 2 1
+ AuditProhibitDynamicCode 0 4 3 1
+ ReservedFlags 0 4 4 28
+PROCESS_MITIGATION_IMAGE_LOAD_POLICY 4
+ Flags 0 4
+ NoRemoteImages 0 4 0 1
+ NoLowMandatoryLabelImages 0 4 1 1
+ PreferSystem32Images 0 4 2 1
+ AuditNoRemoteImages 0 4 3 1
+ AuditNoLowMandatoryLabelImages 0 4 4 1
+ ReservedFlags 0 4 5 27
+PROPERTYKEY 20
+ fmtid 0 16
+ pid 16 4
+PROPVARIANT 24
+ vt 0 2
+ wReserved1 2 2
+ wReserved2 4 2
+ wReserved3 6 2
+ cVal 8 1
+ bVal 8 1
+ iVal 8 2
+ uiVal 8 2
+ lVal 8 4
+ ulVal 8 4
+ intVal 8 4
+ uintVal 8 4
+ hVal 8 8
+ uhVal 8 8
+ fltVal 8 4
+ dblVal 8 8
+ boolVal 8 2
+ __OBSOLETE__VARIANT_BOOL 8 2
+ scode 8 4
+ cyVal 8 8
+ date 8 8
+ filetime 8 8
+ puuid 8 8
+ pclipdata 8 8
+ bstrVal 8 8
+ bstrblobVal 8 16
+ blob 8 16
+ pszVal 8 8
+ pwszVal 8 8
+ punkVal 8 8
+ pdispVal 8 8
+ pStream 8 8
+ pStorage 8 8
+ pVersionedStream 8 8
+ parray 8 8
+ cac 8 16
+ caub 8 16
+ cai 8 16
+ caui 8 16
+ cal 8 16
+ caul 8 16
+ cah 8 16
+ cauh 8 16
+ caflt 8 16
+ cadbl 8 16
+ cabool 8 16
+ cascode 8 16
+ cacy 8 16
+ cadate 8 16
+ cafiletime 8 16
+ cauuid 8 16
+ caclipdata 8 16
+ cabstr 8 16
+ cabstrblob 8 16
+ calpstr 8 16
+ calpwstr 8 16
+ capropvar 8 16
+ pcVal 8 8
+ pbVal 8 8
+ piVal 8 8
+ puiVal 8 8
+ plVal 8 8
+ pulVal 8 8
+ pintVal 8 8
+ puintVal 8 8
+ pfltVal 8 8
+ pdblVal 8 8
+ pboolVal 8 8
+ pdecVal 8 8
+ pscode 8 8
+ pcyVal 8 8
+ pdate 8 8
+ pbstrVal 8 8
+ ppunkVal 8 8
+ ppdispVal 8 8
+ pparray 8 8
+ pvarVal 8 8
+ decVal 0 16
+PROTOENT 24
+ p_name 0 8
+ p_aliases 8 8
+ p_proto 16 2
+PROV_ENUMALGS 32
+ aiAlgid 0 4
+ dwBitLen 4 4
+ dwNameLen 8 4
+ szName 12 20
+PROV_ENUMALGS_EX 88
+ aiAlgid 0 4
+ dwDefaultLen 4 4
+ dwMinLen 8 4
+ dwMaxLen 12 4
+ dwProtocols 16 4
+ dwNameLen 20 4
+ szName 24 20
+ dwLongNameLen 44 4
+ szLongName 48 40
+PSAPI_WORKING_SET_EX_BLOCK 8
+ Flags 0 8
+ Valid 0 8 0 1
+ ShareCount 0 8 1 3
+ Win32Protection 0 8 4 11
+ Shared 0 8 15 1
+ Node 0 8 16 6
+ Locked 0 8 22 1
+ LargePage 0 8 23 1
+ Reserved 0 8 24 7
+ Bad 0 8 31 1
+ ReservedUlong 0 8 32 32
+ Invalid 0 8
+ Invalid.Valid 0 8 0 1
+ Invalid.Reserved0 0 8 1 14
+ Invalid.Shared 0 8 15 1
+ Invalid.Reserved1 0 8 16 15
+ Invalid.Bad 0 8 31 1
+ Invalid.ReservedUlong 0 8 32 32
+PSAPI_WORKING_SET_EX_INFORMATION 16
+ VirtualAddress 0 8
+ VirtualAttributes 8 8
+PS_CREATE_NOTIFY_INFO 72
+ Size 0 8
+ Flags 8 4
+ FileOpenNameAvailable 8 4 0 1
+ IsSubsystemProcess 8 4 1 1
+ Reserved 8 4 2 30
+ ParentProcessId 16 8
+ CreatingThreadId 24 16
+ FileObject 40 8
+ ImageFileName 48 8
+ CommandLine 56 8
+ CreationStatus 64 4
+~PS_PROTECTION 1
+ Level 0 1
+ Type 0 1 0 3
+ Audit 0 1 3 1
+ Signer 0 1 4 4
+PUBLIC_OBJECT_BASIC_INFORMATION 56
+ Attributes 0 4
+ GrantedAccess 4 4
+ HandleCount 8 4
+ PointerCount 12 4
+ Reserved 16 40
+PUBLIC_OBJECT_TYPE_INFORMATION 104
+ TypeName 0 16
+ Reserved 16 88
+QUERY_PATH_REQUEST 24
+ PathNameLength 0 4
+ SecurityContext 8 8
+ FilePathName 16 2
+QUERY_PATH_RESPONSE 4
+ LengthAccepted 0 4
+QUERY_SERVICE_CONFIGA 64
+ dwServiceType 0 4
+ dwStartType 4 4
+ dwErrorControl 8 4
+ lpBinaryPathName 16 8
+ lpLoadOrderGroup 24 8
+ dwTagId 32 4
+ lpDependencies 40 8
+ lpServiceStartName 48 8
+ lpDisplayName 56 8
+QUERY_SERVICE_CONFIGW 64
+ dwServiceType 0 4
+ dwStartType 4 4
+ dwErrorControl 8 4
+ lpBinaryPathName 16 8
+ lpLoadOrderGroup 24 8
+ dwTagId 32 4
+ lpDependencies 40 8
+ lpServiceStartName 48 8
+ lpDisplayName 56 8
+QUOTA_LIMITS 48
+ PagedPoolLimit 0 8
+ NonPagedPoolLimit 8 8
+ MinimumWorkingSetSize 16 8
+ MaximumWorkingSetSize 24 8
+ PagefileLimit 32 8
+ TimeLimit 40 8
+RAWHID 12
+ dwSizeHid 0 4
+ dwCount 4 4
+ bRawData 8 1
+RAWINPUT 48
+ header 0 24
+ data 24 24
+ data.mouse 24 24
+ data.keyboard 24 16
+ data.hid 24 12
+RAWINPUTDEVICE 16
+ usUsagePage 0 2
+ usUsage 2 2
+ dwFlags 4 4
+ hwndTarget 8 8
+RAWINPUTHEADER 24
+ dwType 0 4
+ dwSize 4 4
+ hDevice 8 8
+ wParam 16 8
+RAWKEYBOARD 16
+ MakeCode 0 2
+ Flags 2 2
+ Reserved 4 2
+ VKey 6 2
+ Message 8 4
+ ExtraInformation 12 4
+RAWMOUSE 24
+ usFlags 0 2
+ ulButtons 4 4
+ usButtonFlags 4 2
+ usButtonData 6 2
+ ulRawButtons 8 4
+ lLastX 12 4
+ lLastY 16 4
+ ulExtraInformation 20 4
+REASON_CONTEXT 32
+ Version 0 4
+ Flags 4 4
+ Reason 8 24
+ Reason.Detailed 8 24
+ Reason.Detailed.LocalizedReasonModule 8 8
+ Reason.Detailed.LocalizedReasonId 16 4
+ Reason.Detailed.ReasonStringCount 20 4
+ Reason.Detailed.ReasonStrings 24 8
+ Reason.SimpleReasonString 8 8
+RECT 16
+ left 0 4
+ top 4 4
+ right 8 4
+ bottom 12 4
+RECTL 16
+ left 0 4
+ top 4 4
+ right 8 4
+ bottom 12 4
+REG_CREATE_KEY_INFORMATION 112
+ CompleteName 0 8
+ RootObject 8 8
+ ObjectType 16 8
+ CreateOptions 24 4
+ Class 32 8
+ SecurityDescriptor 40 8
+ SecurityQualityOfService 48 8
+ DesiredAccess 56 4
+ GrantedAccess 60 4
+ Disposition 64 8
+ ResultObject 72 8
+ CallContext 80 8
+ RootObjectContext 88 8
+ Transaction 96 8
+ Reserved 104 8
+REG_DELETE_KEY_INFORMATION 32
+ Object 0 8
+ CallContext 8 8
+ ObjectContext 16 8
+ Reserved 24 8
+REG_POST_OPERATION_INFORMATION 56
+ Object 0 8
+ Status 8 4
+ PreInformation 16 8
+ ReturnStatus 24 4
+ CallContext 32 8
+ ObjectContext 40 8
+ Reserved 48 8
+REG_SET_VALUE_KEY_INFORMATION 64
+ Object 0 8
+ ValueName 8 8
+ TitleIndex 16 4
+ Type 20 4
+ Data 24 8
+ DataSize 32 4
+ CallContext 40 8
+ ObjectContext 48 8
+ Reserved 56 8
+REPARSE_DATA_BUFFER 24
+ ReparseTag 0 4
+ ReparseDataLength 4 2
+ Reserved 6 2
+ SymbolicLinkReparseBuffer 8 16
+ SymbolicLinkReparseBuffer.SubstituteNameOffset 8 2
+ SymbolicLinkReparseBuffer.SubstituteNameLength 10 2
+ SymbolicLinkReparseBuffer.PrintNameOffset 12 2
+ SymbolicLinkReparseBuffer.PrintNameLength 14 2
+ SymbolicLinkReparseBuffer.Flags 16 4
+ SymbolicLinkReparseBuffer.PathBuffer 20 2
+ MountPointReparseBuffer 8 10
+ MountPointReparseBuffer.SubstituteNameOffset 8 2
+ MountPointReparseBuffer.SubstituteNameLength 10 2
+ MountPointReparseBuffer.PrintNameOffset 12 2
+ MountPointReparseBuffer.PrintNameLength 14 2
+ MountPointReparseBuffer.PathBuffer 16 2
+ GenericReparseBuffer 8 1
+ GenericReparseBuffer.DataBuffer 8 1
+REPARSE_GUID_DATA_BUFFER 28
+ ReparseTag 0 4
+ ReparseDataLength 4 2
+ Reserved 6 2
+ ReparseGuid 8 16
+ GenericReparseBuffer 24 1
+ GenericReparseBuffer.DataBuffer 24 1
+RGBQUAD 4
+ rgbBlue 0 1
+ rgbGreen 1 1
+ rgbRed 2 1
+ rgbReserved 3 1
+RGBTRIPLE 3
+ rgbtBlue 0 1
+ rgbtGreen 1 1
+ rgbtRed 2 1
+RID_DEVICE_INFO 32
+ cbSize 0 4
+ dwType 4 4
+ mouse 8 16
+ keyboard 8 24
+ hid 8 16
+RID_DEVICE_INFO_HID 16
+ dwVendorId 0 4
+ dwProductId 4 4
+ dwVersionNumber 8 4
+ usUsagePage 12 2
+ usUsage 14 2
+RID_DEVICE_INFO_KEYBOARD 24
+ dwType 0 4
+ dwSubType 4 4
+ dwKeyboardMode 8 4
+ dwNumberOfFunctionKeys 12 4
+ dwNumberOfIndicators 16 4
+ dwNumberOfKeysTotal 20 4
+RID_DEVICE_INFO_MOUSE 16
+ dwId 0 4
+ dwNumberOfButtons 4 4
+ dwSampleRate 8 4
+ fHasHorizontalWheel 12 4
+RIP_INFO 8
+ dwError 0 4
+ dwType 4 4
+RPC_CLIENT_INTERFACE 96
+ Length 0 4
+ InterfaceId 4 20
+ TransferSyntax 24 20
+ DispatchTable 48 8
+ RpcProtseqEndpointCount 56 4
+ RpcProtseqEndpoint 64 8
+ Reserved 72 8
+ InterpreterInfo 80 8
+ Flags 88 4
+RPC_DISPATCH_TABLE 24
+ DispatchTableCount 0 4
+ DispatchTable 8 8
+ Reserved 16 8
+RPC_MESSAGE 80
+ Handle 0 8
+ DataRepresentation 8 4
+ Buffer 16 8
+ BufferLength 24 4
+ ProcNum 28 4
+ TransferSyntax 32 8
+ RpcInterfaceInformation 40 8
+ ReservedForRuntime 48 8
+ ManagerEpv 56 8
+ ImportContext 64 8
+ RpcFlags 72 4
+RPC_PROTSEQ_ENDPOINT 16
+ RpcProtocolSequence 0 8
+ Endpoint 8 8
+RPC_SERVER_INTERFACE 96
+ Length 0 4
+ InterfaceId 4 20
+ TransferSyntax 24 20
+ DispatchTable 48 8
+ RpcProtseqEndpointCount 56 4
+ RpcProtseqEndpoint 64 8
+ DefaultManagerEpv 72 8
+ InterpreterInfo 80 8
+ Flags 88 4
+RPC_SYNTAX_IDENTIFIER 20
+ SyntaxGUID 0 16
+ SyntaxVersion 16 4
+RPC_VERSION 4
+ MajorVersion 0 2
+ MinorVersion 2 2
+RSAPUBKEY 12
+ magic 0 4
+ bitlen 4 4
+ pubexp 8 4
+~RTL_ACTIVATION_CONTEXT_STACK_FRAME 24
+ Previous 0 8
+ ActivationContext 8 8
+ Flags 16 4
+~RTL_AVL_TREE 8
+ Root 0 8
+RTL_BALANCED_NODE 24
+ Children 0 16
+ Left 0 8
+ Right 8 8
+ Red 16 1 0 1
+ Balance 16 1 0 2
+ ParentValue 16 8
+RTL_BARRIER 32
+ Reserved1 0 4
+ Reserved2 4 4
+ Reserved3 8 16
+ Reserved4 24 4
+ Reserved5 28 4
+RTL_BITMAP 16
+ SizeOfBitMap 0 4
+ Buffer 8 8
+RTL_CONDITION_VARIABLE 8
+ Ptr 0 8
+RTL_CRITICAL_SECTION 40
+ DebugInfo 0 8
+ LockCount 8 4
+ RecursionCount 12 4
+ OwningThread 16 8
+ LockSemaphore 24 8
+ SpinCount 32 8
+~RTL_CRITICAL_SECTION_DEBUG 48
+ Type 0 2
+ CreatorBackTraceIndex 2 2
+ CriticalSection 8 8
+ ProcessLocksList 16 16
+ EntryCount 32 4
+ ContentionCount 36 4
+ Flags 40 4
+ CreatorBackTraceIndexHigh 44 2
+ SpareUSHORT 46 2
+~RTL_DRIVE_LETTER_CURDIR 24
+ Flags 0 2
+ Length 2 2
+ TimeStamp 4 4
+ DosPath 8 16
+RTL_HEAP_MEMORY_LIMIT_DATA 32
+ CommitLimitBytes 0 8
+ CommitLimitFailureCode 8 8
+ MaxAllocationSizeBytes 16 8
+ AllocationLimitFailureCode 24 8
+RTL_QUERY_REGISTRY_TABLE 56
+ QueryRoutine 0 8
+ Flags 8 4
+ Name 16 8
+ EntryContext 24 8
+ DefaultType 32 4
+ DefaultData 40 8
+ DefaultLength 48 4
+~RTL_RB_TREE 16
+ Root 0 8
+ Encoded 8 1 0 1
+ Min 8 8
+~RTL_RUN_ONCE 8
+ Ptr 0 8
+ Value 0 8
+ State 0 8 0 2
+RTL_SPLAY_LINKS 24
+ Parent 0 8
+ LeftChild 8 8
+ RightChild 16 8
+~RTL_SRWLOCK 8
+ Locked 0 8 0 1
+ Waiting 0 8 1 1
+ Waking 0 8 2 1
+ MultipleShared 0 8 3 1
+ Shared 0 8 4 60
+ Value 0 8
+ Ptr 0 8
+~RTL_USER_PROCESS_PARAMETERS 1056
+ MaximumLength 0 4
+ Length 4 4
+ Flags 8 4
+ DebugFlags 12 4
+ ConsoleHandle 16 8
+ ConsoleFlags 24 4
+ StandardInput 32 8
+ StandardOutput 40 8
+ StandardError 48 8
+ CurrentDirectory 56 24
+ DllPath 80 16
+ ImagePathName 96 16
+ CommandLine 112 16
+ Environment 128 8
+ StartingX 136 4
+ StartingY 140 4
+ CountX 144 4
+ CountY 148 4
+ CountCharsX 152 4
+ CountCharsY 156 4
+ FillAttribute 160 4
+ WindowFlags 164 4
+ ShowWindowFlags 168 4
+ WindowTitle 176 16
+ DesktopInfo 192 16
+ ShellInfo 208 16
+ RuntimeData 224 16
+ CurrentDirectores 240 768
+ EnvironmentSize 1008 8
+ EnvironmentVersion 1016 8
+ PackageDependencyData 1024 8
+ ProcessGroupId 1032 4
+ LoaderThreads 1036 4
+ RedirectionDllName 1040 16
+SAFEARRAY 32
+ cDims 0 2
+ fFeatures 2 2
+ cbElements 4 4
+ cLocks 8 4
+ pvData 16 8
+ rgsabound 24 8
+SAFEARRAYBOUND 8
+ cElements 0 4
+ lLbound 4 4
+SCATTER_GATHER_ELEMENT 24
+ Address 0 8
+ Length 8 4
+ Reserved 16 8
+SCATTER_GATHER_LIST 16
+ NumberOfElements 0 4
+ Reserved 8 8
+ Elements 16 0
+SCOPE_ID 4
+ Zone 0 4 0 28
+ Level 0 4 28 4
+ Value 0 4
+SCROLLINFO 28
+ cbSize 0 4
+ fMask 4 4
+ nMin 8 4
+ nMax 12 4
+ nPage 16 4
+ nPos 20 4
+ nTrackPos 24 4
+SC_ACTION 8
+ Type 0 4
+ Delay 4 4
+~SECTION_IMAGE_INFORMATION 64
+ TransferAddress 0 8
+ ZeroBits 8 4
+ MaximumStackSize 16 8
+ CommittedStackSize 24 8
+ SubSystemType 32 4
+ SubSystemMinorVersion 36 2
+ SubSystemMajorVersion 38 2
+ SubSystemVersion 36 4
+ MajorOperatingSystemVersion 40 2
+ MinorOperatingSystemVersion 42 2
+ OperatingSystemVersion 40 4
+ ImageCharacteristics 44 2
+ DllCharacteristics 46 2
+ Machine 48 2
+ ImageContainsCode 50 1
+ ImageFlags 51 1
+ ComPlusNativeReady 51 1 0 1
+ ComPlusILOnly 51 1 1 1
+ ImageDynamicallyRelocated 51 1 2 1
+ ImageMappedFlat 51 1 3 1
+ BaseBelow4gb 51 1 4 1
+ ComPlusPrefer32bit 51 1 5 1
+ Reserved 51 1 6 2
+ LoaderFlags 52 4
+ ImageFileSize 56 4
+ CheckSum 60 4
+SECTION_OBJECT_POINTERS 24
+ DataSectionObject 0 8
+ SharedCacheMap 8 8
+ ImageSectionObject 16 8
+SECURITY_ATTRIBUTES 24
+ nLength 0 4
+ lpSecurityDescriptor 8 8
+ bInheritHandle 16 4
+SECURITY_CAPABILITIES 24
+ AppContainerSid 0 8
+ Capabilities 8 8
+ CapabilityCount 16 4
+ Reserved 20 4
+SECURITY_DESCRIPTOR 40
+ Revision 0 1
+ Sbz1 1 1
+ Control 2 2
+ Owner 8 8
+ Group 16 8
+ Sacl 24 8
+ Dacl 32 8
+SECURITY_DESCRIPTOR_RELATIVE 20
+ Revision 0 1
+ Sbz1 1 1
+ Control 2 2
+ Owner 4 4
+ Group 8 4
+ Sacl 12 4
+ Dacl 16 4
+SECURITY_QUALITY_OF_SERVICE 12
+ Length 0 4
+ ImpersonationLevel 4 4
+ ContextTrackingMode 8 1
+ EffectiveOnly 9 1
+SECURITY_SUBJECT_CONTEXT 32
+ ClientToken 0 8
+ ImpersonationLevel 8 4
+ PrimaryToken 16 8
+ ProcessAuditId 24 8
+SEC_WINNT_AUTH_IDENTITY_W 48
+ User 0 8
+ UserLength 8 4
+ Domain 16 8
+ DomainLength 24 4
+ Password 32 8
+ PasswordLength 40 4
+ Flags 44 4
+SERVENT 32
+ s_name 0 8
+ s_aliases 8 8
+ s_proto 16 8
+ s_port 24 2
+SERVICE_DESCRIPTIONW 8
+ lpDescription 0 8
+SERVICE_FAILURE_ACTIONSW 40
+ dwResetPeriod 0 4
+ lpRebootMsg 8 8
+ lpCommand 16 8
+ cActions 24 4
+ lpsaActions 32 8
+SERVICE_NOTIFY_2W 80
+ dwVersion 0 4
+ pfnNotifyCallback 8 8
+ pContext 16 8
+ dwNotificationStatus 24 4
+ ServiceStatus 28 36
+ dwNotificationTriggered 64 4
+ pszServiceNames 72 8
+SERVICE_STATUS 28
+ dwServiceType 0 4
+ dwCurrentState 4 4
+ dwControlsAccepted 8 4
+ dwWin32ExitCode 12 4
+ dwServiceSpecificExitCode 16 4
+ dwCheckPoint 20 4
+ dwWaitHint 24 4
+SERVICE_STATUS_PROCESS 36
+ dwServiceType 0 4
+ dwCurrentState 4 4
+ dwControlsAccepted 8 4
+ dwWin32ExitCode 12 4
+ dwServiceSpecificExitCode 16 4
+ dwCheckPoint 20 4
+ dwWaitHint 24 4
+ dwProcessId 28 4
+ dwServiceFlags 32 4
+SERVICE_TABLE_ENTRYA 16
+ lpServiceName 0 8
+ lpServiceProc 8 8
+SERVICE_TABLE_ENTRYW 16
+ lpServiceName 0 8
+ lpServiceProc 8 8
+SHARED_COMPUTE_UNIT_RELATIONSHIP 40
+ Type 0 4
+ ComputeUnitCount 4 4
+ Reserved 8 14
+ GroupCount 22 2
+ GroupMasks 24 16
+SHELLEXECUTEINFOA 112
+ cbSize 0 4
+ fMask 4 4
+ hwnd 8 8
+ lpVerb 16 8
+ lpFile 24 8
+ lpParameters 32 8
+ lpDirectory 40 8
+ nShow 48 4
+ hInstApp 56 8
+ lpIDList 64 8
+ lpClass 72 8
+ hkeyClass 80 8
+ dwHotKey 88 4
+ hIcon 96 8
+ hMonitor 96 8
+ hProcess 104 8
+SHELLEXECUTEINFOW 112
+ cbSize 0 4
+ fMask 4 4
+ hwnd 8 8
+ lpVerb 16 8
+ lpFile 24 8
+ lpParameters 32 8
+ lpDirectory 40 8
+ nShow 48 4
+ hInstApp 56 8
+ lpIDList 64 8
+ lpClass 72 8
+ hkeyClass 80 8
+ dwHotKey 88 4
+ hIcon 96 8
+ hMonitor 96 8
+ hProcess 104 8
+SHFILEINFOA 360
+ hIcon 0 8
+ iIcon 8 4
+ dwAttributes 12 4
+ szDisplayName 16 260
+ szTypeName 276 80
+SHFILEINFOW 696
+ hIcon 0 8
+ iIcon 8 4
+ dwAttributes 12 4
+ szDisplayName 16 520
+ szTypeName 536 160
+SHFILEOPSTRUCTW 56
+ hwnd 0 8
+ wFunc 8 4
+ pFrom 16 8
+ pTo 24 8
+ fFlags 32 2
+ fAnyOperationsAborted 36 4
+ hNameMappings 40 8
+ lpszProgressTitle 48 8
+SHITEMID 3
+ cb 0 2
+ abID 2 1
+SID 12
+ Revision 0 1
+ SubAuthorityCount 1 1
+ IdentifierAuthority 2 6
+ SubAuthority 8 4
+SID_AND_ATTRIBUTES 16
+ Sid 0 8
+ Attributes 8 4
+SID_IDENTIFIER_AUTHORITY 6
+ Value 0 6
+SINGLE_LIST_ENTRY 8
+ Next 0 8
+SIZE 8
+ cx 0 4
+ cy 4 4
+SLIST_ENTRY 16
+ Next 0 8
+SLIST_HEADER 16
+ Alignment 0 8
+ Region 8 8
+ HeaderX64 0 16
+ HeaderX64.Depth 0 8 0 16
+ HeaderX64.Sequence 0 8 16 48
+ HeaderX64.Reserved 8 8 0 4
+ HeaderX64.NextEntry 8 8 4 60
+SMALL_RECT 8
+ Left 0 2
+ Top 2 2
+ Right 4 2
+ Bottom 6 2
+SOCKADDR 16
+ sa_family 0 2
+ sa_data 2 14
+SOCKADDR_IN 16
+ sin_family 0 2
+ sin_port 2 2
+ sin_addr 4 4
+ sin_zero 8 8
+SOCKADDR_IN6 28
+ sin6_family 0 2
+ sin6_port 2 2
+ sin6_flowinfo 4 4
+ sin6_addr 8 16
+ sin6_scope_id 24 4
+ sin6_scope_struct 24 4
+SOCKADDR_INET 28
+ Ipv4 0 16
+ Ipv6 0 28
+ si_family 0 2
+SOCKADDR_STORAGE 128
+ ss_family 0 2
+ __ss_pad1 2 6
+ __ss_align 8 8
+ __ss_pad2 16 112
+SOCKET_ADDRESS 16
+ lpSockaddr 0 8
+ iSockaddrLength 8 4
+SPC_INDIRECT_DATA_CONTENT 64
+ Data 0 24
+ DigestAlgorithm 24 24
+ Digest 48 16
+STACKFRAME64 264
+ AddrPC 0 16
+ AddrReturn 16 16
+ AddrFrame 32 16
+ AddrStack 48 16
+ AddrBStore 64 16
+ FuncTableEntry 80 8
+ Params 88 32
+ Far 120 4
+ Virtual 124 4
+ Reserved 128 24
+ KdHelp 152 112
+STACKFRAME_EX 272
+ AddrPC 0 16
+ AddrReturn 16 16
+ AddrFrame 32 16
+ AddrStack 48 16
+ AddrBStore 64 16
+ FuncTableEntry 80 8
+ Params 88 32
+ Far 120 4
+ Virtual 124 4
+ Reserved 128 24
+ KdHelp 152 112
+ StackFrameSize 264 4
+ InlineFrameContext 268 4
+STARTUPINFOA 104
+ cb 0 4
+ lpReserved 8 8
+ lpDesktop 16 8
+ lpTitle 24 8
+ dwX 32 4
+ dwY 36 4
+ dwXSize 40 4
+ dwYSize 44 4
+ dwXCountChars 48 4
+ dwYCountChars 52 4
+ dwFillAttribute 56 4
+ dwFlags 60 4
+ wShowWindow 64 2
+ cbReserved2 66 2
+ lpReserved2 72 8
+ hStdInput 80 8
+ hStdOutput 88 8
+ hStdError 96 8
+STARTUPINFOEXA 112
+ StartupInfo 0 104
+ lpAttributeList 104 8
+STARTUPINFOEXW 112
+ StartupInfo 0 104
+ lpAttributeList 104 8
+STARTUPINFOW 104
+ cb 0 4
+ lpReserved 8 8
+ lpDesktop 16 8
+ lpTitle 24 8
+ dwX 32 4
+ dwY 36 4
+ dwXSize 40 4
+ dwYSize 44 4
+ dwXCountChars 48 4
+ dwYCountChars 52 4
+ dwFillAttribute 56 4
+ dwFlags 60 4
+ wShowWindow 64 2
+ cbReserved2 66 2
+ lpReserved2 72 8
+ hStdInput 80 8
+ hStdOutput 88 8
+ hStdError 96 8
+STATSTG 80
+ pwcsName 0 8
+ type 8 4
+ cbSize 16 8
+ mtime 24 8
+ ctime 32 8
+ atime 40 8
+ grfMode 48 4
+ grfLocksSupported 52 4
+ clsid 56 16
+ grfStateBits 72 4
+ reserved 76 4
+STORAGE_DEVICE_DESCRIPTOR 40
+ Version 0 4
+ Size 4 4
+ DeviceType 8 1
+ DeviceTypeModifier 9 1
+ RemovableMedia 10 1
+ CommandQueueing 11 1
+ VendorIdOffset 12 4
+ ProductIdOffset 16 4
+ ProductRevisionOffset 20 4
+ SerialNumberOffset 24 4
+ BusType 28 4
+ RawPropertiesLength 32 4
+ RawDeviceProperties 36 1
+STORAGE_DEVICE_NUMBER 12
+ DeviceType 0 4
+ DeviceNumber 4 4
+ PartitionNumber 8 4
+STORAGE_PROPERTY_QUERY 12
+ PropertyId 0 4
+ QueryType 4 4
+ AdditionalParameters 8 1
+STRING 16
+ Length 0 2
+ MaximumLength 2 2
+ Buffer 8 8
+STRING32 8
+ Length 0 2
+ MaximumLength 2 2
+ Buffer 4 4
+STRING64 16
+ Length 0 2
+ MaximumLength 2 2
+ Buffer 8 8
+SYMBOL_INFO 88
+ SizeOfStruct 0 4
+ TypeIndex 4 4
+ Reserved 8 16
+ Index 24 4
+ Size 28 4
+ ModBase 32 8
+ Flags 40 4
+ Value 48 8
+ Address 56 8
+ Register 64 4
+ Scope 68 4
+ Tag 72 4
+ NameLen 76 4
+ MaxNameLen 80 4
+ Name 84 1
+SYMBOL_INFOW 88
+ SizeOfStruct 0 4
+ TypeIndex 4 4
+ Reserved 8 16
+ Index 24 4
+ Size 28 4
+ ModBase 32 8
+ Flags 40 4
+ Value 48 8
+ Address 56 8
+ Register 64 4
+ Scope 68 4
+ Tag 72 4
+ NameLen 76 4
+ MaxNameLen 80 4
+ Name 84 2
+SYSTEMTIME 16
+ wYear 0 2
+ wMonth 2 2
+ wDayOfWeek 4 2
+ wDay 6 2
+ wHour 8 2
+ wMinute 10 2
+ wSecond 12 2
+ wMilliseconds 14 2
+SYSTEM_AUDIT_ACE 12
+ Header 0 4
+ Mask 4 4
+ SidStart 8 4
+SYSTEM_AUDIT_OBJECT_ACE 48
+ Header 0 4
+ Mask 4 4
+ Flags 8 4
+ ObjectType 12 16
+ InheritedObjectType 28 16
+ SidStart 44 4
+SYSTEM_CODEINTEGRITY_INFORMATION 8
+ Length 0 4
+ CodeIntegrityOptions 4 4
+SYSTEM_INFO 48
+ dwOemId 0 4
+ wProcessorArchitecture 0 2
+ wReserved 2 2
+ dwPageSize 4 4
+ lpMinimumApplicationAddress 8 8
+ lpMaximumApplicationAddress 16 8
+ dwActiveProcessorMask 24 8
+ dwNumberOfProcessors 32 4
+ dwProcessorType 36 4
+ dwAllocationGranularity 40 4
+ wProcessorLevel 44 2
+ wProcessorRevision 46 2
+SYSTEM_LOGICAL_PROCESSOR_INFORMATION 32
+ ProcessorMask 0 8
+ Relationship 8 4
+ ProcessorCore 16 1
+ ProcessorCore.Flags 16 1
+ NumaNode 16 4
+ NumaNode.NodeNumber 16 4
+ Cache 16 12
+ Reserved 16 16
+SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX 80
+ Relationship 0 4
+ Size 4 4
+ Processor 8 40
+ NumaNode 8 40
+ Cache 8 48
+ Group 8 72
+ SharedComputeUnit 8 40
+SYSTEM_MANDATORY_LABEL_ACE 12
+ Header 0 4
+ Mask 4 4
+ SidStart 8 4
+SYSTEM_POWER_STATE_CONTEXT 4
+ Reserved1 0 4 0 8
+ TargetSystemState 0 4 8 4
+ EffectiveSystemState 0 4 12 4
+ CurrentSystemState 0 4 16 4
+ IgnoreHibernationPath 0 4 20 1
+ PseudoTransition 0 4 21 1
+ KernelSoftReboot 0 4 22 1
+ DirectedDripsTransition 0 4 23 1
+ Reserved2 0 4 24 8
+ ContextAsUlong 0 4
+SYSTEM_POWER_STATUS 12
+ ACLineStatus 0 1
+ BatteryFlag 1 1
+ BatteryLifePercent 2 1
+ SystemStatusFlag 3 1
+ BatteryLifeTime 4 4
+ BatteryFullLifeTime 8 4
+SecBuffer 16
+ cbBuffer 0 4
+ BufferType 4 4
+ pvBuffer 8 8
+SecBufferDesc 16
+ ulVersion 0 4
+ cBuffers 4 4
+ pBuffers 8 8
+SecHandle 16
+ dwLower 0 8
+ dwUpper 8 8
+SecPkgInfoW 32
+ fCapabilities 0 4
+ wVersion 4 2
+ wRPCID 6 2
+ cbMaxToken 8 4
+ Name 16 8
+ Comment 24 8
+TBBUTTON 32
+ iBitmap 0 4
+ idCommand 4 4
+ fsState 8 1
+ fsStyle 9 1
+ bReserved 10 6
+ dwData 16 8
+ iString 24 8
+TCITEMW 40
+ mask 0 4
+ dwState 4 4
+ dwStateMask 8 4
+ pszText 16 8
+ cchTextMax 24 4
+ iImage 28 4
+ lParam 32 8
+~TEB 6200
+ NtTib 0 56
+ EnvironmentPointer 56 8
+ ClientId 64 16
+ ActiveRpcHandle 80 8
+ ThreadLocalStoragePointer 88 8
+ ProcessEnvironmentBlock 96 8
+ LastErrorValue 104 4
+ CountOfOwnedCriticalSections 108 4
+ CsrClientThread 112 8
+ Win32ThreadInfo 120 8
+ User32Reserved 128 104
+ UserReserved 232 20
+ WOW32Reserved 256 8
+ CurrentLocale 264 4
+ FpSoftwareStatusRegister 268 4
+ ReservedForDebuggerInstrumentation 272 128
+ SystemReserved1 400 240
+ PlaceholderCompatibilityMode 640 1
+ PlaceholderHydrationAlwaysExplicit 641 1
+ PlaceholderReserved 642 10
+ ProxiedProcessId 652 4
+ _ActivationStack 656 40
+ WorkingOnBehalfTicket 696 8
+ ExceptionCode 704 4
+ Padding0 708 4
+ ActivationContextStackPointer 712 8
+ InstrumentationCallbackSp 720 8
+ InstrumentationCallbackPreviousPc 728 8
+ InstrumentationCallbackPreviousSp 736 8
+ TxFsContext 744 4
+ InstrumentationCallbackDisabled 748 1
+ UnalignedLoadStoreExceptions 749 1
+ Padding1 750 2
+ GdiTebBatch 752 1256
+ RealClientId 2008 16
+ GdiCachedProcessHandle 2024 8
+ GdiClientPID 2032 4
+ GdiClientTID 2036 4
+ GdiThreadLocalInfo 2040 8
+ Win32ClientInfo 2048 496
+ glDispatchTable 2544 1864
+ glReserved1 4408 232
+ glReserved2 4640 8
+ glSectionInfo 4648 8
+ glSection 4656 8
+ glTable 4664 8
+ glCurrentRC 4672 8
+ glContext 4680 8
+ LastStatusValue 4688 4
+ Padding2 4692 4
+ StaticUnicodeString 4696 16
+ StaticUnicodeBuffer 4712 522
+ Padding3 5234 6
+ DeallocationStack 5240 8
+ TlsSlots 5248 512
+ TlsLinks 5760 16
+ Vdm 5776 8
+ ReservedForNtRpc 5784 8
+ DbgSsReserved 5792 16
+ HardErrorMode 5808 4
+ Padding4 5812 4
+ Instrumentation 5816 88
+ ActivityId 5904 16
+ SubProcessTag 5920 8
+ PerflibData 5928 8
+ EtwTraceData 5936 8
+ WinSockData 5944 8
+ GdiBatchCount 5952 4
+ CurrentIdealProcessor 5956 4
+ IdealProcessorValue 5956 4
+ ReservedPad0 5956 1
+ ReservedPad1 5957 1
+ ReservedPad2 5958 1
+ IdealProcessor 5959 1
+ GuaranteedStackBytes 5960 4
+ Padding5 5964 4
+ ReservedForPerf 5968 8
+ ReservedForOle 5976 8
+ WaitingOnLoaderLock 5984 4
+ Padding6 5988 4
+ SavedPriorityState 5992 8
+ ReservedForCodeCoverage 6000 8
+ ThreadPoolData 6008 8
+ TlsExpansionSlots 6016 8
+ DeallocationBStore 6024 8
+ BStoreLimit 6032 8
+ MuiGeneration 6040 4
+ IsImpersonating 6044 4
+ NlsCache 6048 8
+ pShimData 6056 8
+ HeapData 6064 4
+ Padding7 6068 4
+ CurrentTransactionHandle 6072 8
+ ActiveFrame 6080 8
+ FlsData 6088 8
+ PreferredLanguages 6096 8
+ UserPrefLanguages 6104 8
+ MergedPrefLanguages 6112 8
+ MuiImpersonation 6120 4
+ CrossTebFlags 6124 2
+ SpareCrossTebBits 6124 2 0 16
+ SameTebFlags 6126 2
+ SafeThunkCall 6126 2 0 1
+ InDebugPrint 6126 2 1 1
+ HasFiberData 6126 2 2 1
+ SkipThreadAttach 6126 2 3 1
+ WerInShipAssertCode 6126 2 4 1
+ RanProcessInit 6126 2 5 1
+ ClonedThread 6126 2 6 1
+ SuppressDebugMsg 6126 2 7 1
+ DisableUserStackWalk 6126 2 8 1
+ RtlExceptionAttached 6126 2 9 1
+ InitialThread 6126 2 10 1
+ SessionAware 6126 2 11 1
+ LoadOwner 6126 2 12 1
+ LoaderWorker 6126 2 13 1
+ SkipLoaderInit 6126 2 14 1
+ SpareSameTebBits 6126 2 15 1
+ TxnScopeEnterCallback 6128 8
+ TxnScopeExitCallback 6136 8
+ TxnScopeContext 6144 8
+ LockCount 6152 4
+ WowTebOffset 6156 4
+ ResourceRetValue 6160 8
+ ReservedForWdf 6168 8
+ ReservedForCrt 6176 8
+ EffectiveContainerId 6184 16
+~TEB_ACTIVE_FRAME 24
+ Flags 0 4
+ Previous 8 8
+ Context 16 8
+~TEB_ACTIVE_FRAME_CONTEXT 16
+ Flags 0 4
+ FrameName 8 8
+TEXTMETRICA 56
+ tmHeight 0 4
+ tmAscent 4 4
+ tmDescent 8 4
+ tmInternalLeading 12 4
+ tmExternalLeading 16 4
+ tmAveCharWidth 20 4
+ tmMaxCharWidth 24 4
+ tmWeight 28 4
+ tmOverhang 32 4
+ tmDigitizedAspectX 36 4
+ tmDigitizedAspectY 40 4
+ tmFirstChar 44 1
+ tmLastChar 45 1
+ tmDefaultChar 46 1
+ tmBreakChar 47 1
+ tmItalic 48 1
+ tmUnderlined 49 1
+ tmStruckOut 50 1
+ tmPitchAndFamily 51 1
+ tmCharSet 52 1
+TEXTMETRICW 60
+ tmHeight 0 4
+ tmAscent 4 4
+ tmDescent 8 4
+ tmInternalLeading 12 4
+ tmExternalLeading 16 4
+ tmAveCharWidth 20 4
+ tmMaxCharWidth 24 4
+ tmWeight 28 4
+ tmOverhang 32 4
+ tmDigitizedAspectX 36 4
+ tmDigitizedAspectY 40 4
+ tmFirstChar 44 2
+ tmLastChar 46 2
+ tmDefaultChar 48 2
+ tmBreakChar 50 2
+ tmItalic 52 1
+ tmUnderlined 53 1
+ tmStruckOut 54 1
+ tmPitchAndFamily 55 1
+ tmCharSet 56 1
+THREADENTRY32 28
+ dwSize 0 4
+ cntUsage 4 4
+ th32ThreadID 8 4
+ th32OwnerProcessID 12 4
+ tpBasePri 16 4
+ tpDeltaPri 20 4
+ dwFlags 24 4
+TIMEVAL 8
+ tv_sec 0 4
+ tv_usec 4 4
+TIME_FIELDS 16
+ Year 0 2
+ Month 2 2
+ Day 4 2
+ Hour 6 2
+ Minute 8 2
+ Second 10 2
+ Milliseconds 12 2
+ Weekday 14 2
+TIME_ZONE_INFORMATION 172
+ Bias 0 4
+ StandardName 4 64
+ StandardDate 68 16
+ StandardBias 84 4
+ DaylightName 88 64
+ DaylightDate 152 16
+ DaylightBias 168 4
+TI_FINDCHILDREN_PARAMS 12
+ Count 0 4
+ Start 4 4
+ ChildId 8 4
+TLIBATTR 32
+ guid 0 16
+ lcid 16 4
+ syskind 20 4
+ wMajorVerNum 24 2
+ wMinorVerNum 26 2
+ wLibFlags 28 2
+TOKEN_ACCESS_INFORMATION 88
+ SidHash 0 8
+ RestrictedSidHash 8 8
+ Privileges 16 8
+ AuthenticationId 24 8
+ TokenType 32 4
+ ImpersonationLevel 36 4
+ MandatoryPolicy 40 4
+ Flags 44 4
+ AppContainerNumber 48 4
+ PackageSid 56 8
+ CapabilitiesHash 64 8
+ TrustLevelSid 72 8
+ SecurityAttributes 80 8
+TOKEN_APPCONTAINER_INFORMATION 8
+ TokenAppContainer 0 8
+TOKEN_CONTROL 40
+ TokenId 0 8
+ AuthenticationId 8 8
+ ModifiedId 16 8
+ TokenSource 24 16
+TOKEN_DEFAULT_DACL 8
+ DefaultDacl 0 8
+TOKEN_ELEVATION 4
+ TokenIsElevated 0 4
+TOKEN_GROUPS 24
+ GroupCount 0 4
+ Groups 8 16
+TOKEN_LINKED_TOKEN 8
+ LinkedToken 0 8
+TOKEN_MANDATORY_LABEL 16
+ Label 0 16
+TOKEN_MANDATORY_POLICY 4
+ Policy 0 4
+TOKEN_ORIGIN 8
+ OriginatingLogonSession 0 8
+TOKEN_OWNER 8
+ Owner 0 8
+TOKEN_PRIMARY_GROUP 8
+ PrimaryGroup 0 8
+TOKEN_PRIVILEGES 16
+ PrivilegeCount 0 4
+ Privileges 4 12
+TOKEN_SOURCE 16
+ SourceName 0 8
+ SourceIdentifier 8 8
+TOKEN_STATISTICS 56
+ TokenId 0 8
+ AuthenticationId 8 8
+ ExpirationTime 16 8
+ TokenType 24 4
+ ImpersonationLevel 28 4
+ DynamicCharged 32 4
+ DynamicAvailable 36 4
+ GroupCount 40 4
+ PrivilegeCount 44 4
+ ModifiedId 48 8
+TOKEN_USER 16
+ User 0 16
+TP_CALLBACK_ENVIRON_V3 72
+ Version 0 4
+ Pool 8 8
+ CleanupGroup 16 8
+ CleanupGroupCancelCallback 24 8
+ RaceDll 32 8
+ ActivationContext 40 8
+ FinalizationCallback 48 8
+ u 56 4
+ u.Flags 56 4
+ u.s 56 4
+ u.s.LongFunction 56 4 0 1
+ u.s.Persistent 56 4 1 1
+ u.s.Private 56 4 2 30
+ CallbackPriority 60 4
+ Size 64 4
+TP_POOL_STACK_INFORMATION 16
+ StackReserve 0 8
+ StackCommit 8 8
+TRACE_LOGFILE_HEADER 280
+ BufferSize 0 4
+ Version 4 4
+ VersionDetail 4 4
+ VersionDetail.MajorVersion 4 1
+ VersionDetail.MinorVersion 5 1
+ VersionDetail.SubVersion 6 1
+ VersionDetail.SubMinorVersion 7 1
+ ProviderVersion 8 4
+ NumberOfProcessors 12 4
+ EndTime 16 8
+ TimerResolution 24 4
+ MaximumFileSize 28 4
+ LogFileMode 32 4
+ BuffersWritten 36 4
+ LogInstanceGuid 40 16
+ StartBuffers 40 4
+ PointerSize 44 4
+ EventsLost 48 4
+ CpuSpeedInMHz 52 4
+ LoggerName 56 8
+ LogFileName 64 8
+ TimeZone 72 172
+ BootTime 248 8
+ PerfFreq 256 8
+ StartTime 264 8
+ ReservedFlags 272 4
+ BuffersLost 276 4
+TRACKMOUSEEVENT 24
+ cbSize 0 4
+ dwFlags 4 4
+ hwndTrack 8 8
+ dwHoverTime 16 4
+TRANSMIT_FILE_BUFFERS 32
+ Head 0 8
+ HeadLength 8 4
+ Tail 16 8
+ TailLength 24 4
+TRUSTEE_W 32
+ pMultipleTrustee 0 8
+ MultipleTrusteeOperation 8 4
+ TrusteeForm 12 4
+ TrusteeType 16 4
+ ptstrName 24 8
+TUNNEL 88
+ Mutex 0 56
+ Cache 56 8
+ TimerQueue 64 16
+ NumEntries 80 2
+TVITEMW 56
+ mask 0 4
+ hItem 8 8
+ state 16 4
+ stateMask 20 4
+ pszText 24 8
+ cchTextMax 32 4
+ iImage 36 4
+ iSelectedImage 40 4
+ cChildren 44 4
+ lParam 48 8
+TYPEATTR 96
+ guid 0 16
+ lcid 16 4
+ dwReserved 20 4
+ memidConstructor 24 4
+ memidDestructor 28 4
+ lpstrSchema 32 8
+ cbSizeInstance 40 4
+ typekind 44 4
+ cFuncs 48 2
+ cVars 50 2
+ cImplTypes 52 2
+ cbSizeVft 54 2
+ cbAlignment 56 2
+ wTypeFlags 58 2
+ wMajorVerNum 60 2
+ wMinorVerNum 62 2
+ tdescAlias 64 16
+ idldescType 80 16
+TYPEDESC 16
+ lptdesc 0 8
+ lpadesc 0 8
+ hreftype 0 4
+ vt 8 2
+ULARGE_INTEGER 8
+ LowPart 0 4
+ HighPart 4 4
+ u 0 8
+ u.LowPart 0 4
+ u.HighPart 4 4
+ QuadPart 0 8
+UNICODE_STRING 16
+ Length 0 2
+ MaximumLength 2 2
+ Buffer 8 8
+UNLOAD_DLL_DEBUG_INFO 8
+ lpBaseOfDll 0 8
+UNWIND_HISTORY_TABLE 216
+ Count 0 4
+ LocalHint 4 1
+ GlobalHint 5 1
+ Search 6 1
+ Once 7 1
+ LowAddress 8 8
+ HighAddress 16 8
+ Entry 24 192
+UNWIND_HISTORY_TABLE_ENTRY 16
+ ImageBase 0 8
+ FunctionEntry 8 8
+USN_JOURNAL_DATA_V0 56
+ UsnJournalID 0 8
+ FirstUsn 8 8
+ NextUsn 16 8
+ LowestValidUsn 24 8
+ MaxUsn 32 8
+ MaximumSize 40 8
+ AllocationDelta 48 8
+USN_RECORD_V2 64
+ RecordLength 0 4
+ MajorVersion 4 2
+ MinorVersion 6 2
+ FileReferenceNumber 8 8
+ ParentFileReferenceNumber 16 8
+ Usn 24 8
+ TimeStamp 32 8
+ Reason 40 4
+ SourceInfo 44 4
+ SecurityId 48 4
+ FileAttributes 52 4
+ FileNameLength 56 2
+ FileNameOffset 58 2
+ FileName 60 2
+USN_RECORD_V3 80
+ RecordLength 0 4
+ MajorVersion 4 2
+ MinorVersion 6 2
+ FileReferenceNumber 8 16
+ ParentFileReferenceNumber 24 16
+ Usn 40 8
+ TimeStamp 48 8
+ Reason 56 4
+ SourceInfo 60 4
+ SecurityId 64 4
+ FileAttributes 68 4
+ FileNameLength 72 2
+ FileNameOffset 74 2
+ FileName 76 2
+VARDESC 64
+ memid 0 4
+ lpstrSchema 8 8
+ oInst 16 4
+ lpvarValue 16 8
+ elemdescVar 24 32
+ wVarFlags 56 2
+ varkind 60 4
+VARIANT 24
+ vt 0 2
+ wReserved1 2 2
+ wReserved2 4 2
+ wReserved3 6 2
+ llVal 8 8
+ lVal 8 4
+ bVal 8 1
+ iVal 8 2
+ fltVal 8 4
+ dblVal 8 8
+ boolVal 8 2
+ __OBSOLETE__VARIANT_BOOL 8 2
+ scode 8 4
+ cyVal 8 8
+ date 8 8
+ bstrVal 8 8
+ punkVal 8 8
+ pdispVal 8 8
+ parray 8 8
+ pbVal 8 8
+ piVal 8 8
+ plVal 8 8
+ pllVal 8 8
+ pfltVal 8 8
+ pdblVal 8 8
+ pboolVal 8 8
+ __OBSOLETE__VARIANT_PBOOL 8 8
+ pscode 8 8
+ pcyVal 8 8
+ pdate 8 8
+ pbstrVal 8 8
+ ppunkVal 8 8
+ ppdispVal 8 8
+ pparray 8 8
+ pvarVal 8 8
+ byref 8 8
+ cVal 8 1
+ uiVal 8 2
+ ulVal 8 4
+ ullVal 8 8
+ intVal 8 4
+ uintVal 8 4
+ pdecVal 8 8
+ pcVal 8 8
+ puiVal 8 8
+ pulVal 8 8
+ pullVal 8 8
+ pintVal 8 8
+ puintVal 8 8
+ pvRecord 8 8
+ pRecInfo 16 8
+ decVal 0 16
+VOLUME_DISK_EXTENTS 32
+ NumberOfDiskExtents 0 4
+ Extents 8 24
+VPB 96
+ Type 0 2
+ Size 2 2
+ Flags 4 2
+ VolumeLabelLength 6 2
+ DeviceObject 8 8
+ RealDevice 16 8
+ SerialNumber 24 4
+ ReferenceCount 28 4
+ VolumeLabel 32 64
+VS_FIXEDFILEINFO 52
+ dwSignature 0 4
+ dwStrucVersion 4 4
+ dwFileVersionMS 8 4
+ dwFileVersionLS 12 4
+ dwProductVersionMS 16 4
+ dwProductVersionLS 20 4
+ dwFileFlagsMask 24 4
+ dwFileFlags 28 4
+ dwFileOS 32 4
+ dwFileType 36 4
+ dwFileSubtype 40 4
+ dwFileDateMS 44 4
+ dwFileDateLS 48 4
+WAIT_CONTEXT_BLOCK 72
+ WaitQueueEntry 0 24
+ DmaWaitEntry 0 16
+ NumberOfChannels 16 4
+ SyncCallback 20 4 0 1
+ DmaContext 20 4 1 1
+ ZeroMapRegisters 20 4 2 1
+ Reserved 20 4 3 9
+ NumberOfRemapPages 20 4 12 20
+ DeviceRoutine 24 8
+ DeviceContext 32 8
+ NumberOfMapRegisters 40 4
+ DeviceObject 48 8
+ CurrentIrp 56 8
+ BufferChainingDpc 64 8
+WIN32_FILE_ATTRIBUTE_DATA 36
+ dwFileAttributes 0 4
+ ftCreationTime 4 8
+ ftLastAccessTime 12 8
+ ftLastWriteTime 20 8
+ nFileSizeHigh 28 4
+ nFileSizeLow 32 4
+WIN32_FIND_DATAA 320
+ dwFileAttributes 0 4
+ ftCreationTime 4 8
+ ftLastAccessTime 12 8
+ ftLastWriteTime 20 8
+ nFileSizeHigh 28 4
+ nFileSizeLow 32 4
+ dwReserved0 36 4
+ dwReserved1 40 4
+ cFileName 44 260
+ cAlternateFileName 304 14
+WIN32_FIND_DATAW 592
+ dwFileAttributes 0 4
+ ftCreationTime 4 8
+ ftLastAccessTime 12 8
+ ftLastWriteTime 20 8
+ nFileSizeHigh 28 4
+ nFileSizeLow 32 4
+ dwReserved0 36 4
+ dwReserved1 40 4
+ cFileName 44 520
+ cAlternateFileName 564 28
+WIN32_FIND_STREAM_DATA 600
+ StreamSize 0 8
+ cStreamName 8 592
+WIN32_MEMORY_RANGE_ENTRY 16
+ VirtualAddress 0 8
+ NumberOfBytes 8 8
+WIN32_STREAM_ID 24
+ dwStreamId 0 4
+ dwStreamAttributes 4 4
+ Size 8 8
+ dwStreamNameSize 16 4
+ cStreamName 20 2
+WINDOWINFO 60
+ cbSize 0 4
+ rcWindow 4 16
+ rcClient 20 16
+ dwStyle 36 4
+ dwExStyle 40 4
+ dwWindowStatus 44 4
+ cxWindowBorders 48 4
+ cyWindowBorders 52 4
+ atomWindowType 56 2
+ wCreatorVersion 58 2
+WINDOWPLACEMENT 44
+ length 0 4
+ flags 4 4
+ showCmd 8 4
+ ptMinPosition 12 8
+ ptMaxPosition 20 8
+ rcNormalPosition 28 16
+WINDOWPOS 40
+ hwnd 0 8
+ hwndInsertAfter 8 8
+ x 16 4
+ y 20 4
+ cx 24 4
+ cy 28 4
+ flags 32 4
+WINDOW_BUFFER_SIZE_RECORD 4
+ dwSize 0 4
+WINTRUST_CATALOG_INFO_ 72
+ cbStruct 0 4
+ dwCatalogVersion 4 4
+ pcwszCatalogFilePath 8 8
+ pcwszMemberTag 16 8
+ pcwszMemberFilePath 24 8
+ hMemberFile 32 8
+ pbCalculatedFileHash 40 8
+ cbCalculatedFileHash 48 4
+ pcCatalogContext 56 8
+ hCatAdmin 64 8
+WINTRUST_DATA 88
+ cbStruct 0 4
+ pPolicyCallbackData 8 8
+ pSIPClientData 16 8
+ dwUIChoice 24 4
+ fdwRevocationChecks 28 4
+ dwUnionChoice 32 4
+ pFile 40 8
+ pCatalog 40 8
+ pBlob 40 8
+ pSgnr 40 8
+ pCert 40 8
+ pDetachedSig 40 8
+ dwStateAction 48 4
+ hWVTStateData 56 8
+ pwszURLReference 64 8
+ dwProvFlags 72 4
+ dwUIContext 76 4
+ pSignatureSettings 80 8
+WINTRUST_FILE_INFO_ 32
+ cbStruct 0 4
+ pcwszFilePath 8 8
+ hFile 16 8
+ pgKnownSubject 24 8
+WIN_CERTIFICATE 12
+ dwLength 0 4
+ wRevision 4 2
+ wCertificateType 6 2
+ bCertificate 8 1
+WNDCLASSA 72
+ style 0 4
+ lpfnWndProc 8 8
+ cbClsExtra 16 4
+ cbWndExtra 20 4
+ hInstance 24 8
+ hIcon 32 8
+ hCursor 40 8
+ hbrBackground 48 8
+ lpszMenuName 56 8
+ lpszClassName 64 8
+WNDCLASSEXA 80
+ cbSize 0 4
+ style 4 4
+ lpfnWndProc 8 8
+ cbClsExtra 16 4
+ cbWndExtra 20 4
+ hInstance 24 8
+ hIcon 32 8
+ hCursor 40 8
+ hbrBackground 48 8
+ lpszMenuName 56 8
+ lpszClassName 64 8
+ hIconSm 72 8
+WNDCLASSEXW 80
+ cbSize 0 4
+ style 4 4
+ lpfnWndProc 8 8
+ cbClsExtra 16 4
+ cbWndExtra 20 4
+ hInstance 24 8
+ hIcon 32 8
+ hCursor 40 8
+ hbrBackground 48 8
+ lpszMenuName 56 8
+ lpszClassName 64 8
+ hIconSm 72 8
+WNDCLASSW 72
+ style 0 4
+ lpfnWndProc 8 8
+ cbClsExtra 16 4
+ cbWndExtra 20 4
+ hInstance 24 8
+ hIcon 32 8
+ hCursor 40 8
+ hbrBackground 48 8
+ lpszMenuName 56 8
+ lpszClassName 64 8
+WNODE_HEADER 48
+ BufferSize 0 4
+ ProviderId 4 4
+ HistoricalContext 8 8
+ Version 8 4
+ Linkage 12 4
+ CountLost 16 4
+ KernelHandle 16 8
+ TimeStamp 16 8
+ Guid 24 16
+ ClientContext 40 4
+ Flags 44 4
+WORK_QUEUE_ITEM 32
+ List 0 16
+ WorkerRoutine 16 8
+ Parameter 24 8
+WOW64_CONTEXT 716
+ ContextFlags 0 4
+ Dr0 4 4
+ Dr1 8 4
+ Dr2 12 4
+ Dr3 16 4
+ Dr6 20 4
+ Dr7 24 4
+ FloatSave 28 112
+ SegGs 140 4
+ SegFs 144 4
+ SegEs 148 4
+ SegDs 152 4
+ Edi 156 4
+ Esi 160 4
+ Ebx 164 4
+ Edx 168 4
+ Ecx 172 4
+ Eax 176 4
+ Ebp 180 4
+ Eip 184 4
+ SegCs 188 4
+ EFlags 192 4
+ Esp 196 4
+ SegSs 200 4
+ ExtendedRegisters 204 512
+WOW64_FLOATING_SAVE_AREA 112
+ ControlWord 0 4
+ StatusWord 4 4
+ TagWord 8 4
+ ErrorOffset 12 4
+ ErrorSelector 16 4
+ DataOffset 20 4
+ DataSelector 24 4
+ RegisterArea 28 80
+ Cr0NpxState 108 4
+WSABUF 16
+ len 0 4
+ buf 8 8
+WSADATA 408
+ wVersion 0 2
+ wHighVersion 2 2
+ iMaxSockets 4 2
+ iMaxUdpDg 6 2
+ lpVendorInfo 8 8
+ szDescription 16 257
+ szSystemStatus 273 129
+WSAMSG 56
+ name 0 8
+ namelen 8 4
+ lpBuffers 16 8
+ dwBufferCount 24 4
+ Control 32 16
+ dwFlags 48 4
+WSANETWORKEVENTS 44
+ lNetworkEvents 0 4
+ iErrorCode 4 40
+WSAPROTOCOLCHAIN 32
+ ChainLen 0 4
+ ChainEntries 4 28
+WSAPROTOCOL_INFOA 372
+ dwServiceFlags1 0 4
+ dwServiceFlags2 4 4
+ dwServiceFlags3 8 4
+ dwServiceFlags4 12 4
+ dwProviderFlags 16 4
+ ProviderId 20 16
+ dwCatalogEntryId 36 4
+ ProtocolChain 40 32
+ iVersion 72 4
+ iAddressFamily 76 4
+ iMaxSockAddr 80 4
+ iMinSockAddr 84 4
+ iSocketType 88 4
+ iProtocol 92 4
+ iProtocolMaxOffset 96 4
+ iNetworkByteOrder 100 4
+ iSecurityScheme 104 4
+ dwMessageSize 108 4
+ dwProviderReserved 112 4
+ szProtocol 116 256
+WSAPROTOCOL_INFOW 628
+ dwServiceFlags1 0 4
+ dwServiceFlags2 4 4
+ dwServiceFlags3 8 4
+ dwServiceFlags4 12 4
+ dwProviderFlags 16 4
+ ProviderId 20 16
+ dwCatalogEntryId 36 4
+ ProtocolChain 40 32
+ iVersion 72 4
+ iAddressFamily 76 4
+ iMaxSockAddr 80 4
+ iMinSockAddr 84 4
+ iSocketType 88 4
+ iProtocol 92 4
+ iProtocolMaxOffset 96 4
+ iNetworkByteOrder 100 4
+ iSecurityScheme 104 4
+ dwMessageSize 108 4
+ dwProviderReserved 112 4
+ szProtocol 116 512
+XSAVE_AREA 576
+ LegacyState 0 512
+ Header 512 64
+XSAVE_AREA_HEADER 64
+ Mask 0 8
+ CompactionMask 8 8
+ Reserved2 16 48
+XSAVE_FORMAT 512
+ ControlWord 0 2
+ StatusWord 2 2
+ TagWord 4 1
+ Reserved1 5 1
+ ErrorOpcode 6 2
+ ErrorOffset 8 4
+ ErrorSelector 12 2
+ Reserved2 14 2
+ DataOffset 16 4
+ DataSelector 20 2
+ Reserved3 22 2
+ MxCsr 24 4
+ MxCsr_Mask 28 4
+ FloatRegisters 32 128
+ XmmRegisters 160 256
+ Reserved4 416 96
+XSTATE_CONFIGURATION 856
+ EnabledFeatures 0 8
+ EnabledVolatileFeatures 8 8
+ Size 16 4
+ ControlFlags 20 4
+ OptimizedSave 20 4 0 1
+ CompactionEnabled 20 4 1 1
+ ExtendedFeatureDisable 20 4 2 1
+ Features 24 512
+ EnabledSupervisorFeatures 536 8
+ AlignedFeatures 544 8
+ AllFeatureSize 552 4
+ AllFeatures 556 256
+ EnabledUserVisibleSupervisorFeatures 816 8
+ ExtendedFeatureDisableFeatures 824 8
+ AllNonLargeFeatureSize 832 4
+ Amd64Spare1 836 12
+ MaxSveVectorLength 836 2
+ MaxSmeVectorLength 838 2
+ SmeZTRegisterCount 840 2
+ Arm64Flags 842 2
+ SmeFa64 842 2 0 1
+ SupportedSmeVectorLengths 844 1
+ Arm64Spare 845 3
+ Spare 848 8
+XSTATE_CONFIG_FEATURE_MSC_INFO 528
+ SizeOfInfo 0 4
+ ContextSize 4 4
+ EnabledFeatures 8 8
+ Features 16 512
+XSTATE_CONTEXT 32
+ Mask 0 8
+ Length 8 4
+ Flags 12 1
+ Reserved0 13 3
+ Area 16 8
+ Buffer 24 8
+XSTATE_FEATURE 8
+ Offset 0 4
+ Size 4 4
+XSTATE_SAVE 56
+ Prev 0 8
+ Thread 8 8
+ Level 16 1
+ XStateContext 24 32
+addrinfo 48
+ ai_flags 0 4
+ ai_family 4 4
+ ai_socktype 8 4
+ ai_protocol 12 4
+ ai_addrlen 16 8
+ ai_canonname 24 8
+ ai_addr 32 8
+ ai_next 40 8
+pollfd 16
+ fd 0 8
+ events 8 2
+ revents 10 2
+uSTGMEDIUM 24
+ tymed 0 4
+ hBitmap 8 8
+ hMetaFilePict 8 8
+ hEnhMetaFile 8 8
+ hGlobal 8 8
+ lpszFileName 8 8
+ pstm 8 8
+ pstg 8 8
+ pUnkForRelease 16 8

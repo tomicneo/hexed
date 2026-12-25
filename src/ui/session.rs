@@ -1,0 +1,1242 @@
+//! The app's side of a debugging session: the document showing the program's memory,
+//! following the program from stop to stop, and corrections shared with the files.
+use super::{
+    app::App,
+    change,
+    chrome::Offer,
+    commands::Cmd,
+    debug::{self, Origin, Space},
+    dialogs::Dialog,
+    doc::{Action, Doc, Point},
+    learn, live,
+    look::Look,
+    palette::Prompt,
+    shape_ui, source,
+    widgets::plural,
+};
+use crate::{
+    core::ask::{Ask, Func, Mistake, Named, Scope, Template, Value},
+    dbg::{Access, Breakpoint, Command, Entry, Launch, Lowered, Module, Place, Then, Trigger, View, What, moment::When},
+    re::{
+        call::{self, Conv},
+        disasm::Flow,
+        eval::{self, Goes, Naming},
+        evidence::{self, Evidence},
+        image::{Arch, SymbolKind},
+        know::Project,
+        links,
+        sym::Options,
+        types::{self, Type, Types, read},
+    },
+};
+use eframe::egui::Context;
+use std::{collections::HashMap, ops::Range, path::Path, sync::Arc};
+
+/// What the app remembers about the program being debugged.
+#[derive(Default)]
+pub struct Program {
+    /// Whether its memory was shown already. A closed tab comes back only when asked for.
+    shown: bool,
+    /// Stop, thread and instruction that were followed last.
+    seen: Option<(u64, u32, u64)>,
+    /// Document to return to when the program ends.
+    home: Option<u64>,
+    /// The user has changed the program, and whether that was said already.
+    changed: (bool, bool),
+    pub edits: change::Edits,
+    /// Commands sent to a stand-in for a session, for tests to look at.
+    pub sent: Vec<Command>,
+}
+
+pub(super) fn same_path(a: &Path, b: &Path) -> bool {
+    a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+}
+
+/// Commands about where the program stops, and how it goes on from there.
+pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
+    match cmd {
+        Cmd::ToggleBreakpoint => {
+            let Some(d) = app.doc() else { return true };
+            let r = d.focus();
+            let Some((place, trigger, say)) = stop_here(d, &app.debug.look(), r.clone()) else {
+                app.no_place(ctx);
+                return true;
+            };
+            let there = there(app, d, r);
+            if there.is_empty() {
+                if trigger != Trigger::Execute {
+                    if put(app, vec![Breakpoint { trigger, ..Breakpoint::at(place) }]) {
+                        app.say(ctx, say, false);
+                    }
+                    return true;
+                }
+                // One that is set by name is not where the cursor is, but at the function.
+                let had = app.debug.breakpoints.len();
+                let c = app.debug.toggle(place, trigger);
+                let gone = matches!(c, Some(Command::RemoveBreakpoint(_))) || app.debug.breakpoints.len() < had;
+                if let Some(c) = c {
+                    app.send(c);
+                }
+                if !say.is_empty() {
+                    app.say(ctx, if gone { say.replacen("Stops", "No longer stops", 1) } else { say }, false);
+                }
+                return true;
+            }
+            if there.iter().any(|(_, b)| !b.trigger.runs()) {
+                app.say(ctx, "Not watched any more", false);
+            }
+            for (id, b) in there {
+                match id {
+                    Some(id) => app.send(Command::RemoveBreakpoint(id)),
+                    None => app.debug.breakpoints.retain(|x| *x != b),
+                }
+            }
+        }
+        Cmd::BreakOnWrite | Cmd::BreakOnUse => {
+            let write = cmd == Cmd::BreakOnWrite;
+            let found = app.doc().and_then(|d| {
+                let (r, name) = extent(d, d.focus());
+                let len = r.end - r.start;
+                Some((place_at(d, &app.debug.look(), r.start)?, watch(write, d.va(r.start)?, len), watching(len, &name, write)))
+            });
+            let Some((place, trigger, say)) = found else {
+                app.no_place(ctx);
+                return true;
+            };
+            if put(app, vec![Breakpoint { trigger, ..Breakpoint::at(place) }]) {
+                app.say(ctx, say, false);
+            }
+        }
+        Cmd::LogHere | Cmd::Condition => {
+            let Some(d) = app.doc() else { return true };
+            let r = d.focus();
+            let Some((place, trigger, _)) = stop_here(d, &app.debug.look(), r.clone()) else {
+                app.no_place(ctx);
+                return true;
+            };
+            // A large watch is several breakpoints.
+            let mut all = there(app, d, r);
+            if all.is_empty() {
+                all.push((None, Breakpoint { trigger, ..Breakpoint::at(place) }));
+            }
+            app.palette.prompt(if cmd == Cmd::LogHere {
+                all.iter_mut().for_each(|b| b.1.then = Then::Log);
+                Prompt::Log(all)
+            } else {
+                Prompt::Condition(all)
+            });
+        }
+        Cmd::StopAtAll | Cmd::LogAll => {
+            let Some(d) = app.doc() else { return true };
+            let look = app.debug.look();
+            let refs = d.search.refs.iter().flat_map(|r| &r.1).filter(|x| x.code);
+            let places: Vec<_> = refs.filter_map(|x| Some((place_at(d, &look, x.offset)?, Trigger::Execute))).collect();
+            if places.is_empty() {
+                app.say(ctx, "Find the references to something first", true);
+                return true;
+            }
+            let n = plural(places.len() as u64, "place", "places");
+            act(app, ctx, Action::Stop { places, then: if cmd == Cmd::LogAll { Then::Log } else { Then::Stop } });
+            app.say(ctx, if cmd == Cmd::LogAll { format!("Logs at {n}") } else { format!("Stops at {n}") }, false);
+        }
+        Cmd::FlipBranch => flip(app, ctx),
+        Cmd::Skip => skip(app),
+        _ => return false,
+    }
+    true
+}
+
+pub fn act(app: &mut App, ctx: &Context, action: Action) {
+    match action {
+        Action::GotoSpot(at, when) => {
+            if let Some(w) = when {
+                app.act(ctx, Action::Look(w));
+            }
+            let va = at.address(&app.debug.told.journal.modules);
+            app.act(ctx, Action::GotoAddress(va));
+        }
+        Action::Stop { places, then } => {
+            put(app, places.into_iter().map(|(place, trigger)| Breakpoint { trigger, then, ..Breakpoint::at(place) }).collect());
+        }
+        Action::SetPoint(id, b) => {
+            // Without a program they have no numbers.
+            let n = match app.debug.view().filter(|v| v.alive()).zip(id) {
+                Some((v, id)) => v.breakpoints.iter().find(|x| x.id == id).map(|x| x.id as usize),
+                None => Set::of(app).find(&b).map(|x| x.0),
+            };
+            match n {
+                Some(n) => exchange(app, n, b),
+                None => _ = put(app, vec![b]),
+            }
+        }
+        Action::SetProto(va, text) => {
+            let Some(d) = app.doc() else { return };
+            match call::parse(&text, &d.know.types, d.arch().0.ptr_size() as u32 * 8) {
+                Err(e) if !text.is_empty() => app.say(ctx, e, true),
+                _ => app.correct(ctx, Action::SetProto(va, text)),
+            }
+        }
+        Action::KeepNote(va, text) => {
+            if let Some(at) = app.doc().and_then(|d| d.image.as_ref()?.va_to_offset(va)) {
+                app.correct(ctx, Action::Note(at, text));
+            }
+        }
+        a => app.correct(ctx, a),
+    }
+}
+
+// ---------------------------------------------------------------- Where to stop
+
+/// What "stop here" means for what is selected: where, on what, and what to tell the user, which may
+/// be nothing. `None` where there is no address.
+pub fn stop_here(doc: &Doc, look: &Look, selected: Range<u64>) -> Option<(Place, Trigger, String)> {
+    let image = doc.image.as_ref()?;
+    let va = doc.va(selected.start)?;
+    // A slot of the import table means the function it leads to.
+    if let Some(s) = image.name_at(va).and_then(|_| image.symbols.iter().find(|s| s.va == va && s.kind == SymbolKind::Import)) {
+        return Some((imported(doc, look, selected.start).unwrap_or_else(|| export(&s.detail, s.raw.as_deref().unwrap_or(&s.name))), Trigger::Execute, format!("Stops at {}", s.name)));
+    }
+    let section = image.section_at(selected.start);
+    if section.is_none_or(|s| s.exec) {
+        // In the middle of an instruction it would only break that.
+        let at = doc.insn_at(selected.start).map_or(selected.start, |i| i.offset);
+        return Some((place_at(doc, look, at)?, Trigger::Execute, String::new()));
+    }
+    let (r, name) = extent(doc, selected);
+    let (write, len) = (section.is_some_and(|s| s.write), r.end - r.start);
+    Some((place_at(doc, look, r.start)?, watch(write, doc.va(r.start)?, len), watching(len, &name, write)))
+}
+
+/// Where an import of the running program leads: loaders and forwarders decide that, not the name.
+fn imported(doc: &Doc, look: &Look, at: u64) -> Option<Place> {
+    let (view, image) = (look.now.filter(|v| v.alive() && doc.live.is_some())?, doc.image.as_ref()?);
+    let mut b = [0; 8];
+    let slot = doc.buffer.view().slice(at..at + view.arch.ptr_size() as u64);
+    b[..slot.len()].copy_from_slice(&slot);
+    let to = u64::from_le_bytes(b);
+    view.module_at(to)?;
+    named_function(image.symbols.iter().filter(|s| s.va == to), view, to).or_else(|| Some(view.place(to)))
+}
+
+/// A function of a library by its name, which is what stays when Windows is updated.
+fn named_function<'a>(mut at: impl Iterator<Item = &'a crate::re::image::Symbol>, view: &View, va: u64) -> Option<Place> {
+    let m = view.modules.iter().skip(1).find(|m| va.checked_sub(m.base).is_some_and(|d| d < m.size))?;
+    at.find(|s| s.kind == SymbolKind::Export).map(|s| export(&m.name, s.raw.as_deref().unwrap_or(&s.name)))
+}
+
+fn export(module: &str, name: &str) -> Place {
+    Place::Export(module.to_lowercase(), name.into())
+}
+
+/// The place at an offset of the document, as it is found again in the next run.
+fn place_at(doc: &Doc, look: &Look, at: u64) -> Option<Place> {
+    let space = Space::of(doc, doc.live.as_ref().map(|_| doc.id))?;
+    let view = look.now.filter(|v| v.alive());
+    let va = doc.va(at)?;
+    let named = || {
+        let image = doc.image.as_ref().filter(|i| i.name_at(va).is_some())?;
+        named_function(image.symbols.iter().filter(|s| s.va == va), view?, va)
+    };
+    if doc.live.is_some() && let Some(p) = named() {
+        return Some(p);
+    }
+    debug::place(space, va, view.map(|v| &**v))
+}
+
+/// The value that is selected or that the cursor is on, and what it is called.
+fn extent(doc: &Doc, selected: Range<u64>) -> (Range<u64>, String) {
+    let at = selected.start;
+    let several = selected.end > at + 1;
+    let call = |at: u64| doc.va(at).map_or(format!("{at:X}"), |va| doc.image.as_ref().and_then(|i| i.locate(va)).unwrap_or(format!("{va:X}")));
+    if let Some(m) = doc.know.marks.innermost(at)
+        && let Some(p) = read::place(&doc.know.types, &m.ty, m.range.start, at)
+        && let Some(r) = if several { Some(selected.clone()) } else { Some(p.range).filter(|r| matches!(r.end - r.start, 1 | 2 | 4 | 8)) }
+    {
+        let whole = if m.name.is_empty() { read::name(&m.ty) } else { m.name.clone() };
+        let dot = if p.path.is_empty() || p.path.starts_with(['.', '[']) { "" } else { "." };
+        return (r, format!("{whole}{dot}{}", p.path));
+    }
+    // A number that surely leads somewhere is one value too.
+    let number = || links::at(&doc.links(), at).into_iter().find(|l| l.sure >= links::CERTAIN).map(|l| l.at);
+    let r = if several { selected } else { number().unwrap_or(at..at + 1) };
+    let name = call(r.start);
+    (r, name)
+}
+
+/// One debug register can watch it, or else `put` finds out how.
+pub(super) fn watch(write: bool, va: u64, len: u64) -> Trigger {
+    match len {
+        1 | 2 | 4 | 8 if va.is_multiple_of(len) => if write { Trigger::Write(len as u8) } else { Trigger::ReadWrite(len as u8) },
+        _ => Trigger::Touch { write, len: len as u32 },
+    }
+}
+
+fn watching(len: u64, name: &str, write: bool) -> String {
+    format!("Watching {} at {name} for {}", plural(len, "byte", "bytes"), if write { "writes" } else { "reads" })
+}
+
+/// Aligned pieces of a watched range that debug registers take, which are at most four.
+fn pieces(at: u64, len: u64) -> Option<Vec<(u64, u8)>> {
+    let mut out = vec![];
+    let mut by = 0;
+    while by < len {
+        let n = [8, 4, 2, 1].into_iter().find(|n| (at + by).is_multiple_of(*n) && *n <= len - by)?;
+        out.push((by, n as u8));
+        by += n;
+    }
+    (out.len() <= 4).then_some(out)
+}
+
+/// Breakpoints that are set, by where they are. Each has its number in the program or, without one, in
+/// the list.
+struct Set {
+    view: Option<Arc<View>>,
+    by: HashMap<Place, Vec<(usize, Breakpoint)>>,
+}
+
+impl Set {
+    fn of(app: &App) -> Self {
+        let view = app.debug.view().filter(|v| v.alive());
+        let all: Vec<_> = match &view {
+            Some(v) => v.breakpoints.iter().map(|b| (b.id as usize, b.spec.clone())).collect(),
+            None => app.debug.breakpoints.iter().cloned().enumerate().collect(),
+        };
+        let mut set = Self { view, by: HashMap::new() };
+        all.into_iter().for_each(|(n, b)| set.add(n, b));
+        set
+    }
+    fn add(&mut self, n: usize, b: Breakpoint) {
+        self.by.entry(self.spot(&b.place)).or_default().push((n, b));
+    }
+    /// One place can be written in several ways.
+    fn spot(&self, p: &Place) -> Place {
+        self.view.as_ref().and_then(|v| v.address(p)).map_or_else(|| p.clone(), Place::Address)
+    }
+    /// The one that stops at the same place for the same reason.
+    fn find(&self, b: &Breakpoint) -> Option<&(usize, Breakpoint)> {
+        let alike = |t: Trigger| t == b.trigger || t.runs() && b.trigger.runs();
+        self.by.get(&self.spot(&b.place))?.iter().find(|x| alike(x.1.trigger))
+    }
+}
+
+/// Put another breakpoint in the place of the one with this number.
+fn exchange(app: &mut App, n: usize, b: Breakpoint) {
+    if app.debug.view().is_some_and(|v| v.alive()) {
+        app.send(Command::ChangeBreakpoint(n as u32, b));
+    } else if let Some(x) = app.debug.breakpoints.get_mut(n) {
+        *x = b;
+    }
+}
+
+/// Set them all. `false`: protecting pages needs a yes first, or is not possible.
+fn put(app: &mut App, points: Vec<Breakpoint>) -> bool {
+    let view = app.debug.view().filter(|v| v.alive());
+    let set = view.as_ref().map_or_else(|| app.debug.breakpoints.iter().filter(|b| b.enabled && b.trigger.slot().is_some()).count(), |v| v.breakpoints.iter().filter(|b| b.spec.enabled && b.spec.trigger.slot().is_some()).count());
+    let mut free = 4usize.saturating_sub(set);
+    let known = Set::of(app);
+    let mut out = vec![];
+    let mut pages = 0;
+    for b in points {
+        let Trigger::Touch { write, len } = b.trigger else {
+            out.push(b);
+            continue;
+        };
+        if known.find(&b).is_some() {
+            out.push(b);
+            continue;
+        }
+        let at = match &b.place {
+            Place::Address(a) | Place::Module(_, a) => Some(*a),
+            _ => None,
+        };
+        let part = |(by, n)| Breakpoint {
+            trigger: if write { Trigger::Write(n) } else { Trigger::ReadWrite(n) },
+            place: match &b.place {
+                Place::Module(m, a) => Place::Module(m.clone(), a + by),
+                _ => Place::Address(at.unwrap_or(0) + by),
+            },
+            ..b.clone()
+        };
+        let parts: Option<Vec<_>> = at.and_then(|a| pieces(a, len as u64)).map(|p| p.into_iter().map(part).collect());
+        let new = |p: &[Breakpoint]| p.iter().filter(|b| known.find(b).is_none()).count();
+        match parts.filter(|p| new(p) <= free) {
+            Some(p) => {
+                free -= new(&p);
+                out.extend(p);
+            }
+            None => {
+                pages += len;
+                out.push(b);
+            }
+        }
+    }
+    if pages > 0 {
+        let narrow = view.map_or_else(|| app.doc().is_some_and(|d| d.arch().0 == Arch::X86), |v| v.arch == Arch::X86);
+        app.dialog = Some(Dialog::ConfirmTouch { points: out, len: pages, narrow });
+        return false;
+    }
+    set_all(app, out);
+    true
+}
+
+/// Without asking anything. One that is there already keeps its condition and does what is wanted now.
+pub(super) fn set_all(app: &mut App, points: Vec<Breakpoint>) {
+    let mut known = Set::of(app);
+    for b in points {
+        match known.find(&b).cloned() {
+            Some((n, old)) if old.then != b.then || !old.enabled || old.once => exchange(app, n, Breakpoint { then: b.then, enabled: true, once: false, ..old }),
+            Some(_) => {}
+            None => {
+                known.add(usize::MAX, b.clone());
+                if let Some(c) = app.debug.add(b) {
+                    app.send(c);
+                }
+            }
+        }
+    }
+}
+
+/// Breakpoints on the selected instruction, or watches of any byte of what is selected or the cursor is
+/// on, with their numbers in the program.
+fn there(app: &App, d: &Doc, selected: Range<u64>) -> Vec<(Option<u32>, Breakpoint)> {
+    let Some((space, va)) = Space::of(d, app.debug.memory_doc).zip(d.va(selected.start)) else { return vec![] };
+    let code = d.image.as_ref().and_then(|i| i.section_at(selected.start)).is_none_or(|s| s.exec);
+    let r = if code {
+        let at = d.insn_at(selected.start).map_or(va, |i| i.va);
+        at..at + 1
+    } else {
+        // One value may be watched in several pieces.
+        let r = extent(d, selected.clone()).0;
+        let at = d.va(r.start).unwrap_or(va);
+        at..at + (r.end - r.start).max(1)
+    };
+    let hit = |t: Trigger, a: Option<u64>| {
+        let n = if t.runs() { 1 } else { watched(t).unwrap_or(0) };
+        t.runs() == code && a.is_some_and(|a| a < r.end && r.start < a + n)
+    };
+    match app.debug.view().filter(|v| v.alive()) {
+        Some(v) => {
+            let at = |b: &crate::dbg::Armed| b.address.and_then(|a| space.find(a, &v)).or_else(|| debug::address(space, &b.spec.place, Some(&v)));
+            v.breakpoints.iter().filter(|b| hit(b.spec.trigger, at(b))).map(|b| (Some(b.id), b.spec.clone())).collect()
+        }
+        None => app.debug.breakpoints.iter().filter(|b| hit(b.trigger, debug::address(space, &b.place, None))).map(|b| (None, b.clone())).collect(),
+    }
+}
+
+/// Take away what stops at a place for this reason. `false`: there was nothing. A large watch is
+/// several breakpoints, which go together.
+pub(super) fn unset(app: &mut App, place: &Place, trigger: Trigger) -> bool {
+    let view = app.debug.view().filter(|v| v.alive());
+    let spot = |p: &Place| match (view.as_ref().and_then(|v| v.address(p)), p) {
+        (Some(a), _) => Some((String::new(), a)),
+        (None, Place::Address(a)) => Some((String::new(), *a)),
+        (None, Place::Module(m, a)) => Some((m.to_lowercase(), *a)),
+        _ => None,
+    };
+    let len = |t: Trigger| if t.runs() { 1 } else { watched(t).unwrap_or(0) };
+    let hit = |b: &Breakpoint| {
+        b.trigger.runs() == trigger.runs()
+            && match (spot(&b.place), spot(place)) {
+                (Some((m, a)), Some((n, at))) => m == n && a < at + len(trigger) && at < a + len(b.trigger),
+                _ => b.place == *place,
+            }
+    };
+    match &view {
+        Some(v) => {
+            let gone: Vec<_> = v.breakpoints.iter().filter(|b| hit(&b.spec)).map(|b| b.id).collect();
+            gone.iter().for_each(|id| app.send(Command::RemoveBreakpoint(*id)));
+            !gone.is_empty()
+        }
+        None => {
+            let gone: Vec<_> = app.debug.breakpoints.iter().map(hit).collect();
+            let mut keep = gone.iter().map(|g| !g);
+            app.debug.breakpoints.retain(|_| keep.next().unwrap());
+            gone.contains(&true)
+        }
+    }
+}
+
+/// How many bytes are watched for access.
+fn watched(t: Trigger) -> Option<u64> {
+    match t {
+        Trigger::Touch { len, .. } => Some(len as u64),
+        t => t.slot().filter(|(on, _)| *on != Access::Execute).map(|(_, n)| n as u64),
+    }
+}
+
+// ---------------------------------------------------------------- Another course
+
+/// The next branch goes the other way once. What makes that last is one click away.
+fn flip(app: &mut App, ctx: &Context) {
+    let next = next(app, |ev, i, r| {
+        let cmd = if r.goes == Goes::Falls { Cmd::ForceBranch } else { Cmd::InvertBranch };
+        let f = if r.goes == Goes::Falls { crate::re::patch::force_branch } else { crate::re::patch::invert_branch };
+        let code = i.0;
+        let lasting = f(ev.image?.arch, &code[..i.1.len as usize]).map(|_| cmd);
+        (i.1.flow == Flow::Cond).then_some((i.1.va, lasting))
+    });
+    let Some((va, lasting)) = next.flatten() else { return app.say(ctx, "The next instruction does not branch on a condition", true) };
+    app.send(Command::FlipBranch);
+    let label = |c| if c == Cmd::ForceBranch { "Always take it" } else { "Invert the branch" };
+    let offer = lasting.map(|c| Offer { label: label(c), actions: vec![Action::GotoAddress(va), Action::Run(c)] });
+    app.offer(ctx, "Takes the other way this once", offer);
+}
+
+/// Skip the next instruction. For a call that raises the question what it should have returned.
+fn skip(app: &mut App) {
+    let call = next(app, |ev, i, r| {
+        let to = if let Goes::Calls(to) = r.goes { to } else { return None };
+        let conv = to.and_then(|to| ev.sig(to)).map_or(Conv::Unknown, |s| s.bits32);
+        Some(match conv {
+            _ if ev.bits() == 64 || i.1.flow != Flow::Call => Some(0),
+            Conv::Caller => Some(0),
+            Conv::Callee(n) | Conv::Fast(n, _) => Some(n),
+            Conv::Unknown => None,
+        })
+    });
+    match call.flatten() {
+        Some(pops) => app.palette.prompt(Prompt::Returned { pops }),
+        None => app.send(Command::Skip { value: None, pops: None }),
+    }
+}
+
+/// Ask something about the next instruction, given its bytes, itself, and what it is about to do.
+fn next<T>(app: &App, f: impl FnOnce(&Evidence, (&[u8], &crate::re::disasm::Insn), eval::Reading) -> T) -> Option<T> {
+    let look = app.debug.look();
+    let m = look.moment?.innermost();
+    let d = app.docs.iter().find(|d| Some(d.id) == app.debug.memory_doc)?;
+    let ev = look.on(d);
+    let ip = m.view.ip()?;
+    let i = d.insn_at(d.image.as_ref()?.va_to_offset(ip)?)?;
+    let mut b = [0; 15];
+    let n = Scope::read(&m, ip, &mut b);
+    let r = eval::read(&b[..n], ip, ev.bits(), &m, &ev)?;
+    (n >= i.len as usize).then(|| f(&ev, (&b, &i), r))
+}
+
+// ---------------------------------------------------------------- Names and questions
+
+/// A question without the name it is kept under. In quotes ` as ` is only a word.
+pub(super) fn bare(text: &str) -> &str {
+    text.rsplit_once(" as ").filter(|x| !x.1.contains('"')).map_or(text, |x| x.0)
+}
+
+/// Whether an answer counts as yes.
+pub(super) fn truth(v: &Value) -> bool {
+    match v {
+        Value::Number { v, .. } => *v != 0,
+        Value::Text(t) => !t.is_empty(),
+        Value::Nothing => false,
+    }
+}
+
+/// A question about a program that has no registers, for telling whether it needs any.
+struct Still<'a>(&'a dyn Scope, bool);
+impl Scope for Still<'_> {
+    fn name(&self, name: &str) -> Option<Value> {
+        // Modules are all that keeps its name over a restart.
+        name.contains('.').then(|| self.0.name(name)).flatten()
+    }
+    fn read(&self, va: u64, out: &mut [u8]) -> usize {
+        if self.1 { self.0.read(va, out) } else { 0 }
+    }
+    fn call(&self, _: &Func, _: &Value) -> Option<Value> {
+        None
+    }
+}
+
+/// Where to watch for what a question reads, if it is something in memory. A way that needs no
+/// registers is found again each time; otherwise it is the address it leads to now.
+pub(super) fn changes(asking: &Asking, ask: &Ask, look: &Look) -> Option<Vec<(Place, Trigger)>> {
+    let bits = asking.ev.bits();
+    let text = ask.text();
+    let (size, rest) = ["byte", "word", "dword", "qword"].iter().zip([1u64, 2, 4, 8]).find_map(|(w, n)| Some((n, text.strip_prefix(w)?.trim_start()))).unwrap_or((bits as u64 / 8, &text));
+    let inner = rest.strip_prefix('[')?.strip_suffix(']')?;
+    // `[a] + [b]` begins and ends like one of them.
+    let mut depth = 0i32;
+    if inner.chars().any(|c| {
+        depth += (c == '[') as i32 - (c == ']') as i32;
+        depth < 0
+    }) {
+        return None;
+    }
+    let way = Ask::parse(inner, bits).ok()?;
+    let here = asking.here();
+    let number = |v: Result<Value, String>| match v {
+        Ok(Value::Number { v, .. }) => u64::try_from(v).ok(),
+        _ => None,
+    };
+    let va = number(way.value(&here))?;
+    let trigger = watch(true, va, size);
+    let place = match (number(way.value(&Still(&here, false))), number(way.value(&Still(&here, true)))) {
+        // What leads there can be watched in pieces only here, while it is known where it leads.
+        (None, Some(_)) => {
+            let part = |(by, n)| (Place::Path(if by == 0 { inner.into() } else { format!("({inner}) + {by:X}") }), Trigger::Write(n));
+            return Some(pieces(va, size)?.into_iter().map(part).collect());
+        }
+        // Always the same place, or one that only the registers of now lead to.
+        _ => match look.now.filter(|v| v.alive()) {
+            Some(v) => v.place(va),
+            None => debug::place(Space::of(asking.doc, None)?, va, None)?,
+        },
+    };
+    Some(vec![(place, trigger)])
+}
+
+/// What a name in a question stands for: something kept, a variable, a field, a module, or a symbol.
+/// `own` is the name of the file, which is a module as well once it runs.
+fn named(n: &str, ev: &Evidence, own: &str, kept: &[String], var: &dyn Fn(&str) -> Option<String>) -> Option<Named> {
+    let bits = ev.bits();
+    if let Some((x, _)) = kept.iter().filter_map(|k| k.rsplit_once(" as ")).find(|k| k.1.trim() == n) {
+        return Ask::parse(x, bits).ok().map(Named::Is);
+    }
+    if let Some(x) = var(n) {
+        return Ask::parse(&x, bits).ok().map(Named::Is);
+    }
+    if let Some((offset, size)) = member(&ev.know.types, n) {
+        return Some(Named::Field { offset, size });
+    }
+    let image = ev.image;
+    // A module goes by its name with or without the ending.
+    let same = |m: &str, n: &str| m.eq_ignore_ascii_case(n) || m.rsplit_once('.').is_some_and(|m| m.0.eq_ignore_ascii_case(n));
+    let module = |n: &str| ev.modules.iter().find(|m| same(&m.name, n)).map(|m| (m.name.clone(), m.base, m.size));
+    // Before it runs, only the file itself is known.
+    let file = |n: &str| image.filter(|_| ev.modules.is_empty() && same(own, n)).map(|i| (own.to_string(), i.base, u64::MAX - i.base));
+    let (within, symbol) = match n.split_once('!') {
+        Some((m, s)) => (Some(module(m).or_else(|| file(m))?), s),
+        None => (None, n),
+    };
+    let at = |s: &crate::re::image::Symbol| s.va.wrapping_add(ev.slide);
+    let there = |va: u64| within.as_ref().is_none_or(|m| va.checked_sub(m.1).is_some_and(|d| d < m.2));
+    // The slot that an import is called through has the name of the function too.
+    let exact = image.and_then(|i| i.symbols.iter().filter(|s| s.name == symbol && there(at(s))).min_by_key(|s| s.kind == SymbolKind::Import)).map(at);
+    let place = |va: u64| match ev.modules.iter().find(|m| va.checked_sub(m.base).is_some_and(|d| d < m.size)) {
+        Some(m) => Named::In { module: m.name.clone(), rva: va - m.base },
+        None => match image.filter(|i| ev.modules.is_empty() && !i.is_memory() && !own.is_empty() && va >= i.base) {
+            Some(i) => Named::In { module: own.into(), rva: va - i.base },
+            None => Named::Number(va),
+        },
+    };
+    if let Some(va) = exact {
+        return Some(place(va));
+    }
+    if within.is_some() {
+        return None;
+    }
+    if let Some((module, ..)) = module(n).or_else(|| file(n)) {
+        return Some(Named::In { module, rva: 0 });
+    }
+    let image = image?;
+    Some(place(image.offset_to_va(image.resolve(n)?)?.wrapping_add(ev.slide)))
+}
+
+/// Offset and size of a field such as `Player.pos.x` or `Player.slots[3]`. What is larger than a
+/// number has size 0.
+fn member(types: &Types, path: &str) -> Option<(u32, u8)> {
+    /// Also in parts without a name, whose fields read as those of the whole.
+    fn field(types: &Types, ty: &Type, name: &str, depth: u8) -> Option<(u64, Type)> {
+        let Type::Named(n) = types.strip(ty) else { return None };
+        let (types::Kind::Struct(all) | types::Kind::Union(all)) = &types.get(n)?.kind else { return None };
+        let own = all.iter().find(|f| &*f.name == name).map(|f| (f.offset as u64, f.ty.clone()));
+        own.or_else(|| {
+            let inner = all.iter().filter(|f| f.name.is_empty() && depth < 8);
+            inner.filter_map(|f| field(types, &f.ty, name, depth + 1).map(|(at, ty)| (f.offset as u64 + at, ty))).next()
+        })
+    }
+    let (first, rest) = path.split_once('.')?;
+    let mut ty = Type::Named(types.get(first)?.name.clone());
+    let mut at = 0;
+    for part in rest.split('.') {
+        let mut part = part.split('[');
+        let (by, to) = field(types, &ty, part.next()?, 0)?;
+        (at, ty) = (at + by, to);
+        for i in part {
+            let i: u64 = i.strip_suffix(']')?.parse().ok()?;
+            let Type::Array(of, n) = types.strip(&ty).clone() else { return None };
+            if i >= n as u64 {
+                return None;
+            }
+            (at, ty) = (at + i * types.size_of(&of), *of);
+        }
+    }
+    let size = types.size_of(&ty);
+    let whole = matches!(types.strip(&ty), Type::Array(..)) || matches!(types.strip(&ty), Type::Named(n) if types.get(n).is_some_and(|d| matches!(d.kind, types::Kind::Struct(_) | types::Kind::Union(_))));
+    Some((u32::try_from(at).ok()?, if matches!(size, 1 | 2 | 4 | 8) && !whole { size as u8 } else { 0 }))
+}
+
+/// Put what the user typed into a breakpoint into the form the engine needs, without names. `doc` says
+/// what they mean. Called for each one before the engine gets it. Where it fails something is really
+/// wrong with the text.
+pub fn lower(b: &mut Breakpoint, ev: &Evidence, doc: &Doc) -> Result<(), Mistake> {
+    let (bits, own) = (ev.bits(), &doc.name);
+    let var = |n: &str| source::variable(doc, &b.place, n);
+    // A library has a name before it is loaded.
+    let itself = |n: &str| if let Place::Module(m, _) = &b.place { m.eq_ignore_ascii_case(n).then(|| Named::In { module: m.clone(), rva: 0 }) } else { None };
+    let names = |n: &str| named(n, ev, own, &doc.project.kept, &var).or_else(|| itself(n));
+    let ask = |text: &str| if text.trim().is_empty() { Ok(None) } else { Ask::parse(text, bits)?.lower(&names).map(Some) };
+    let place = if let Place::Path(p) = &b.place { ask(p)? } else { None };
+    let log = if b.then != Then::Log {
+        None
+    } else if b.log.is_empty() {
+        // An empty text means what the function was called with.
+        let at = match &b.place {
+            Place::Module(m, rva) => ev.modules.iter().find(|x| x.name.eq_ignore_ascii_case(m)).map(|x| x.base + rva),
+            Place::Export(m, n) => match named(&format!("{m}!{n}"), ev, own, &[], &|_| None) {
+                Some(Named::In { module, rva }) => ev.modules.iter().find(|x| x.name == module).map(|x| x.base + rva),
+                _ => None,
+            },
+            _ => None,
+        };
+        at.and_then(|at| ev.sig(at)).map(|s| call::template(&s))
+    } else {
+        Some(Template::parse(&b.log, bits)?.said(&|n| source::say::told(doc, &b.place, n)).lower(&names)?)
+    };
+    b.lowered = Lowered { place, condition: ask(&b.condition)?, log };
+    Ok(())
+}
+
+/// What a question can look at in the window: the moment that is shown and the modules, or without a
+/// program the bytes of the file.
+pub(super) struct Here<'a> {
+    ev: Evidence<'a>,
+    own: &'a str,
+}
+
+impl Scope for Here<'_> {
+    fn name(&self, name: &str) -> Option<Value> {
+        let base = |base: u64| Value::Number { v: base.into(), bytes: (self.ev.bits() / 8) as u8 };
+        self.ev.moment.and_then(|m| Scope::name(m, name)).or_else(|| {
+            let m = self.ev.modules.iter().find(|m| m.name.eq_ignore_ascii_case(name)).map(|m| m.base);
+            m.or(self.ev.image.filter(|_| self.ev.modules.is_empty() && self.own.eq_ignore_ascii_case(name)).map(|i| i.base)).map(base)
+        })
+    }
+    fn read(&self, va: u64, out: &mut [u8]) -> usize {
+        match self.ev.moment {
+            Some(m) => Scope::read(m, va, out),
+            None => self.ev.image.map_or(0, |i| evidence::bytes(i, self.ev.snap, va.wrapping_sub(self.ev.slide), out)),
+        }
+    }
+    fn call(&self, what: &Func, x: &Value) -> Option<Value> {
+        self.ev.moment.and_then(|m| Scope::call(m, what, x))
+    }
+    fn before(&self) -> Option<&dyn Scope> {
+        self.ev.moment.and_then(Scope::before)
+    }
+}
+
+/// Everything a question typed in the window needs, about one document.
+pub struct Asking<'a> {
+    doc: &'a Doc,
+    pub ev: Evidence<'a>,
+    /// Where variables are looked for: the selected call, or else the cursor.
+    at: Option<Place>,
+}
+
+impl<'a> Asking<'a> {
+    pub fn new(doc: &'a Doc, look: &Look<'a>) -> Self {
+        let ip = look.moment.and_then(|m| if m.frame > 0 { m.view.frames.get(m.frame).map(|f| f.ip) } else { m.view.ip() });
+        let ev = look.on(doc);
+        let at = ip.filter(|_| ev.moment.is_some()).zip(look.moment).map(|(ip, m)| m.view.place(ip)).or_else(|| place_at(doc, look, doc.focus().start));
+        Self { doc, ev, at }
+    }
+    pub fn place(&self) -> Option<&Place> {
+        self.at.as_ref()
+    }
+    /// The same at a breakpoint.
+    pub fn at(self, place: Place) -> Self {
+        Self { at: Some(place), ..self }
+    }
+    fn names(&self, n: &str) -> Option<Named> {
+        named(n, &self.ev, &self.doc.name, &self.doc.project.kept, &|n| source::variable(self.doc, self.at.as_ref()?, n))
+    }
+    pub(super) fn here(&self) -> Here<'a> {
+        Here { ev: self.ev, own: &self.doc.name }
+    }
+    /// Read a question. `x as name`, as kept values are written, means `x`.
+    pub fn read(&self, text: &str) -> Result<Ask, Mistake> {
+        self.lasting(bare(text)).map(|x| x.1)
+    }
+    /// Read a question that has to mean the same later, wherever the cursor is then. Also returns how it
+    /// is written for that: `+A85B0` counts from the base in force, or else from the module, by its
+    /// name so that it is found again.
+    pub fn lasting(&self, text: &str) -> Result<(String, Ask), Mistake> {
+        // A line is a name, and it needs no quotes where nothing else is asked.
+        let line = source::is_line(text).then(|| format!("\"{}\"", text.trim()));
+        let text = line.as_deref().unwrap_or(text);
+        let from = text.trim_start().strip_prefix('+').and_then(|_| self.base()).map(|base| {
+            let module = self.ev.modules.iter().find(|m| (m.base..m.base + m.size).contains(&base)).map(|m| (&m.name, m.base));
+            let file = || self.ev.image.filter(|i| self.ev.modules.is_empty() && self.doc.live.is_none() && i.base <= base).map(|i| (&self.doc.name, i.base));
+            match module.or_else(file) {
+                Some((name, start)) if start == base => format!("\"{name}\""),
+                Some((name, start)) => format!("\"{name}\"+0x{:X}", base - start),
+                None => format!("0x{base:X}"),
+            }
+        });
+        let from = from.unwrap_or_default();
+        let moved = |e: Mistake| Mistake { at: e.at.start.saturating_sub(from.len())..e.at.end.saturating_sub(from.len()), ..e };
+        let text = format!("{from}{text}");
+        let ask = Ask::parse(&text, self.ev.bits()).and_then(|a| a.lower(&|n| self.names(n))).map_err(moved)?;
+        Ok((text, ask))
+    }
+    pub fn template(&self, text: &str) -> Result<Template, Mistake> {
+        Template::parse(text, self.ev.bits())?.said(&|n| source::say::told(self.doc, self.at.as_ref()?, n)).lower(&|n| self.names(n))
+    }
+    pub fn value(&self, ask: &Ask) -> Result<Value, String> {
+        ask.value(&self.here()).map_err(|e| {
+            let past = self.ev.moment.is_some_and(|m| m.when != When::Now);
+            if past && e.contains("cannot be read") { format!("{e} as it was then") } else { e }
+        })
+    }
+    /// What `+A85B0` counts from: the place the user picked, or else the module the cursor is in, or
+    /// on the stack and the heap the one whose code is shown. As an address of the program.
+    pub fn base(&self) -> Option<u64> {
+        let env = self.doc.env();
+        let picked = self.doc.trail.base.and_then(|b| self.doc.va(b));
+        let of = |at| links::module::base(&env, at);
+        Some(picked.or_else(|| of(self.doc.view.cursor)).or_else(|| of(self.doc.code()))?.wrapping_add(self.ev.slide))
+    }
+}
+
+/// The type and offset that an access went to, if a document knows what the register held that its
+/// address was made from.
+fn field(docs: &[Doc], modules: &[Module], e: &Entry) -> Option<(String, u32)> {
+    let What::Access { base: Some((register, by)), .. } = e.what else { return None };
+    let by = u32::try_from(by).ok()?;
+    docs.iter().find_map(|d| {
+        let ip = match (&d.live, e.at.module(modules)) {
+            (Some(_), _) => e.at.address(modules),
+            (None, Some(m)) => d.image.as_ref().filter(|i| i.build.is_some() && i.build == m.build)?.base.wrapping_add(e.at.offset),
+            _ => return None,
+        };
+        Some((d.know.held(ip, register)?.to_string(), by))
+    })
+}
+
+/// Carry out one correction.
+pub fn edit(p: &mut Project, action: Action) {
+    match action {
+        Action::Rename(va, name) if name.is_empty() => drop(p.names.remove(&va)),
+        Action::Rename(va, name) => drop(p.names.insert(va, name)),
+        Action::Unname(va) => drop(p.names.insert(va, String::new())),
+        Action::SetType(at, ty, name) => drop(p.types.insert(at, (ty, name))),
+        // Taking back what you said is one thing, overruling an automatic type another.
+        Action::ClearType(at) => {
+            if p.types.remove(&at).is_none() {
+                p.types.insert(at, Default::default());
+            }
+        }
+        Action::Note(at, text) if text.is_empty() => drop(p.notes.remove(&at)),
+        Action::Note(at, text) => drop(p.notes.insert(at, text)),
+        Action::SetSource(s) => p.source = s,
+        Action::SetProto(va, text) if text.is_empty() => drop(p.protos.remove(&va)),
+        Action::SetProto(va, text) => drop(p.protos.insert(va, text)),
+        Action::SetSlot { function, at, name, ty } if name.is_empty() && ty.is_empty() => drop(p.slots.remove(&(function, at))),
+        Action::SetSlot { function, at, name, ty } => drop(p.slots.insert((function, at), (name, ty))),
+        Action::SetVar { function, at, name, ty } => {
+            let all = p.vars.entry(function).or_default();
+            all.retain(|v| v.0 != at);
+            if !name.is_empty() || !ty.is_empty() {
+                all.push((at, name, ty));
+            } else if all.is_empty() {
+                p.vars.remove(&function);
+            }
+        }
+        Action::SetHolds { function, register, at } if at.is_empty() => drop(p.holds.remove(&(function, register))),
+        Action::SetHolds { function, register, at } => drop(p.holds.insert((function, register), at)),
+        _ => {}
+    }
+}
+
+impl App {
+    fn memory(&mut self) -> Option<&mut Doc> {
+        let id = self.debug.memory_doc?;
+        self.docs.iter_mut().find(|d| d.id == id)
+    }
+
+    /// Forget the last program before starting another.
+    pub(super) fn new_program(&mut self, ctx: &Context) {
+        change::leave(self, ctx);
+        self.put_away_memory();
+        self.program = Program { home: self.doc().map(|d| d.id), ..Default::default() };
+        self.debug.told.journal.started();
+        self.debug.told.store.started();
+        self.debug.past = Default::default();
+        self.debug.learn.forget();
+        self.debug.unpack.started(vec![]);
+    }
+
+    /// Start with what is open but not saved taken along.
+    pub(super) fn with_changes(&mut self, ctx: &Context, l: Launch) -> Launch {
+        let mine = |d: &&Doc| self.debug.takes_changes() && d.buffer.dirty() && d.buffer.path.as_ref().is_some_and(|p| same_path(p, &l.program));
+        let Some((name, (patches, left_out))) = self.docs.iter().find(mine).map(|d| (d.name.clone(), change::for_launch(d))) else {
+            self.debug.unpack.started(vec![]);
+            return l;
+        };
+        self.debug.unpack.started(patches.clone());
+        if let Some(why) = left_out {
+            self.say(ctx, format!("Not all unsaved changes in {name} are part of this run, because {why}"), true);
+        }
+        Launch { patches, ..l }
+    }
+
+    /// Breakpoints as the engine takes them. What cannot be put that way stays as it was typed, and
+    /// the engine says what is wrong with it.
+    pub(super) fn lowered(&self, mut points: Vec<Breakpoint>) -> Vec<Breakpoint> {
+        let look = self.debug.look();
+        // The names of a file that has nothing to do with the program mean nothing in it.
+        let known = |d: &&Doc| look.now.is_none() || !look.on(d).modules.is_empty();
+        let doc = self.doc().filter(known).or_else(|| self.docs.iter().find(|d| Some(d.id) == self.debug.memory_doc)).or(self.doc());
+        if let Some(d) = doc {
+            let ev = look.on(d);
+            for b in &mut points {
+                if lower(b, &ev, d).is_err() {
+                    b.lowered = Default::default();
+                }
+            }
+        }
+        points
+    }
+
+    /// Say why a command found no place in the program.
+    pub(super) fn no_place(&mut self, ctx: &Context) {
+        let view = self.debug.view().filter(|v| v.alive());
+        let space = self.doc().and_then(|d| Space::of(d, self.debug.memory_doc));
+        let replaced = space.zip(view).is_some_and(|(s, v)| s.replaced(&v));
+        self.say(ctx, if replaced { "The program runs another build of this file" } else { "Breakpoints need an address inside a program" }, true);
+    }
+
+    /// What is selected, as addresses of the program.
+    pub(super) fn selected_live(&self) -> Option<Range<u64>> {
+        let d = self.doc()?;
+        let r = d.focus();
+        let va = d.va(r.start)?.wrapping_add(self.debug.look().on(d).slide);
+        Some(va..va + (r.end - r.start))
+    }
+
+    pub(super) fn send(&mut self, c: Command) {
+        // While looking at an earlier stop, what moves the program or changes it only leads back.
+        let harmless = matches!(c, Command::AddBreakpoint(_) | Command::RemoveBreakpoint(_) | Command::ChangeBreakpoint(..) | Command::Learn(_) | Command::Pause | Command::Stop | Command::Detach | Command::Hold(..));
+        if self.debug.past.when != When::Now && !harmless {
+            self.debug.look_at(When::Now);
+            // Choosing a thread is about the present, and does nothing to the program.
+            if !matches!(c, Command::SelectThread(_)) {
+                return;
+            }
+        }
+        // Edits first: what runs next must see them.
+        self.flush_writes();
+        learn::before(self, &c);
+        if matches!(c, Command::Stop) {
+            self.debug.state.ended = self.debug.view().map(|v| v.pid);
+        }
+        let c = match c {
+            Command::AddBreakpoint(b) => Command::AddBreakpoint(self.lowered(vec![b]).remove(0)),
+            Command::ChangeBreakpoint(id, b) => Command::ChangeBreakpoint(id, self.lowered(vec![b]).remove(0)),
+            c => c,
+        };
+        self.pass_on(c);
+    }
+
+    fn pass_on(&mut self, c: Command) {
+        if let (Command::Write(va, new), Some(memory)) = (&c, self.debug.memory()) {
+            self.debug.unpack.wrote(&memory, *va, new);
+        }
+        self.program.changed.0 |= matches!(c, Command::SetRegister(..) | Command::Write(..) | Command::FlipBranch | Command::Skip { .. } | Command::GoOn(_) | Command::Rewind { .. });
+        match &self.debug.session {
+            Some(s) => s.send(c),
+            None => self.program.sent.push(c),
+        }
+    }
+
+    /// Hand edits made in the memory document to the program. `false`: they were not, because an
+    /// earlier stop was shown.
+    pub(super) fn flush_writes(&mut self) -> bool {
+        let memory = self.docs.iter_mut().find(|d| Some(d.id) == self.debug.memory_doc);
+        let writes = memory.map(|d| live::writes(d, &mut self.program.edits)).unwrap_or_default();
+        if self.debug.past.when != When::Now && !writes.is_empty() {
+            // Meant for bytes that may be others by now. The program's own are shown again instead.
+            self.debug.look_at(When::Now);
+            let doc = self.docs.iter_mut().find(|d| Some(d.id) == self.debug.memory_doc);
+            if let Some((d, m)) = doc.zip(self.debug.told.moment.as_ref()) {
+                live::show(d, m);
+            }
+            return false;
+        }
+        writes.into_iter().for_each(|w| self.pass_on(w));
+        true
+    }
+
+    /// The memory of a program that is gone cannot be read any more, so neither can its tab.
+    fn put_away_memory(&mut self) {
+        let Some(id) = self.debug.memory_doc.take() else { return };
+        if let Some(i) = self.docs.iter().position(|d| d.id == id) {
+            let was_active = self.active == i;
+            self.close(i);
+            if was_active && let Some(home) = self.docs.iter().position(|d| Some(d.id) == self.program.home) {
+                self.active = home;
+            }
+        }
+    }
+
+    /// Bring every document in line with the program. Call once per frame.
+    pub(super) fn follow_program(&mut self, ctx: &Context) {
+        let docs = &self.docs;
+        self.debug.observe(ctx, &|modules, e| field(docs, modules, e));
+        // Said once, at the moment of the change: what is learned from here on is not quite the program's own doing.
+        if self.debug.learn.on && self.program.changed == (true, false) {
+            self.program.changed.1 = true;
+            self.say(ctx, "What it does from here on is marked as after a change you made", false);
+        }
+        let changed = std::mem::take(&mut self.debug.changed);
+        let view = self.debug.view();
+        for d in &mut self.docs {
+            d.share_seen(ctx, &mut self.debug.told.store, &changed, view.as_ref().map_or(&[], |v| &v.modules));
+        }
+        match &view {
+            Some(v) if v.alive() => {
+                self.program.edits.modules = v.modules.clone();
+                self.flush_writes();
+                let files: Vec<(std::path::PathBuf, Project)> = self.docs.iter().filter_map(|d| Some((d.buffer.path.clone()?, d.project.clone()))).collect();
+                let saved = &self.settings.projects;
+                let of = |p: &Path| files.iter().map(|f| (&f.0, &f.1)).chain(saved.iter()).find(|(q, _)| same_path(q, p)).map(|f| f.1.clone());
+                if let Some(id) = self.debug.memory_doc
+                    && let Some(d) = self.docs.iter_mut().find(|d| d.id == id)
+                {
+                    live::update(d, v, &of, ctx);
+                    if let Some(m) = &self.debug.told.moment {
+                        live::show(d, m);
+                    }
+                } else if !self.program.shown && v.stopped() && !v.regions.is_empty() {
+                    self.show_memory(v, ctx);
+                }
+                let shown = self.debug.told.moment.as_ref().map(|m| m.view.clone()).filter(|_| v.stopped());
+                if let Some((v, ip)) = shown.and_then(|v| Some((v.clone(), v.ip()?))) {
+                    self.follow(&v, ip);
+                }
+                if let Some(i) = self.docs.iter().position(|d| Some(d.id) == self.debug.memory_doc) {
+                    let look = self.debug.look();
+                    for a in shape_ui::met(&mut self.docs[i], &look) {
+                        self.correct_in(i, ctx, a);
+                    }
+                }
+            }
+            _ => {
+                change::leave(self, ctx);
+                self.put_away_memory();
+            }
+        }
+        self.mark_stops();
+    }
+
+    fn show_memory(&mut self, v: &View, ctx: &Context) {
+        let Some(memory) = self.debug.memory() else { return };
+        self.program.shown = true;
+        let id = self.take_id();
+        let options = Options { chosen: None, folders: self.settings.symbol_folders.clone(), cache: super::app::symbol_cache(), grounds: self.project_of(&v.program).map(|p| p.roots.folders.clone()).unwrap_or_default() };
+        let chosen = self.docs.iter().find(|d| d.buffer.path.as_ref().is_some_and(|p| same_path(p, &v.program))).and_then(|d| d.project.pdb.clone());
+        match live::open(id, v, memory, options, chosen, ctx) {
+            Ok(d) => {
+                self.docs.push(d);
+                self.active = self.docs.len() - 1;
+                self.debug.memory_doc = Some(id);
+            }
+            Err(e) => self.say(ctx, format!("Could not show the program's memory: {e}"), true),
+        }
+    }
+
+    /// Show the instruction of the moment looked at. Someone reading code is taken along; someone watching
+    /// data keeps it in view, and only the disassembly moves.
+    fn follow(&mut self, v: &View, ip: u64) {
+        let now = (v.stop, v.thread, ip);
+        let was = self.program.seen.replace(now);
+        if was == Some(now) {
+            return;
+        }
+        let memory = self.debug.memory_doc;
+        let active = self.active;
+        let mut shown = false;
+        for (i, d) in self.docs.iter_mut().enumerate() {
+            let is_memory = Some(d.id) == memory;
+            if !is_memory && i != active {
+                continue;
+            }
+            let Some(space) = Space::of(d, memory) else { continue };
+            let find = |va: u64| match &d.live {
+                Some(l) => l.layout.offset(va),
+                None => d.image.as_ref()?.va_to_offset(space.find(va, v)?),
+            };
+            let Some(to) = find(ip) else { continue };
+            shown |= i == active;
+            let reading = was.is_none_or(|(_, _, old)| find(old) == Some(d.view.cursor));
+            if reading {
+                let len = d.len();
+                d.view.move_to(to, false, len);
+                d.disasm.light.release();
+            } else {
+                d.disasm.light.hold(d.view.cursor, to);
+            }
+        }
+        // Execution left what is on screen, such as from the file into a system library.
+        if !shown && let Some(i) = self.docs.iter().position(|d| Some(d.id) == memory) {
+            self.active = i;
+        }
+    }
+
+    /// Tell each document about breakpoints and the next instruction inside it.
+    fn mark_stops(&mut self) {
+        let memory = self.debug.memory_doc;
+        let alive = self.debug.view().filter(|v| v.alive());
+        for d in &mut self.docs {
+            let mut next = None;
+            let mut points = vec![];
+            if let Some(space) = Space::of(d, memory) {
+                let offset = |va: u64| match &d.live {
+                    Some(l) => l.layout.offset(va),
+                    None => d.image.as_ref()?.va_to_offset(va),
+                };
+                next = self.debug.current(space).and_then(offset);
+                points.extend(self.debug.marks(space).into_iter().filter_map(|m| {
+                    Some(Point { at: offset(m.va)?, watch: watched(m.trigger), on: m.on, conditional: m.conditional, logs: m.logs })
+                }));
+                // Where a name or a way through memory leads, only the engine knows.
+                let found = alive.iter().flat_map(|v| &v.breakpoints).filter(|b| matches!(b.spec.place, Place::Export(..) | Place::Path(_)));
+                points.extend(found.filter_map(|b| {
+                    let at = offset(space.find(b.address?, alive.as_deref()?)?)?;
+                    Some(Point { at, watch: watched(b.spec.trigger), on: b.spec.enabled && b.error.is_empty(), conditional: !b.spec.condition.is_empty(), logs: b.spec.then == Then::Log })
+                }));
+                points.sort_by_key(|p| p.at);
+            }
+            (d.next, d.points) = (next, points);
+        }
+    }
+
+    /// Show an address of the program.
+    pub(super) fn goto_address(&mut self, ctx: &Context, va: u64) {
+        if self.memory().is_none()
+            && let Some(v) = self.debug.view().filter(|v| v.alive() && !v.regions.is_empty())
+        {
+            self.show_memory(&v, ctx);
+        }
+        let now = ctx.input(|i| i.time);
+        if self.memory().is_none() {
+            // Then the file it was loaded from has to do.
+            let view = self.debug.view();
+            if view.is_none()
+                && let Some(d) = self.docs.get_mut(self.active)
+                && let Some(p) = d.image.as_ref().and_then(|i| i.va_to_offset(va))
+            {
+                return d.jump(p..p + 1, false, now);
+            }
+            let find = |d: &Doc| {
+                d.image.as_ref()?.va_to_offset(Space::of(d, None)?.find(va, view.as_deref()?)?)
+            };
+            let Some((i, p)) = self.docs.iter().enumerate().find_map(|(i, d)| Some((i, find(d)?))) else {
+                return self.say(ctx, format!("{va:X} is not in an open file"), true);
+            };
+            self.active = i;
+            return self.docs[i].jump(p..p + 1, false, now);
+        }
+        let view = self.debug.view();
+        let Some(d) = self.memory() else { return };
+        let find = |d: &Doc| d.live.as_ref()?.layout.offset(va);
+        if find(d).is_none() && let Some(v) = view {
+            live::grow(d, &v);
+        }
+        let Some(p) = find(d) else {
+            return self.say(ctx, format!("{va:X} is not readable memory"), true);
+        };
+        d.jump(p..p + 1, false, now);
+        self.active = self.docs.iter().position(|d| Some(d.id) == self.debug.memory_doc).unwrap_or(self.active);
+    }
+
+    /// Carry out a correction made in the active document. What is said about a program's
+    /// memory belongs to the file it came from, so that it outlives the program.
+    pub(super) fn correct(&mut self, ctx: &Context, action: Action) {
+        self.correct_in(self.active, ctx, action);
+    }
+
+    fn correct_in(&mut self, i: usize, ctx: &Context, action: Action) {
+        let view = self.debug.view();
+        let Some(doc) = self.docs.get_mut(i) else { return };
+        if let Some(l) = &mut doc.live {
+            let Some(view) = view else { return };
+            match l.translate(&view, action) {
+                live::Home::File(path, action) => self.edit_file(ctx, &path, |p| edit(p, action)),
+                live::Home::Loose(path, said) => self.edit_file(ctx, &path, |p| live::keep_loose(p, said)),
+                live::Home::Memory(action) => edit(&mut l.own, action),
+            }
+        } else {
+            doc.edit_project(ctx, |p| edit(p, action));
+        }
+        if let Some(l) = self.memory().and_then(|d| d.live.as_mut()) {
+            l.outdated();
+        }
+    }
+
+    /// Change what is kept with a file, whether it is open or not.
+    pub(super) fn edit_file(&mut self, ctx: &Context, path: &Path, change: impl FnOnce(&mut Project)) {
+        if let Some(d) = self.docs.iter_mut().find(|d| d.buffer.path.as_ref().is_some_and(|p| same_path(p, path))) {
+            return d.edit_project(ctx, change);
+        }
+        let key = self.settings.projects.keys().find(|k| same_path(k, path)).cloned().unwrap_or(path.into());
+        let p = self.settings.projects.entry(key.clone()).or_default();
+        change(p);
+        if p.is_empty() {
+            self.settings.projects.remove(&key);
+        }
+    }
+
+    /// What is kept with a file, whether it is open or not.
+    pub(super) fn project_of(&self, path: &Path) -> Option<&Project> {
+        let open = self.docs.iter().find(|d| d.buffer.path.as_ref().is_some_and(|p| same_path(p, path))).map(|d| &d.project);
+        open.or_else(|| self.settings.projects.iter().find(|(p, _)| same_path(p, path)).map(|p| p.1))
+    }
+
+    /// Breakpoints to keep with the file `name`. Those in files that are not open go with
+    /// the program that was started.
+    pub(super) fn breakpoints_of(&self, d: &Doc) -> Vec<Breakpoint> {
+        let started = matches!(&self.debug.state.origin, Some(Origin::Launch(l)) if d.buffer.path.as_ref().is_some_and(|p| same_path(p, &l.program)));
+        let elsewhere = |n: &str| !self.docs.iter().any(|d| d.buffer.path.is_some() && d.name.eq_ignore_ascii_case(n));
+        let mine = |b: &&Breakpoint| match &b.place {
+            Place::Module(n, _) | Place::Export(n, _) => n.eq_ignore_ascii_case(&d.name) || (started || b.line.is_some()) && elsewhere(n),
+            // Means nothing once the program is gone.
+            Place::Address(_) => false,
+            Place::Path(_) => started || b.line.is_some(),
+            Place::Anywhere => started,
+        };
+        self.debug.breakpoints.iter().filter(mine).cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{core::buffer::Buffer, dbg::{Spot, Writer}, re::{image::{Arch, Image}, seen::Build}};
+    use std::sync::Arc;
+
+    /// An access through a register whose type is known goes to a field of it.
+    #[test]
+    fn accesses_find_their_field() {
+        let mut d = Doc::new(1, Buffer::from_vec(vec![0; 16]), 0.0);
+        d.name = "a.exe".into();
+        let build = Some(Build { stamp: 1, size: 0x2000, sum: 0, debug: None });
+        let mut image = Image::live(Arch::X64, 0x40_0000, None, vec![], vec![]);
+        image.build = build.clone();
+        d.image = Some(Arc::new(image));
+        let mut k = (*d.know).clone();
+        k.holds = Arc::new([((0x40_1000, 3), vec![(0..0x20, "Player".to_string())])].into());
+        d.know = Arc::new(k);
+        let modules = [Module { name: "A.exe".into(), base: 0x7_0000, size: 0x2000, build, ..Default::default() }];
+        let find = |modules: &[Module], offset, base| {
+            let what = What::Access { write: true, size: 4, address: 0, to: None, base, frame: None, old: None, new: 0, writer: Writer::Known };
+            field(std::slice::from_ref(&d), modules, &Entry::of(0, Spot { module: 0, offset }, what))
+        };
+        let at = |offset, base| find(&modules, offset, base);
+        assert_eq!(at(0x1010, Some((3, 0x18))), Some(("Player".into(), 0x18)));
+        assert_eq!([at(0x1020, Some((3, 0x18))), at(0x1010, Some((2, 0x18))), at(0x1010, Some((3, -8))), at(0x1010, None)], [None, None, None, None]);
+        // Another build of the file has other fields at the same places.
+        let mut other = modules.clone();
+        other[0].build.as_mut().unwrap().stamp = 2;
+        assert_eq!(find(&other, 0x1010, Some((3, 0x18))), None);
+    }
+}

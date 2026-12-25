@@ -1,0 +1,1527 @@
+//! Command palette, go-to, symbol search, type search and questions in one overlay.
+use super::{
+    anim,
+    commands::{self, Cmd},
+    doc::{Action, Doc},
+    look::Look,
+    offers,
+    panels::types::{guesses, origin},
+    panes::{self, Do, View},
+    session::{self, Asking},
+    settings::Settings,
+    source, stage,
+    theme::{self, *},
+    themes::{
+        Here, faces,
+        skin::{self, Skin},
+    },
+    trail,
+    widgets::*,
+};
+use crate::{
+    core::{
+        ask::{Ask, Mistake, Value},
+        expr,
+    },
+    dbg::{Breakpoint, Command, Then, Trigger, moment::{self, When}},
+    re::{
+        eval::Naming,
+        image::{Image, SymbolKind},
+        sym::Source,
+        types::{Kind, Mark, Type, Types, parse, read},
+    },
+};
+use eframe::egui::{
+    self, Align, Align2, Color32, Context, Event, Frame, Id, Key, Layout, Modal, Modifiers, Order, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, WidgetInfo, pos2,
+    text::{LayoutJob, TextFormat, TextWrapping},
+    vec2,
+};
+use rayon::prelude::*;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Mode {
+    /// Commands by name.
+    #[default]
+    Commands,
+    /// Address expression with a live preview. Typing `:` first also selects this.
+    Goto,
+    /// Symbols and sections. Typing `@` first also selects this.
+    Symbols,
+    /// Types to interpret the bytes at the cursor as. Typing `#` first also selects this.
+    Types,
+    /// A question about the program, answered while it is typed. Typing `=` first also selects this.
+    Ask,
+    /// One line that a command needs, see `Prompt`.
+    Prompt,
+    /// The themes, each shown while it is selected.
+    Themes,
+    /// Source files of the program. Typing `/` first also selects this.
+    Files,
+}
+
+/// What a command wants to know, for all these breakpoints. One that is set in the program comes with its
+/// number.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Prompt {
+    Condition(Vec<(Option<u32>, Breakpoint)>),
+    Log(Vec<(Option<u32>, Breakpoint)>),
+    /// What a call that is skipped should have returned. `pops`: how many bytes of arguments it would
+    /// have taken off the stack, if that is known.
+    Returned { pops: Option<u16> },
+}
+
+const WIDTH: f32 = 600.0;
+const ROW: f32 = 36.0;
+/// Types get a second line for the bytes read as that type.
+const TYPE_ROW: f32 = 46.0;
+const MAX_ROWS: usize = 10;
+const MAX_SHOWN: usize = 500;
+const RECENT: usize = 5;
+/// Where a line of the list only says what follows.
+const AT_THIS_STOP: usize = usize::MAX;
+const EVERYTHING: usize = usize::MAX - 1;
+
+/// Index into the source list and the characters that matched.
+type Hit = (usize, Vec<usize>);
+
+#[derive(Default)]
+pub struct Palette {
+    pub open: bool,
+    mode: Mode,
+    query: String,
+    selected: usize,
+    /// Names of the saved layouts.
+    pub layouts: Vec<String>,
+    /// hexed did not start the program itself.
+    pub attached: bool,
+    /// What the settings call them, and how they look.
+    themes: Vec<(String, Skin)>,
+    /// The theme selected, and since when.
+    trying: (String, f64),
+    prompt: Option<Prompt>,
+    /// The user last worked in a text, so a question begins in its words.
+    pub in_text: bool,
+    /// The question is in the words of the program and not in hexed's.
+    own: bool,
+    /// The question last read, and what it was read for: names are looked up only once.
+    read: Option<(Asked, Result<Ask, Mistake>)>,
+    /// Most recently run first.
+    recent: Vec<String>,
+    hits: Vec<Hit>,
+    total: usize,
+    /// What `hits` was computed for.
+    hits_for: Option<(Mode, String, u64, usize, u64)>,
+    /// Guesses for the cursor when the palette opened, best first.
+    guesses: Vec<Mark>,
+    just_opened: bool,
+    /// The text was not typed, so the caret has to be put behind it.
+    given: bool,
+    scroll_to: bool,
+    /// Something is still fading out.
+    visible: bool,
+}
+
+/// Text as it would be kept, document, its revision, and the stop.
+type Asked = (String, u64, u64, Option<(When, u64)>);
+
+/// Select a part of what is typed, or put the caret somewhere.
+fn select(ctx: &Context, range: egui::text::CCursorRange) {
+    let id = Id::unique("palette-field");
+    let mut st = TextEdit::load_state(ctx, id).unwrap_or_default();
+    st.cursor.set_char_range(Some(range));
+    TextEdit::store_state(ctx, id, st);
+}
+
+/// Room for matching, reused from one name to the next.
+#[derive(Default)]
+struct Scratch {
+    chars: Vec<char>,
+    low: Vec<char>,
+    /// Characters of the last match.
+    hits: Vec<usize>,
+}
+
+/// Score `text` against a lowercase `query`; higher is better.
+fn fuzzy(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
+    let mut room = Scratch::default();
+    score(query, text, &mut room).map(|s| (s, room.hits))
+}
+
+fn score(query: &str, text: &str, Scratch { chars, low, hits }: &mut Scratch) -> Option<i32> {
+    hits.clear();
+    if query.is_empty() {
+        return Some(0);
+    }
+    // Most names fail here, before anything is allocated for them.
+    if query.is_ascii() && text.is_ascii() {
+        let mut rest = text.bytes();
+        if !query.bytes().filter(|b| !b.is_ascii_whitespace()).all(|q| rest.any(|b| b.to_ascii_lowercase() == q)) {
+            return None;
+        }
+    }
+    chars.clear();
+    chars.extend(text.chars());
+    low.clear();
+    low.extend(chars.iter().map(|c| c.to_ascii_lowercase()));
+    let starts = |i: usize| i == 0 || !chars[i - 1].is_alphanumeric() || (chars[i].is_uppercase() && chars[i - 1].is_lowercase());
+    let q: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).collect();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let whole: Vec<char> = query.trim().chars().collect();
+    let length_cost = (chars.len() as i32 / 4).min(40);
+
+    // A contiguous run beats any scattered match, more so at a word start.
+    let runs = low.windows(whole.len()).enumerate().filter(|(_, w)| *w == whole).map(|(i, _)| i);
+    if let Some(i) = runs.max_by_key(|&i| (starts(i), std::cmp::Reverse(i))) {
+        let bonus = if i == 0 { 400 } else if starts(i) { 250 } else { 100 };
+        let exact = if whole.len() == low.len() { 400 } else { 0 };
+        hits.extend(i..i + whole.len());
+        return Some(1000 + bonus + exact - length_cost);
+    }
+    // Otherwise a subsequence, preferring to jump to word starts.
+    let mut at = 0;
+    let mut score = 0;
+    for (k, c) in q.iter().enumerate() {
+        let next = |from: usize, word: bool| (from..low.len()).find(|&i| low[i] == *c && (!word || starts(i)));
+        let adjacent = (k > 0 && low.get(at) == Some(c)).then_some(at);
+        // Only skip to a word start if the rest can still match from there.
+        let word = next(at, true).filter(|&i| {
+            let mut p = i + 1;
+            q[k + 1..].iter().all(|c| match (p..low.len()).find(|&i| low[i] == *c) {
+                Some(i) => {
+                    p = i + 1;
+                    true
+                }
+                None => false,
+            })
+        });
+        let i = adjacent.or(word).or_else(|| next(at, false))?;
+        score += if adjacent.is_some() { 12 } else if starts(i) { 15 } else { 1 } - ((i - at) as i32).min(10);
+        hits.push(i);
+        at = i + 1;
+    }
+    // Letters strewn at random are noise, not a match.
+    (score > 0).then_some(score - length_cost)
+}
+
+/// Section or symbol, addressed by one index: sections first.
+struct Item<'a> {
+    name: &'a str,
+    icon: &'static str,
+    kind: &'static str,
+    detail: &'a str,
+    offset: Option<u64>,
+}
+
+/// The best `MAX_SHOWN` of `found`, in order.
+fn best<T: Send>(found: &mut Vec<T>, key: impl Fn(&T) -> (i32, usize)) {
+    if found.len() > MAX_SHOWN {
+        found.select_nth_unstable_by_key(MAX_SHOWN, &key);
+        found.truncate(MAX_SHOWN);
+    }
+    found.sort_by_key(key);
+}
+
+/// Only the name, since a search asks for every one of them.
+fn item_name(img: &Image, i: usize) -> &str {
+    img.sections.get(i).map_or_else(|| &*img.symbols[i - img.sections.len()].name, |s| &s.name)
+}
+
+fn item(img: &Image, i: usize) -> Option<Item<'_>> {
+    if let Some(s) = img.sections.get(i) {
+        return Some(Item { name: &s.name, icon: ph::ROWS, kind: "section", detail: "", offset: (s.size > 0).then_some(s.offset) });
+    }
+    let s = img.symbols.get(i - img.sections.len())?;
+    let (icon, kind) = match s.kind {
+        SymbolKind::Import => (ph::ARROW_DOWN_LEFT, "import"),
+        SymbolKind::Export => (ph::ARROW_UP_RIGHT, "export"),
+        SymbolKind::Symbol => (ph::FUNCTION, if s.source == Source::User { "yours" } else { "symbol" }),
+    };
+    Some(Item { name: &s.name, icon, kind, detail: &s.detail, offset: img.va_to_offset(s.va) })
+}
+
+/// A type on offer. Row 0 is what was typed, if that is a type of its own; then come the
+/// guesses for the cursor, then every type there is.
+struct Offer {
+    ty: Type,
+    /// The same as written in C.
+    name: String,
+    lib: String,
+    at: u64,
+    size: u64,
+    guess: Option<Mark>,
+}
+
+/// Library and position of the `i`th type overall.
+fn type_at(types: &Types, mut i: usize) -> Option<(usize, usize)> {
+    for (n, l) in types.libs.iter().enumerate() {
+        if i < l.defs.len() {
+            return Some((n, i));
+        }
+        i -= l.defs.len();
+    }
+    None
+}
+
+fn type_count(types: &Types) -> usize {
+    types.libs.iter().map(|l| l.defs.len()).sum()
+}
+
+/// Whether a more trusted library has another type of this name.
+fn shadowed(types: &Types, lib: usize, name: &str) -> bool {
+    let l = &types.libs[lib];
+    // `_PEB` is only the other way to write `PEB`.
+    let twin = name.strip_prefix('_').is_some_and(|n| matches!(l.get(name).map(|d| &d.kind), Some(Kind::Alias(Type::Named(to))) if **to == *n));
+    twin || types.libs[..lib].iter().any(|l| l.get(name).is_some())
+}
+
+fn offer(doc: &Doc, guesses: &[Mark], query: &str, i: usize) -> Option<Offer> {
+    let types = &doc.know.types;
+    let sel = doc.selected();
+    if i == 0 {
+        let ty = parse::expr(query.trim(), types).ok()?;
+        return Some(Offer { name: read::name(&ty), lib: String::new(), at: sel.start, size: types.size_of(&ty), ty, guess: None });
+    }
+    if let Some(m) = guesses.get(i - 1) {
+        return Some(Offer { ty: m.ty.clone(), name: read::name(&m.ty), lib: String::new(), at: m.range.start, size: types.size_of(&m.ty), guess: Some(m.clone()) });
+    }
+    let (lib, n) = type_at(types, i - 1 - guesses.len())?;
+    let l = &types.libs[lib];
+    let d = &l.defs[n];
+    let (size, mut ty) = (d.size as u64, Type::Named(d.name.clone()));
+    let selected = sel.end - sel.start;
+    // A selection of several is an array.
+    if size > 0 && selected > size && selected.is_multiple_of(size) && selected / size <= u32::MAX as u64 {
+        ty = Type::Array(Box::new(ty), (selected / size) as u32);
+    }
+    Some(Offer { name: read::name(&ty), lib: l.name.clone(), at: sel.start, size, ty, guess: None })
+}
+
+fn item_count(doc: &Doc) -> usize {
+    doc.image.as_ref().map_or(0, |i| i.sections.len() + i.symbols.len())
+}
+
+impl Palette {
+    /// The source files of the program.
+    pub fn files(&mut self) {
+        self.show_mode(Mode::Files);
+    }
+
+    pub fn show_mode(&mut self, mode: Mode) {
+        self.open = true;
+        self.just_opened = true;
+        self.visible = true;
+        self.mode = mode;
+        self.query.clear();
+        self.own = self.in_text;
+        self.reset();
+    }
+
+    /// Open for a question.
+    pub fn ask(&mut self, text: String) {
+        self.show_mode(Mode::Ask);
+        self.write(source::say::shown(&text));
+        self.given = true;
+    }
+
+    /// Open to choose a theme, beginning with the running one.
+    pub fn pick_theme(&mut self, ctx: &Context, s: &Settings) {
+        faces::load_all(ctx);
+        self.themes = skin::names(&s.themes).into_iter().map(|(key, _)| (key.clone(), skin::find(&key, &s.themes))).collect();
+        self.show_mode(Mode::Themes);
+        self.selected = self.themes.iter().position(|t| t.0 == s.theme).unwrap_or(0);
+        self.trying = (s.theme.clone(), 0.0);
+    }
+
+    /// Shows the theme that is selected, once it has been for a moment. Nothing is left of it when the
+    /// palette is closed.
+    fn try_on(&mut self, ctx: &Context) {
+        let Some((key, _)) = self.hits.get(self.selected).and_then(|h| self.themes.get(h.0)) else { return };
+        let now = ctx.input(|i| i.time);
+        if self.trying.0 != *key {
+            self.trying = (key.clone(), now);
+        }
+        let left = 0.12 - (now - self.trying.1);
+        if left > 0.0 {
+            ctx.request_repaint_after_secs(left as f32);
+        } else {
+            theme::try_on(ctx, key);
+        }
+    }
+
+    /// Open for something a command needs to know, beginning with what is there.
+    pub fn prompt(&mut self, p: Prompt) {
+        self.show_mode(Mode::Prompt);
+        match &p {
+            Prompt::Condition(all) => self.write(source::say::shown(&all[0].1.condition)),
+            Prompt::Log(all) => self.write(source::say::log_shown(&all[0].1.log)),
+            Prompt::Returned { .. } => self.own = false,
+        }
+        self.given = true;
+        self.prompt = Some(p);
+    }
+
+    /// Begin with a text that is there, in the words that it is in.
+    fn write(&mut self, (text, own): (std::borrow::Cow<str>, bool)) {
+        if !text.is_empty() {
+            (self.query, self.own) = (text.into(), own);
+        }
+    }
+
+    /// Whose words are read here if not hexed's, such as `C++`: only a question at a place with a text
+    /// can be in those.
+    fn language(&self, doc: Option<&Doc>, look: &Look) -> Option<&'static str> {
+        let doc = doc?;
+        match (self.mode, &self.prompt) {
+            (Mode::Prompt, Some(Prompt::Condition(all) | Prompt::Log(all))) => source::say::language(doc, &all[0].1.place),
+            (Mode::Ask, _) => source::say::language(doc, Asking::new(doc, look).place()?),
+            _ => None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.selected = 0;
+        self.scroll_to = true;
+        self.hits_for = None;
+        // By the next time `+10` may count from elsewhere.
+        self.read = None;
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.reset();
+    }
+
+    /// Draw if open. `doc` is the active file, if there is one.
+    pub fn show(&mut self, ctx: &Context, doc: Option<&Doc>, look: &Look, actions: &mut Vec<Action>) {
+        if !self.open && !self.visible {
+            return;
+        }
+        let id = Id::unique("palette");
+        if self.just_opened && ctx.data(|d| d.get_temp::<bool>(id)).is_none() {
+            // Tell the animation it starts closed, so the first opening is animated too.
+            anim::toggle(ctx, id.with("open"), false, 0.12);
+            ctx.data_mut(|d| d.insert_temp(id, true));
+        }
+        let t = anim::open(ctx, id.with("open"), self.open, 0.12);
+        if !self.open && t <= 0.0 {
+            self.visible = false;
+            return;
+        }
+        if self.open {
+            if self.just_opened {
+                self.guesses = doc.map(guesses).unwrap_or_default();
+            }
+            self.own &= !matches!(self.mode, Mode::Ask | Mode::Prompt) || self.language(doc, look).is_some();
+        }
+        let mut defs = self.rows(doc, look);
+        if self.open {
+            let mode = self.mode;
+            self.input(ctx, doc, look, &defs, actions);
+            if self.mode != mode {
+                defs = self.rows(doc, look);
+            }
+        }
+        self.search(&defs, doc);
+
+        let screen = ctx.content_rect();
+        let width = WIDTH.min(screen.width() - 32.0);
+        let top = (screen.height() * 0.13).min(120.0);
+        let area = Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, top - 10.0 * (1.0 - t))).order(Order::Foreground).fade_in(false).interactable(self.open);
+        let frame = Frame::NONE.fill(fade(RAISED(), t)).stroke(Stroke::new(1.0, fade(LINE_STRONG(), t))).corner_radius(14.0).shadow(egui::Shadow {
+            offset: [0, 14],
+            blur: 44,
+            spread: 0,
+            color: fade(SHADOW(), t),
+        });
+        stage::scrim(ctx, t);
+        let modal = Modal::new(id).area(area).backdrop_color(Color32::TRANSPARENT).frame(frame);
+        let r = modal.show(ctx, |ui| {
+            ui.multiply_opacity(t);
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            self.field(ui, doc);
+            hline(ui);
+            ui.add_space(6.0);
+            let chosen = match self.mode {
+                Mode::Goto => self.goto(ui, doc, look, actions),
+                Mode::Prompt => self.preview(ui, doc, look),
+                Mode::Ask => {
+                    self.answer(ui, doc, look);
+                    if defs.is_empty() { None } else { self.list(ui, &defs, doc) }
+                }
+                _ => self.list(ui, &defs, doc),
+            };
+            ui.add_space(6.0);
+            hline(ui);
+            self.footer(ui, doc, look);
+            chosen
+        });
+        sheet(ctx, &r, t);
+        if self.open && self.mode == Mode::Themes {
+            self.try_on(ctx);
+        }
+        if let Some(i) = r.inner {
+            self.choose(i, &defs, doc, actions);
+        }
+        if self.open && r.backdrop_response.clicked() {
+            self.close(ctx);
+        }
+        if !self.open {
+            self.close(ctx);
+        }
+        self.just_opened = false;
+    }
+
+    fn close(&mut self, ctx: &Context) {
+        self.open = false;
+        // With nothing focused, the app hands the keyboard back to the grid.
+        ctx.memory_mut(|m| m.surrender_focus(Id::unique("palette-field")));
+        ctx.request_repaint();
+    }
+
+    /// The lines of the list that do something.
+    fn rows(&mut self, doc: Option<&Doc>, look: &Look) -> Vec<Entry> {
+        match (self.mode, doc) {
+            (Mode::Commands, _) => available(doc, &self.layouts, look, self.attached),
+            (Mode::Themes, _) => self.themes.iter().map(|(key, s)| Entry::new(&*s.name, ph::PALETTE, Action::Theme(key.clone()))).collect(),
+            (Mode::Files, Some(d)) => files(d),
+            (Mode::Ask, Some(d)) if self.own => own_deeds(d, look, &self.query),
+            (Mode::Ask, Some(d)) => match self.understood(d, look) {
+                Ok(ask) => deeds(d, look, &self.query, &ask),
+                Err(_) => vec![],
+            },
+            _ => vec![],
+        }
+    }
+
+    /// The question as typed, with its names looked up.
+    fn understood(&mut self, doc: &Doc, look: &Look) -> Result<Ask, Mistake> {
+        let key = (self.query.clone(), doc.id, doc.revision, look.moment.map(|m| (m.when, m.view.stop)));
+        if self.read.as_ref().is_none_or(|r| r.0 != key) {
+            self.read = Some((key, Asking::new(doc, look).read(&self.query)));
+        }
+        self.read.as_ref().unwrap().1.clone()
+    }
+
+    fn input(&mut self, ctx: &Context, doc: Option<&Doc>, look: &Look, defs: &[Entry], actions: &mut Vec<Action>) {
+        ctx.memory_mut(|m| m.request_focus(Id::unique("palette-field")));
+        if self.just_opened {
+            // The keystroke that opened us is not a query.
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Text(_) | Event::Key { .. })));
+            return;
+        }
+        let key = |k| ctx.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, k));
+        if key(Key::Escape) > 0 {
+            self.close(ctx);
+            return;
+        }
+        if self.query.is_empty() && !matches!(self.mode, Mode::Commands | Mode::Prompt) && key(Key::Backspace) > 0 {
+            self.set_mode(Mode::Commands);
+            return;
+        }
+        if self.language(doc, look).is_some() && key(Key::Tab) > 0 {
+            self.own = !self.own;
+            self.read = None;
+            return;
+        }
+        if self.mode == Mode::Goto {
+            if key(Key::Enter) > 0 && let Some(Ok(off)) = doc.map(|d| evaluate(d, look, &self.query)) {
+                actions.push(Action::Goto(off));
+                self.close(ctx);
+            }
+            return;
+        }
+        if self.mode == Mode::Prompt {
+            if key(Key::Enter) > 0 && let Some(Ok(a)) = doc.zip(self.prompt.as_ref()).map(|(d, p)| told(d, look, p, &self.query, self.own)) {
+                actions.extend(a);
+                self.close(ctx);
+            }
+            return;
+        }
+        let n = self.hits.len();
+        if n > 0 {
+            let before = self.selected;
+            let step = key(Key::ArrowDown) as isize - key(Key::ArrowUp) as isize;
+            let down = step >= 0;
+            let page = (key(Key::PageDown) as isize - key(Key::PageUp) as isize) * (MAX_ROWS as isize - 1);
+            if step != 0 {
+                self.selected = (self.selected as isize + step).rem_euclid(n as isize) as usize;
+            }
+            if page != 0 {
+                self.selected = (self.selected as isize + page).clamp(0, n as isize - 1) as usize;
+            }
+            self.pass_titles(down);
+            self.scroll_to |= self.selected != before;
+        }
+        if key(Key::Enter) > 0 && (n > 0 || self.mode == Mode::Ask) {
+            self.search(defs, doc);
+            self.choose(self.selected, defs, doc, actions);
+            if !self.open {
+                self.close(ctx);
+            }
+        }
+    }
+
+    /// Lines that only say what follows cannot be chosen.
+    fn pass_titles(&mut self, down: bool) {
+        let n = self.hits.len();
+        while self.hits.get(self.selected).is_some_and(|h| h.0 >= EVERYTHING) {
+            self.selected = if down { (self.selected + 1) % n } else { (self.selected + n - 1) % n };
+        }
+    }
+
+    fn choose(&mut self, i: usize, defs: &[Entry], doc: Option<&Doc>, actions: &mut Vec<Action>) {
+        let Some((n, _)) = self.hits.get(i) else { return };
+        match self.mode {
+            Mode::Commands => {
+                let Some(d) = defs.get(*n) else { return };
+                if let Err(why) = d.state {
+                    actions.push(Action::Error(format!("{}: {}", d.name, small_first(why))));
+                    self.open = false;
+                    return;
+                }
+                if !d.here {
+                    self.recent.retain(|c| *c != d.name);
+                    self.recent.insert(0, d.name.clone());
+                    self.recent.truncate(RECENT);
+                }
+                actions.push(d.act.clone());
+            }
+            Mode::Files => {
+                let Some(Action::Line { file, .. }) = defs.get(*n).map(|d| &d.act) else { return };
+                actions.push(Action::Line { file: file.clone(), line: numbered(&self.query).1.unwrap_or(1) });
+            }
+            Mode::Ask | Mode::Themes => {
+                let Some(d) = defs.get(*n) else { return };
+                actions.push(d.act.clone());
+            }
+            Mode::Symbols => {
+                let Some(it) = doc.and_then(|d| item(d.image.as_ref()?, *n)) else { return };
+                actions.push(match it.offset {
+                    Some(o) => Action::Goto(o),
+                    None => Action::Toast(format!("{} has no bytes in this file", it.name)),
+                });
+            }
+            Mode::Types => {
+                let Some(o) = doc.and_then(|d| offer(d, &self.guesses, &self.query, *n)) else { return };
+                actions.push(Action::SetType(o.at, o.name, o.guess.map(|g| g.name).unwrap_or_default()));
+            }
+            Mode::Goto | Mode::Prompt => {}
+        }
+        self.open = false;
+    }
+
+    fn search(&mut self, defs: &[Entry], doc: Option<&Doc>) {
+        let count = match self.mode {
+            Mode::Symbols => doc.map_or(0, item_count),
+            Mode::Types => doc.map_or(0, |d| type_count(&d.know.types)),
+            _ => defs.len(),
+        };
+        let key = (self.mode, self.query.clone(), doc.map_or(0, |d| d.id), count, doc.map_or(0, |d| d.revision));
+        if self.hits_for.as_ref() == Some(&key) {
+            return;
+        }
+        let q = if self.mode == Mode::Files { numbered(&self.query).0 } else { &self.query }.to_lowercase();
+        let blank = q.trim().is_empty();
+        let mut matched = None;
+        let mut found: Vec<(i32, Hit)> = match self.mode {
+            Mode::Goto | Mode::Prompt => vec![],
+            Mode::Themes => defs.iter().enumerate().filter_map(|(i, d)| fuzzy(&q, &d.name).map(|(s, h)| (s, (i, h)))).collect(),
+            Mode::Ask => (0..count).map(|i| (0, (i, vec![]))).collect(),
+            Mode::Types => match doc {
+                Some(d) => self.types(d, &q, count),
+                None => vec![],
+            },
+            Mode::Commands => {
+                // What fits here comes under a title of its own, below what was run last.
+                let score = |(i, d): (usize, &Entry)| {
+                    if blank && d.here {
+                        return None;
+                    }
+                    // The word for the very thing goes before a name that happens to have it somewhere.
+                    let word = q.trim();
+                    let lit = || d.name.to_lowercase().find(word).map_or(vec![], |at| (at..at + word.len()).collect());
+                    let meant = || (word.len() > 2 && d.also.iter().any(|a| a.starts_with(word))).then(|| (1300, lit()));
+                    let (s, h) = fuzzy(&q, &d.name).into_iter().chain(meant()).max_by_key(|f| f.0)?;
+                    let recent = self.recent.iter().position(|c| *c == d.name).map_or(0, |p| (RECENT - p) as i32);
+                    Some((if blank { recent * 1000 } else { s + recent * 20 }, (i, h)))
+                };
+                defs.iter().enumerate().filter_map(score).collect()
+            }
+            Mode::Files => defs.iter().enumerate().filter_map(|(i, d)| fuzzy(&q, &d.name).map(|(s, h)| (if blank { 0 } else { s }, (i, h)))).collect(),
+            // The empty query lists in file order, so there is no need to score anything.
+            Mode::Symbols if blank => (0..count.min(MAX_SHOWN)).map(|i| (0, (i, vec![]))).collect(),
+            Mode::Symbols => match doc.and_then(|d| d.image.as_deref()) {
+                Some(img) => {
+                    // There can be hundreds of thousands, so what to light up is only
+                    // worked out for those that will be shown.
+                    let mut all: Vec<(i32, usize)> = (0..count).into_par_iter().map_init(Scratch::default, |room, i| Some((score(&q, item_name(img, i), room)?, i))).flatten_iter().collect();
+                    matched = Some(all.len());
+                    best(&mut all, |&(s, i)| (-s, i));
+                    all.into_iter().filter_map(|(s, i)| Some((s, (i, fuzzy(&q, item_name(img, i))?.1)))).collect()
+                }
+                None => vec![],
+            },
+        };
+        self.total = match self.mode {
+            Mode::Symbols if blank => count,
+            Mode::Types if blank => self.guesses.len() + count,
+            _ => matched.unwrap_or(found.len()),
+        };
+        // Only the best are shown, so only they need to be in order.
+        best(&mut found, |(s, (i, _))| (-s, *i));
+        self.hits = found.into_iter().map(|f| f.1).collect();
+        if self.mode == Mode::Commands && blank && defs.iter().any(|d| d.here) {
+            let recent = self.hits.iter().take_while(|h| self.recent.contains(&defs[h.0].name)).count();
+            let here = (0..defs.len()).filter(|i| defs[*i].here);
+            let titled: Vec<_> = [AT_THIS_STOP].into_iter().chain(here).chain([EVERYTHING]).map(|i| (i, vec![])).collect();
+            self.hits.splice(recent..recent, titled);
+        }
+        self.selected = self.selected.min(self.hits.len().saturating_sub(1));
+        self.pass_titles(true);
+        self.hits_for = Some(key);
+    }
+
+    fn types(&self, doc: &Doc, q: &str, count: usize) -> Vec<(i32, Hit)> {
+        let types = &doc.know.types;
+        let first = 1 + self.guesses.len();
+        if q.trim().is_empty() {
+            let own = (0..count.min(MAX_SHOWN)).filter(|&i| type_at(types, i).is_some_and(|(l, n)| !shadowed(types, l, &types.libs[l].defs[n].name)));
+            return (1..first).chain(own.map(|i| i + first)).map(|i| (0, (i, vec![]))).collect();
+        }
+        let mut found: Vec<(i32, Hit)> = (0..count)
+            .into_par_iter()
+            .filter_map(|i| {
+                let (l, n) = type_at(types, i)?;
+                let name = &types.libs[l].defs[n].name;
+                let (s, h) = fuzzy(q, name)?;
+                (!shadowed(types, l, name)).then_some((s, (i + first, h)))
+            })
+            .collect();
+        for (i, m) in self.guesses.iter().enumerate() {
+            // What already looks right here goes before the same name in the full list.
+            found.extend(fuzzy(q, &read::name(&m.ty)).map(|(s, h)| (s + 50, (i + 1, h))));
+        }
+        // `LIST_ENTRY *` and `WCHAR[16]` are types in their own right, as are built-in ones.
+        let whole = self.query.trim();
+        if types.get(whole).is_none() && parse::expr(whole, types).is_ok() {
+            found.push((i32::MAX, (0, vec![])));
+        }
+        found
+    }
+
+    fn field(&mut self, ui: &mut Ui, doc: Option<&Doc>) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+        let (icon, hint) = match self.mode {
+            Mode::Commands => (ph::MAGNIFYING_GLASS, "Run a command"),
+            Mode::Themes => (ph::PALETTE, "Choose a theme"),
+            Mode::Goto => (ph::ARROW_BEND_DOWN_RIGHT, "Address, symbol or expression"),
+            Mode::Types => (ph::BRACKETS_CURLY, "Type name, such as UNICODE_STRING"),
+            Mode::Symbols => (ph::AT, "Symbol or section name"),
+            Mode::Files => (ph::FILE_MAGNIFYING_GLASS, "Source file, such as main.cpp:42"),
+            Mode::Ask if self.own => (ph::QUESTION, "Variables, such as player->health > 5"),
+            Mode::Ask => (ph::QUESTION, "Registers, names, [memory] and what to do with them"),
+            Mode::Prompt => match self.prompt {
+                Some(Prompt::Log(..)) if self.own => (ph::SCROLL, "What to log, such as pass {i}"),
+                Some(Prompt::Condition(..)) if self.own => (ph::FUNNEL_SIMPLE, "Stop only when this holds, such as i == 12"),
+                Some(Prompt::Log(..)) => (ph::SCROLL, "What to log, such as key = {text(rcx)}"),
+                Some(Prompt::Returned { .. }) => (ph::SKIP_FORWARD, "What should it have returned?"),
+                _ => (ph::FUNNEL_SIMPLE, "Stop only when this holds, such as rcx == 5"),
+            },
+        };
+        ui.painter().text(pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, icon, theme::icon(18.0), LINK());
+        let inner = Rect::from_min_max(pos2(rect.left() + 48.0, rect.top()), pos2(rect.right() - 18.0, rect.bottom()));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
+        let font = if matches!(self.mode, Mode::Commands | Mode::Themes) { theme::ui(16.0) } else { mono(15.0) };
+        if std::mem::take(&mut self.given) {
+            let end = egui::text::CCursor::new(self.query.chars().count());
+            select(ui.ctx(), egui::text::CCursorRange::one(end));
+        }
+        let out = TextEdit::singleline(&mut self.query)
+            .id(Id::unique("palette-field"))
+            .font(font)
+            .text_color(TEXT())
+            .hint_text(egui::RichText::new(hint).font(theme::ui(16.0)).color(FAINT()))
+            .frame(Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .align(Align2::LEFT_CENTER)
+            .desired_width(inner.width())
+            .show(&mut child);
+        // Where a question stops making sense.
+        if let Some(((text, ..), Err(e))) = &self.read
+            && self.mode == Mode::Ask
+            && !self.own
+            && *text == self.query
+            && e.at.end > e.at.start
+        {
+            let x = |at: usize| out.galley.pos_from_cursor(egui::text::CCursor::new(text.get(..at).map_or(0, |t| t.chars().count()))).left() + out.galley_pos.x;
+            let y = out.galley_pos.y + out.galley.size().y + 1.0;
+            child.painter().hline(x(e.at.start)..=x(e.at.end), y, Stroke::new(1.0, WARN()));
+        }
+        if out.response.changed() {
+            if self.mode == Mode::Commands && doc.is_some() {
+                for (prefix, mode) in [(':', Mode::Goto), ('@', Mode::Symbols), ('#', Mode::Types), ('=', Mode::Ask), ('/', Mode::Files)] {
+                    if let Some(rest) = self.query.strip_prefix(prefix) {
+                        self.query = rest.to_string();
+                        self.set_mode(mode);
+                        break;
+                    }
+                }
+                // No command starts with a plus, but many an offset in a report does.
+                if self.query.starts_with('+') {
+                    self.set_mode(Mode::Goto);
+                }
+            }
+            self.selected = 0;
+            self.scroll_to = true;
+            // Results follow on the next frame, computed for the new text.
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn footer(&mut self, ui: &mut Ui, doc: Option<&Doc>, look: &Look) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+        let chosen = || offer(doc?, &self.guesses, &self.query, self.hits.get(self.selected)?.0);
+        let text: &str = match self.mode {
+            Mode::Themes => "Enter keeps it, Escape goes back to the one before",
+            _ if doc.is_none() => "Open a file to see every command",
+            Mode::Commands if doc.is_some_and(|d| !source::files(d).is_empty()) => "Type : for an address, @ for a symbol, # for a type, / for a source file, = for a question",
+            Mode::Commands => "Type : for an address, @ for a symbol, # for a type or = for a question",
+            Mode::Prompt => match self.prompt {
+                Some(Prompt::Condition(..)) => "Enter keeps the condition. Empty stops every time",
+                Some(Prompt::Log(..)) => "Enter logs here and goes on. Empty logs the arguments",
+                _ => "Enter skips the call",
+            },
+            Mode::Ask if self.hits.is_empty() => "Backspace returns to commands",
+            Mode::Ask => "Enter does what is selected",
+            Mode::Goto | Mode::Symbols if !self.query.is_empty() => "Enter goes there",
+            Mode::Goto | Mode::Symbols | Mode::Files => "Backspace returns to commands",
+            Mode::Types => &chosen().map_or("Backspace returns to commands".into(), |o| match &o.ty {
+                Type::Array(_, n) if !o.lib.is_empty() => format!("Enter reads the selection as {} of these", commas(*n as u64)),
+                _ => format!("Enter reads the bytes at {:X} this way", o.at),
+            }),
+        };
+        let p = pos2(rect.left() + 18.0, rect.center().y);
+        // Whose words are read decides what 420 is, so it is said, and a click changes it.
+        let words = self.language(doc, look).map(|l| if self.own { format!("{l} words, 420 is decimal") } else { "hexed's words, 420 is hexadecimal".into() });
+        let mut edge = rect.right() - 140.0;
+        if let Some(words) = words {
+            let (g, tab) = (galley(ui, &words, theme::ui(11.5), DIM(), 260.0), galley(ui, "Tab", theme::ui(10.5), FAINT(), 40.0));
+            let r = Rect::from_min_max(pos2(rect.right() - g.size().x - tab.size().x - 32.0, rect.top() + 5.0), pos2(rect.right() - 10.0, rect.bottom() - 5.0));
+            let resp = ui.interact(r, Id::unique("palette-words"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter().rect_filled(r, 6.0, fade(HOVER(), anim::hover(ui.ctx(), resp.id, resp.hovered())));
+            ui.painter().galley(pos2(r.left() + 7.0, p.y - g.size().y / 2.0), g.clone(), DIM());
+            ui.painter().galley(pos2(r.left() + 15.0 + g.size().x, p.y - tab.size().y / 2.0), tab, FAINT());
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &words));
+            if resp.clicked() {
+                (self.own, self.read) = (!self.own, None);
+            }
+            edge = r.left() - 12.0;
+        }
+        text_at(ui, p, text, theme::ui(11.5), FAINT(), edge - p.x);
+        if !matches!(self.mode, Mode::Goto | Mode::Ask | Mode::Prompt) {
+            let n = if self.total > self.hits.len() { format!("{} of {}", commas(self.hits.len() as u64), commas(self.total as u64)) } else { commas(self.total as u64) };
+            text_right(ui, pos2(rect.right() - 18.0, p.y), &n, theme::ui(11.5), FAINT());
+        }
+    }
+
+    fn list(&mut self, ui: &mut Ui, defs: &[Entry], doc: Option<&Doc>) -> Option<usize> {
+        let n = self.hits.len();
+        let types = self.mode == Mode::Types;
+        let tall = if types { TYPE_ROW } else { ROW };
+        let rows = n.clamp(if n == 0 { 3 } else { 1 }, if types { 8 } else { MAX_ROWS });
+        let height = anim::smooth(ui.ctx(), Id::unique("palette-height"), rows as f32 * tall, 34.0);
+        if n == 0 {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+            let (a, b) = match self.mode {
+                Mode::Symbols if doc.is_none_or(|d| item_count(d) == 0) => ("No symbols in this file", "Symbols come from PE, ELF and Mach-O files"),
+                Mode::Symbols => ("No symbol matches", "Try fewer letters"),
+                Mode::Types if doc.is_none_or(|d| type_count(&d.know.types) == 0) => ("No types yet", "They are still being gathered"),
+                Mode::Types => ("No type matches", "Write your own under Your types in the Types panel"),
+                Mode::Themes => ("No theme matches", "Your own are made in Preferences"),
+                Mode::Files if doc.is_none_or(|d| source::files(d).is_empty()) => ("No source files", "They come from the PDB of a program that was built here"),
+                Mode::Files => ("No file matches", "Try fewer letters"),
+                _ => ("No command matches", "Try another word"),
+            };
+            ui.painter().text(rect.center() - vec2(0.0, 9.0), Align2::CENTER_CENTER, a, medium(13.0), DIM());
+            ui.painter().text(rect.center() + vec2(0.0, 11.0), Align2::CENTER_CENTER, b, theme::ui(12.0), FAINT());
+            return None;
+        }
+        let moved = ui.input(|i| i.pointer.is_moving());
+        let mut clicked = None;
+        ScrollArea::vertical().id_salt(("palette", self.mode as u8)).max_height(height).min_scrolled_height(height).auto_shrink(false).animated(!anim::reduced()).show_rows(ui, tall, n, |ui, range| {
+            let area = ui.max_rect();
+            let top = area.top() - range.start as f32 * tall;
+            let line = |y: f32| Rect::from_min_size(pos2(area.left() + 8.0, top + y), vec2(area.width() - 16.0, tall));
+            let target = self.selected as f32 * tall;
+            if std::mem::take(&mut self.scroll_to) {
+                ui.scroll_to_rect(line(target), None);
+            }
+            let (whole, rows_id) = (ui.opacity(), Id::unique(("palette-rows", self.mode as u8)));
+            let y = anim::glide(ui.ctx(), Id::unique("palette-marker"), target, 40.0);
+            world().here(ui.painter(), Here::Item, line(y), 1.0);
+            let shown = range.len();
+            for (nth, i) in range.enumerate() {
+                let rect = line(i as f32 * tall);
+                ui.set_opacity(whole * anim::listed(ui.ctx(), rows_id, nth, shown));
+                let resp = ui.interact(rect, Id::unique(("palette-row", i)), Sense::click());
+                let title = self.hits[i].0 >= EVERYTHING;
+                if resp.hovered() && moved && !title {
+                    self.selected = i;
+                }
+                if resp.clicked() && !title {
+                    clicked = Some(i);
+                }
+                let on = i == self.selected;
+                let (idx, marks) = &self.hits[i];
+                if *idx >= EVERYTHING {
+                    let title = if *idx == AT_THIS_STOP { "At this stop" } else { "All commands" };
+                    // Close to its rows, or to the field above if it is the first.
+                    let y = if i == 0 { rect.center().y } else { rect.bottom() - 11.0 };
+                    text_at(ui, pos2(rect.left() + 12.0, y), title, medium(11.0), FAINT(), rect.width());
+                    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, title));
+                    continue;
+                }
+                let label = match self.mode {
+                    Mode::Symbols => symbol_row(ui, rect, doc, *idx, marks, on),
+                    Mode::Types => match doc.and_then(|d| Some((d, offer(d, &self.guesses, &self.query, *idx)?))) {
+                        Some((d, o)) => type_row(ui, rect, d, &o, marks, on),
+                        None => String::new(),
+                    },
+                    Mode::Themes => theme_row(ui, rect, &self.themes[*idx].1, marks, on),
+                    _ => command_row(ui, rect, &defs[*idx], marks, on),
+                };
+                resp.widget_info(|| WidgetInfo::selected(Role::ListBoxOption, true, on, &label));
+            }
+        });
+        clicked
+    }
+
+    /// Things to type, each with what it means. A click types it.
+    fn examples(&mut self, ui: &mut Ui, all: &[(&str, &str)], width: f32) {
+        let height = anim::smooth(ui.ctx(), Id::unique("palette-height"), all.len() as f32 * 28.0, 34.0);
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let mut p = ui.new_child(UiBuilder::new().max_rect(area));
+        p.shrink_clip_rect(area);
+        for (code, what) in all {
+            let (r, resp) = p.allocate_exact_size(vec2(p.available_width(), 28.0), Sense::click());
+            if resp.hovered() {
+                p.painter().rect_filled(r.shrink2(vec2(8.0, 0.0)), 7.0, HOVER());
+            }
+            text_at(&p, pos2(r.left() + 18.0, r.center().y), code, mono(12.5), LINK(), width);
+            text_at(&p, pos2(r.left() + 38.0 + width, r.center().y), what, theme::ui(12.5), DIM(), r.width() - width - 58.0);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{code}: {what}")));
+            if resp.clicked() {
+                self.query = (*code).into();
+                select(p.ctx(), egui::text::CCursorRange::select_all_str(code));
+            }
+        }
+    }
+
+    /// The answer to the question, or what is wrong with it.
+    fn answer(&mut self, ui: &mut Ui, doc: Option<&Doc>, look: &Look) {
+        let Some(doc) = doc else { return };
+        if self.query.trim().is_empty() {
+            let all = if self.own { source::say::tries(doc, look.moment) } else { tries(doc, look) };
+            let all: Vec<_> = all.iter().map(|(a, b)| (&**a, *b)).collect();
+            return self.examples(ui, &all, 230.0);
+        }
+        if self.own {
+            return own_answer(ui, doc, look, &self.query);
+        }
+        let asking = Asking::new(doc, look);
+        let result = self.understood(doc, look).map_err(|e| e.text).and_then(|a| asking.value(&a));
+        let (area, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
+        let (x, room) = (area.left() + 18.0, area.width() - 36.0);
+        let cell = |x: f32, label: &str, value: &str, w: f32| {
+            text_at(ui, pos2(x, area.top() + 58.0), label, theme::ui(11.0), FAINT(), w);
+            text_at(ui, pos2(x, area.top() + 75.0), value, mono(12.5), DIM(), w);
+        };
+        let spoken = match result {
+            Err(e) => {
+                let e = sentence(&e);
+                text_at(ui, pos2(x, area.top() + 24.0), &e, theme::ui(13.5), WARN(), room);
+                e
+            }
+            Ok(Value::Nothing) => {
+                let e = "There is no answer at this moment";
+                text_at(ui, pos2(x, area.top() + 24.0), e, theme::ui(13.5), DIM(), room);
+                e.into()
+            }
+            Ok(Value::Text(t)) => {
+                text_at(ui, pos2(x, area.top() + 25.0), &format!("{t:?}"), mono(18.0), TEXT(), room);
+                cell(x, "Length", &plural(t.chars().count() as u64, "character", "characters"), room);
+                t
+            }
+            Ok(Value::Number { v, bytes }) => {
+                let hex = format!("{v:X}");
+                text_at(ui, pos2(x, area.top() + 25.0), &hex, mono(22.0), TEXT(), room);
+                // Read as a signed number of its own size, if that is another one.
+                let bits = bytes.clamp(1, 16) as u32 * 8;
+                let negative = v >> (bits - 1) & 1 == 1;
+                let signed = (v as i128) << (128 - bits) >> (128 - bits);
+                cell(x, "Decimal", &if negative { format!("{v} or {signed}") } else { v.to_string() }, 230.0);
+                let va = u64::try_from(v).ok();
+                let name = va.filter(|v| *v > 0xFFFF).and_then(|va| asking.ev.name(va));
+                cell(x + 244.0, "Leads to", name.as_deref().unwrap_or("nothing with a name"), 170.0);
+                let there = va.map_or_else(|| "not an address".into(), |va| lies_there(&asking, va));
+                cell(x + 428.0, "There", &there, area.right() - x - 446.0);
+                format!("{hex}, {v}, {}", name.unwrap_or(there))
+            }
+        };
+        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
+    }
+
+    /// What the line typed for a command comes to right now.
+    fn preview(&mut self, ui: &mut Ui, doc: Option<&Doc>, look: &Look) -> Option<usize> {
+        let (doc, prompt) = (doc?, self.prompt.as_ref()?);
+        let (area, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover());
+        let (x, room) = (area.left() + 18.0, area.width() - 36.0);
+        let asking = Asking::new(doc, look);
+        let empty = self.query.trim().is_empty();
+        const THEN: &str = "Understood. It is worked out when the program gets there";
+        // Variables have the values of this moment only in the function that it is in.
+        let here = |all: &[(Option<u32>, Breakpoint)]| !self.own || look.moment.is_some_and(|m| source::say::within(doc, m, &all[0].1.place));
+        let (title, text, color) = match told(doc, look, prompt, &self.query, self.own) {
+            Err(e) => ("", sentence(&e), WARN()),
+            Ok(_) => match prompt {
+                Prompt::Condition(all) | Prompt::Log(all) if !empty && !here(all) => ("", THEN.into(), DIM()),
+                Prompt::Condition(all) if empty => ("", format!("{} every time", if all[0].1.then == Then::Log { "Logs" } else { "Stops" }), DIM()),
+                Prompt::Condition(all) => match asking.at(all[0].1.place.clone()).read(&source::say::stored(&self.query, self.own)).map_err(|e| e.text).and_then(|a| Asking::new(doc, look).value(&a)) {
+                    Ok(Value::Nothing) => ("Now", "No answer, so it does not hold".into(), DIM()),
+                    Ok(v) if session::truth(&v) => ("Now", "It holds".into(), TEXT()),
+                    Ok(_) => ("Now", "It does not hold".into(), DIM()),
+                    // The registers it asks for are those of another moment, or of none yet.
+                    Err(_) if look.moment.is_none() => ("", THEN.into(), DIM()),
+                    Err(e) => ("Now", sentence(&e), DIM()),
+                },
+                Prompt::Log(..) if empty => ("", "Logs what the function was called with".into(), DIM()),
+                Prompt::Log(all) => {
+                    let line = asking.at(all[0].1.place.clone()).template(&source::say::log_stored(&self.query, self.own)).map(|t| t.write(&Asking::new(doc, look).here())).unwrap_or_default();
+                    ("Now", line, TEXT())
+                }
+                Prompt::Returned { .. } if empty => ("", "The register for results stays as it is".into(), DIM()),
+                Prompt::Returned { .. } => ("", "Goes on behind the call as if it had returned this".into(), DIM()),
+            },
+        };
+        let y = area.center().y;
+        let at = if title.is_empty() { x } else { text_at(ui, pos2(x, y), title, theme::ui(11.5), FAINT(), 60.0) + 12.0 };
+        text_at(ui, pos2(at, y), &text, theme::ui(13.5), color, room - (at - x));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
+        None
+    }
+
+    fn goto(&mut self, ui: &mut Ui, doc: Option<&Doc>, look: &Look, actions: &mut Vec<Action>) -> Option<usize> {
+        let doc = doc?;
+        if self.query.trim().is_empty() {
+            let module = doc.image.is_some();
+            let from = if module { ("+A85B0", "from where the module begins, or the place you count from") } else { ("+20", "forward from the cursor; -20 goes back") };
+            let near = if module { ("$+20", "forward from the cursor; -20 goes back") } else { ("#6720", "offset, in decimal") };
+            let first = if doc.live.is_some() { ("[rsp]", "wherever a question leads, such as what a register points to") } else { ("1A40", "offset, in hex; #6720 is decimal") };
+            let all = [
+                first,
+                from,
+                near,
+                ("va:140001000", "virtual address; va: is optional for large numbers"),
+                ("rva:1000", "address relative to the image base"),
+                (".text+40", "section or symbol, with an optional distance"),
+                ("50%", "part of the way through the file; end is the last byte"),
+            ];
+            self.examples(ui, &all, 112.0);
+            return None;
+        }
+        let result = evaluate(doc, look, &self.query);
+        let height = anim::smooth(ui.ctx(), Id::unique("palette-height"), 96.0, 34.0);
+        let (area, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+        let p = ui.painter_at(area);
+        let x = area.left() + 18.0;
+        match result {
+            Err(e) => {
+                let e = if e.is_empty() { "Keep typing".to_string() } else { sentence(&e) };
+                text_at(ui, pos2(x, area.top() + 24.0), &e, theme::ui(13.5), WARN(), area.width() - 36.0);
+                resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &e));
+            }
+            Ok(off) => {
+                p.text(pos2(x, area.top() + 25.0), Align2::LEFT_CENTER, format!("{off:X}"), mono(22.0), TEXT());
+                let b = doc.buffer.view().slice(off..off + 8);
+                let hex: String = b.iter().map(|b| format!("{b:02X} ")).collect();
+                p.text(pos2(area.right() - 18.0, area.top() + 25.0), Align2::RIGHT_CENTER, hex.trim(), mono(12.5), DIM());
+                let cell = |x: f32, label: &str, value: &str, w: f32| {
+                    text_at(ui, pos2(x, area.top() + 58.0), label, theme::ui(11.0), FAINT(), w);
+                    text_at(ui, pos2(x, area.top() + 75.0), value, mono(12.5), DIM(), w);
+                };
+                let img = doc.image.as_ref();
+                let va = img.and_then(|i| i.offset_to_va(off));
+                let sec = img.and_then(|i| i.section_at(off));
+                let near = va.and_then(|va| img?.locate(va));
+                cell(x, "Section", sec.map_or("none", |s| &s.name), 110.0);
+                cell(x + 122.0, "Virtual address", &va.map_or("none".into(), |v| format!("{v:X}")), 130.0);
+                cell(x + 264.0, "Nearest symbol", near.as_deref().unwrap_or("none"), area.right() - x - 282.0);
+                resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Go to {off:X}")));
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    actions.push(Action::Goto(off));
+                    self.open = false;
+                }
+            }
+        }
+        None
+    }
+}
+
+/// A line in the list of commands.
+struct Entry {
+    name: String,
+    icon: &'static str,
+    keys: String,
+    act: Action,
+    /// Other words it is found by.
+    also: &'static [&'static str],
+    /// Belongs under "At this stop".
+    here: bool,
+    /// Why it cannot be used now.
+    state: Result<(), &'static str>,
+}
+
+impl Entry {
+    fn new(name: impl Into<String>, icon: &'static str, act: Action) -> Self {
+        Self { name: name.into(), icon, keys: String::new(), act, also: &[], here: false, state: Ok(()) }
+    }
+}
+
+/// The table of commands, what can be done with panes, views without a command, saved layouts, places
+/// and files to go to, and what is worth doing at this stop.
+fn available(doc: Option<&Doc>, layouts: &[String], look: &Look, attached: bool) -> Vec<Entry> {
+    let program = look.now.is_some();
+    let listed = doc.is_some_and(|d| d.search.refs.as_ref().is_some_and(|r| r.1.iter().any(|x| x.code)));
+    let makes_sense = |cmd: Cmd| match cmd {
+        Cmd::Palette => false,
+        Cmd::FullLight => super::theme::background() == Some(super::themes::lantern::KEY),
+        Cmd::StopAtAll | Cmd::LogAll => listed,
+        Cmd::ToggleLeft | Cmd::ToggleRight => doc.is_some() || program,
+        _ => program || !commands::needs_program(cmd),
+    };
+    let table = commands::all().into_iter().filter(|d| (d.global || doc.is_some()) && makes_sense(d.cmd));
+    let mut v: Vec<Entry> = table.map(|d| Entry { keys: d.keys(), also: d.also(), state: commands::possible(d.cmd, look, attached), ..Entry::new(d.name, d.icon, Action::Run(d.cmd)) }).collect();
+    if doc.is_none() && !program {
+        return v;
+    }
+    v.extend(Do::ALL.map(|d| Entry { keys: d.keys().as_ref().map(commands::keys).unwrap_or_default(), also: d.also(), ..Entry::new(d.label(), d.icon(), Action::Panes(d)) }));
+    let views = View::ALL.into_iter().filter(|v| !panes::SIDE.contains(v) && if v.kind() == panes::Kind::Debug { program } else { doc.is_some() });
+    v.extend(views.map(|v| Entry::new(format!("Show {}", v.label().to_lowercase()), v.icon(), Action::Reveal(v))));
+    v.extend(doc.map_or(&[][..], trail::landmarks).iter().map(|(name, at)| Entry::new(name, ph::ARROW_ELBOW_DOWN_RIGHT, Action::Goto(*at))));
+    v.extend(doc.map(files).unwrap_or_default());
+    v.extend(layouts.iter().map(|n| Entry::new(format!("Layout: {n}"), ph::BOOKMARK_SIMPLE, Action::Layout(n.clone()))));
+    v.extend(layouts.iter().map(|n| Entry::new(format!("Remove layout: {n}"), ph::TRASH, Action::Unsave(n.clone()))));
+    if let Some(m) = look.moment.filter(|_| look.phase == super::look::Phase::Stopped) {
+        let past = m.when != When::Now;
+        let back = past.then(|| Entry { keys: "Esc".into(), ..Entry::new("Back to now", ph::ARROW_LEFT, Action::Look(When::Now)) });
+        let chips = doc.map(|d| offers::now(&look.on(d), look.story)).unwrap_or_default().into_iter().map(|c| Entry::new(c.label, ph::SPARKLE, c.act));
+        v.extend(back.into_iter().chain(chips).take(4).map(|e| Entry { here: true, ..e }));
+    }
+    v
+}
+
+/// The source files of the program, the user's own first.
+fn files(doc: &Doc) -> Vec<Entry> {
+    let one = |f: &String| {
+        let (folder, name) = f.rsplit_once(['/', '\\']).unwrap_or(("", f));
+        // Many a project has several files of one name.
+        let keys = folder.rsplit(['/', '\\']).next().unwrap_or_default().into();
+        Entry { keys, ..Entry::new(name, ph::FILE_CODE, Action::Line { file: f.clone(), line: 1 }) }
+    };
+    source::files(doc).iter().map(one).collect()
+}
+
+/// A file and the line in `main.cpp:42`.
+fn numbered(query: &str) -> (&str, Option<u32>) {
+    match query.rsplit_once(':') {
+        Some((file, line)) if line.trim().chars().all(|c| c.is_ascii_digit()) => (file, line.trim().parse().ok()),
+        _ => (query, None),
+    }
+}
+
+/// What can be done with a question in the program's words. What the engine cannot be asked yet can
+/// still be shown and kept.
+fn own_deeds(doc: &Doc, look: &Look, typed: &str) -> Vec<Entry> {
+    let asking = Asking::new(doc, look);
+    let (typed, mut v) = (typed.trim(), vec![]);
+    let answer = look.moment.and_then(|m| source::say::answer(doc, m, typed));
+    let stored = source::say::stored(typed, true);
+    let ask = asking.place().filter(|at| source::say::wrong(doc, at, typed, false).is_none()).and_then(|_| asking.read(&stored).ok());
+    if !matches!(answer, Some(Ok(_))) && ask.is_none() {
+        return v;
+    }
+    let at = answer.and_then(Result::ok);
+    if let Some(a) = &at {
+        v.extend(a.leads.map(|va| Entry::new("Go where it points", ph::ARROW_BEND_DOWN_RIGHT, Action::GotoAddress(va))));
+        v.extend(a.at.map(|(va, _)| Entry::new("Go to its bytes", ph::CROSSHAIR_SIMPLE, Action::GotoAddress(va))));
+    }
+    v.push(Entry::new("Keep an eye on it", ph::PUSH_PIN, Action::Keep(stored.clone())));
+    let truth = at.as_ref().is_none_or(|a| a.holds.is_ok());
+    if let Some(ask) = ask.filter(|_| truth) {
+        if let Some((place, Trigger::Execute, _)) = session::stop_here(doc, look, doc.focus()) {
+            let condition = session::bare(&stored).to_string();
+            v.push(Entry::new("Stop here when it holds", ph::FUNNEL_SIMPLE, Action::SetPoint(None, Breakpoint { condition, ..Breakpoint::at(place) })));
+        }
+        if commands::possible(Cmd::RunUntil, look, false).is_ok() {
+            v.push(Entry::new("Run until it holds", ph::HOURGLASS, Action::Debug(Command::RunUntil(ask))));
+        }
+    }
+    if let Some((va, size)) = at.and_then(|a| a.at)
+        && let Some(view) = look.now.filter(|v| v.alive())
+    {
+        v.push(Entry::new("Stop when it changes", ph::PENCIL_SIMPLE_LINE, Action::Stop { places: vec![(view.place(va), session::watch(true, va, size))], then: Then::Stop }));
+    }
+    v
+}
+
+/// The answer to a question in the program's words.
+fn own_answer(ui: &mut Ui, doc: &Doc, look: &Look, typed: &str) {
+    let (area, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
+    let (x, room) = (area.left() + 18.0, area.width() - 36.0);
+    let cell = |x: f32, label: &str, value: &str, w: f32| {
+        text_at(ui, pos2(x, area.top() + 58.0), label, theme::ui(11.0), FAINT(), w);
+        text_at(ui, pos2(x, area.top() + 75.0), value, mono(12.5), DIM(), w);
+    };
+    let say = |text: &str, color| {
+        text_at(ui, pos2(x, area.top() + 24.0), text, theme::ui(13.5), color, room);
+        text.to_string()
+    };
+    let wrong = || Asking::new(doc, look).place().and_then(|at| source::say::wrong(doc, at, typed, false));
+    let spoken = match look.moment.and_then(|m| source::say::answer(doc, m, typed)) {
+        Some(Ok(a)) => {
+            text_at(ui, pos2(x, area.top() + 25.0), a.text.as_deref().unwrap_or("Has no short form, keep it to look into it"), if a.text.is_some() { mono(18.0) } else { theme::ui(13.5) }, if a.text.is_some() { TEXT() } else { DIM() }, room);
+            if !a.ty.is_empty() {
+                cell(x, "Type", &a.ty, 230.0);
+            }
+            if let Some((va, _)) = a.at {
+                cell(x + 244.0, "Lies at", &format!("{va:X}"), 170.0);
+            }
+            a.text.unwrap_or(a.ty)
+        }
+        Some(Err(e)) => say(&sentence(&e), WARN()),
+        None => match wrong() {
+            Some(e) => say(&sentence(&e), WARN()),
+            None => say("Understood. It has a value when the program gets there", DIM()),
+        },
+    };
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
+}
+
+/// What can be done with a question.
+fn deeds(doc: &Doc, look: &Look, typed: &str, ask: &Ask) -> Vec<Entry> {
+    let asking = Asking::new(doc, look);
+    let value = asking.value(ask);
+    let mut v = vec![];
+    // An offset without a name in front would mean something else elsewhere.
+    let typed = if typed.trim_start().starts_with('+') { ask.text() } else { typed.trim().to_string() };
+    if let Ok(Value::Number { v: to, .. }) = value
+        && let Ok(va) = u64::try_from(to)
+        && offset_of(doc, &asking, va).is_some()
+    {
+        v.push(Entry::new("Go there", ph::ARROW_BEND_DOWN_RIGHT, Action::GotoAddress(va)));
+    }
+    v.push(Entry::new("Keep this value", ph::PUSH_PIN, Action::Keep(typed.clone())));
+    let bare = session::bare(&typed).to_string();
+    if !matches!(value, Ok(Value::Text(_)))
+        && let Some((place, Trigger::Execute, _)) = session::stop_here(doc, look, doc.focus())
+    {
+        v.push(Entry::new("Stop here when it holds", ph::FUNNEL_SIMPLE, Action::SetPoint(None, Breakpoint { condition: bare, ..Breakpoint::at(place) })));
+    }
+    if commands::possible(Cmd::RunUntil, look, false).is_ok() && !matches!(value, Ok(Value::Text(_))) {
+        v.push(Entry::new("Run until it holds", ph::HOURGLASS, Action::Debug(Command::RunUntil(ask.clone()))));
+    }
+    if let Some(places) = session::changes(&asking, ask, look) {
+        v.push(Entry::new("Stop when it changes", ph::PENCIL_SIMPLE_LINE, Action::Stop { places, then: Then::Stop }));
+    }
+    v
+}
+
+/// Three questions to begin with, from this file.
+fn tries(doc: &Doc, look: &Look) -> Vec<(String, &'static str)> {
+    let asking = Asking::new(doc, look);
+    let simple = |n: &str| n.starts_with(|c: char| c.is_alphabetic() || c == '_') && n.chars().all(|c| c.is_alphanumeric() || c == '_') && u64::from_str_radix(n, 16).is_err();
+    let image = doc.image.as_deref();
+    let data = |va: u64| image.and_then(|i| i.section_of(va)).is_some_and(|s| !s.exec);
+    // Names that somebody chose, not those that only repeat an address.
+    let chosen = |s: &crate::re::image::Symbol| !s.name.rsplit_once('_').is_some_and(|(_, n)| n.len() > 5 && u64::from_str_radix(n, 16).is_ok());
+    let known = |s: &&crate::re::image::Symbol| simple(&s.name) && chosen(s) && s.name.len() < 20 && s.kind != SymbolKind::Import && asking.read(&s.name).is_ok();
+    // There may be very many names, and any will do.
+    let named = |code: bool| image.and_then(|i| i.symbols.iter().take(5_000).find(|s| data(s.va) != code && known(s)));
+    let mut out = vec![];
+    if look.moment.is_some() {
+        out.push(if asking.ev.bits() == 64 { ("[rsp]".into(), "what the stack pointer points to") } else { ("[esp]".into(), "what the stack pointer points to") });
+    }
+    if let Some(s) = named(false) {
+        out.push((format!("dword [{}]", s.name), "the number that is there"));
+    }
+    if let Some(s) = named(true) {
+        out.push((format!("{} + 10", s.name), "a place counted from a name"));
+    }
+    let field = doc.know.types.libs.iter().flat_map(|l| &l.defs).take(5_000).find_map(|d| match &d.kind {
+        Kind::Struct(f) if simple(&d.name) => f.iter().find(|f| simple(&f.name)).map(|f| format!("{}.{}", d.name, f.name)),
+        _ => None,
+    });
+    if let Some(f) = field.filter(|_| look.moment.is_some()) {
+        out.push((format!("{}:{f}", if asking.ev.bits() == 64 { "rcx" } else { "ecx" }), "a field of what a register points to"));
+    }
+    out.push(("text(arg(1))".into(), "the text a function was called with, for a condition"));
+    out.push(("+1000".into(), "counted from where the module begins"));
+    out.push(("0n4096 * 3".into(), "numbers are hexadecimal, 0n is decimal"));
+    out.truncate(3);
+    out
+}
+
+/// A text, or else the first bytes.
+fn lies_there(asking: &Asking, va: u64) -> String {
+    let read = |va: u64, out: &mut [u8]| crate::core::ask::Scope::read(&asking.here(), va, out);
+    if let Some((t, more)) = moment::text(&read, va, 64).filter(|t| t.0.chars().count() > 2) {
+        return format!("{t:?}{}", if more { "…" } else { "" });
+    }
+    let mut b = [0; 8];
+    let n = read(va, &mut b);
+    if n == 0 { "nothing readable".into() } else { b[..n].iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ") }
+}
+
+/// Where an address of the program is in the document.
+fn offset_of(doc: &Doc, asking: &Asking, va: u64) -> Option<u64> {
+    let va = va.wrapping_sub(asking.ev.slide);
+    match &doc.live {
+        Some(l) => l.layout.offset(va),
+        None => doc.image.as_ref()?.va_to_offset(va),
+    }
+}
+
+/// What the line typed for a command makes it do, or what is wrong with it.
+fn told(doc: &Doc, look: &Look, prompt: &Prompt, typed: &str, own: bool) -> Result<Vec<Action>, String> {
+    let asking = Asking::new(doc, look);
+    let typed = typed.trim();
+    if own
+        && !typed.is_empty()
+        && let Prompt::Condition(all) | Prompt::Log(all) = prompt
+        && let Some(e) = source::say::wrong(doc, &all[0].1.place, typed, matches!(prompt, Prompt::Log(_)))
+    {
+        return Err(e);
+    }
+    match prompt {
+        Prompt::Condition(all) => {
+            let condition = if typed.is_empty() { String::new() } else { asking.at(all[0].1.place.clone()).lasting(&source::say::stored(typed, own)).map_err(|e| e.text)?.0 };
+            Ok(all.iter().map(|(id, b)| Action::SetPoint(*id, Breakpoint { condition: condition.clone(), ..b.clone() })).collect())
+        }
+        Prompt::Log(all) => {
+            let log = source::say::log_stored(typed, own);
+            asking.at(all[0].1.place.clone()).template(&log).map_err(|e| e.text)?;
+            Ok(all.iter().map(|(id, b)| Action::SetPoint(*id, Breakpoint { log: log.clone(), ..b.clone() })).collect())
+        }
+        Prompt::Returned { pops } => {
+            let (value, taken) = typed.split_once(',').map_or((typed, None), |(v, t)| (v, Some(t)));
+            let number = |t: &str| match asking.read(t).map_err(|e| e.text).and_then(|a| asking.value(&a))? {
+                Value::Number { v, .. } => u64::try_from(v).map_err(|_| "That is too large for a register".to_string()),
+                _ => Err("That is not a number".to_string()),
+            };
+            let value = if value.trim().is_empty() { None } else { Some(number(value)?) };
+            let pops = match (pops, taken) {
+                (_, Some(t)) => Some(u16::try_from(number(t)?).map_err(|_| "That is too much for arguments".to_string())?),
+                (Some(p), None) => Some(*p),
+                (None, None) => return Err("Nobody knows how many bytes of arguments it takes off the stack. Add them after a comma, such as 0, 8".into()),
+            };
+            Ok(vec![Action::Debug(Command::Skip { value, pops })])
+        }
+    }
+}
+
+/// Where "Go to" leads. In a program's memory any question may be asked. The older grammar has what
+/// questions have no words for: `%`, `$`, `end`, sections and distances from the cursor.
+fn evaluate(doc: &Doc, look: &Look, query: &str) -> Result<u64, String> {
+    let img = doc.image.as_ref();
+    let asking = Asking::new(doc, look);
+    let q = query.trim();
+    let mut better = None;
+    // Counted from the module, as such offsets are written down everywhere.
+    if q.starts_with('+') && asking.base().is_some() || doc.live.is_some() && !q.starts_with('-') {
+        match asking.read(q) {
+            Ok(a) => match asking.value(&a) {
+                Ok(Value::Number { v, .. }) => {
+                    if let Some(o) = u64::try_from(v).ok().and_then(|va| offset_of(doc, &asking, va)) {
+                        return Ok(o);
+                    }
+                    better = Some(format!("{v:X} {}", if doc.live.is_some() { "is not readable memory" } else { "is not backed by file data" }));
+                }
+                Ok(_) => better = Some("that is not an address".into()),
+                Err(e) => better = Some(e),
+            },
+            // Of the two grammars, the one that knows brackets says what is wrong with them.
+            Err(e) if q.contains(['[', '(', ':']) => better = Some(e.text),
+            Err(_) => {}
+        }
+        if q.starts_with('+') {
+            return Err(better.unwrap_or_default());
+        }
+    }
+    let old = expr::eval(
+        query,
+        &expr::Context {
+            cursor: doc.view.cursor,
+            len: doc.len(),
+            resolve: &|n| img?.resolve(n),
+            va_to_offset: &|v| img?.va_to_offset(v),
+            rva_to_offset: &|v| img.and_then(|i| i.va_to_offset(i.base.checked_add(v)?)),
+            addresses: doc.live.is_some(),
+        },
+    );
+    old.map_err(|e| better.unwrap_or(e))
+}
+
+fn sentence(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+/// For words that follow others.
+fn small_first(s: &str) -> String {
+    let mut c = s.chars();
+    // Not a name such as `hexed`, and not an abbreviation.
+    c.next().map_or(String::new(), |f| f.to_lowercase().chain(c).collect())
+}
+
+/// Text with the matched characters lit. Returns the right edge.
+fn marked(ui: &Ui, pos: egui::Pos2, text: &str, marks: &[usize], font: egui::FontId, color: Color32, width: f32) -> f32 {
+    let mut job = LayoutJob::default();
+    let mut run = String::new();
+    let mut lit = false;
+    let mut flush = |run: &mut String, lit: bool| {
+        if !run.is_empty() {
+            job.append(run, 0.0, TextFormat::simple(font.clone(), if lit { HERE() } else { color }));
+            run.clear();
+        }
+    };
+    for (i, c) in text.chars().enumerate() {
+        let hit = marks.binary_search(&i).is_ok();
+        if hit != lit {
+            flush(&mut run, lit);
+            lit = hit;
+        }
+        run.push(c);
+    }
+    flush(&mut run, lit);
+    job.wrap = TextWrapping::truncate_at_width(width.max(0.0));
+    let g: Arc<egui::Galley> = ui.painter().layout_job(job);
+    let w = g.size().x;
+    ui.painter().galley(pos2(pos.x, pos.y - g.size().y / 2.0), g, color);
+    pos.x + w
+}
+
+fn command_row(ui: &Ui, rect: Rect, d: &Entry, marks: &[usize], on: bool) -> String {
+    let y = rect.center().y;
+    let off = d.state.is_err();
+    ui.painter().text(pos2(rect.left() + 12.0, y), Align2::LEFT_CENTER, d.icon, theme::icon(16.0), if off { mix(FAINT(), RAISED(), 0.4) } else if on { LINK() } else { FAINT() });
+    // What stands in the way is worth more than the key that does not work.
+    let right = d.state.err().unwrap_or(&d.keys);
+    let edge = if right.is_empty() { rect.right() } else { text_right(ui, pos2(rect.right() - 12.0, y), right, theme::ui(12.0), if on { DIM() } else { FAINT() }) };
+    let x = rect.left() + 40.0;
+    marked(ui, pos2(x, y), &d.name, marks, theme::ui(13.5), if off { FAINT() } else if on { TEXT() } else { mix(DIM(), TEXT(), 0.55) }, edge - x - 12.0);
+    d.name.clone()
+}
+
+/// The name in its own letters, and a sample of its colours.
+fn theme_row(ui: &Ui, rect: Rect, s: &Skin, marks: &[usize], on: bool) -> String {
+    let y = rect.center().y;
+    let font = theme::with(s, || {
+        let sample = Rect::from_min_size(pos2(rect.right() - 84.0, y - 9.0), vec2(72.0, 18.0));
+        ui.painter().rect(sample, 5.0, BG(), Stroke::new(1.0, LINE_STRONG()), StrokeKind::Inside);
+        for (i, c) in [TEXT(), DIM(), A0(), A1()].into_iter().enumerate() {
+            ui.painter().circle_filled(pos2(sample.left() + 12.0 + i as f32 * 16.0, y), 4.0, c);
+        }
+        medium(13.5)
+    });
+    marked(ui, pos2(rect.left() + 12.0, y), &s.name, marks, font, if on { TEXT() } else { mix(DIM(), TEXT(), 0.55) }, rect.width() - 110.0);
+    s.name.clone()
+}
+
+fn symbol_row(ui: &Ui, rect: Rect, doc: Option<&Doc>, idx: usize, marks: &[usize], on: bool) -> String {
+    let Some(it) = doc.and_then(|d| item(d.image.as_ref()?, idx)) else { return String::new() };
+    let y = rect.center().y;
+    ui.painter().text(pos2(rect.left() + 12.0, y), Align2::LEFT_CENTER, it.icon, theme::icon(15.0), if on { LINK() } else { FAINT() });
+    let place = it.offset.map_or("not in file".into(), |o| format!("{o:X}"));
+    text_right(ui, pos2(rect.right() - 12.0, y), &place, mono(12.0), if on { DIM() } else { FAINT() });
+    let kind = if it.detail.is_empty() { it.kind } else { it.detail };
+    let g = galley(ui, kind, theme::ui(12.0), FAINT(), 130.0);
+    let kx = rect.right() - 96.0 - g.size().x;
+    ui.painter().galley(pos2(kx, y - g.size().y / 2.0), g, FAINT());
+    let x = rect.left() + 40.0;
+    marked(ui, pos2(x, y), it.name, marks, mono(12.5), if on { TEXT() } else { mix(DIM(), TEXT(), 0.55) }, kx - x - 12.0);
+    it.name.to_string()
+}
+
+/// Name, size and library, with the bytes read as this type below.
+fn type_row(ui: &Ui, rect: Rect, doc: &Doc, o: &Offer, marks: &[usize], on: bool) -> String {
+    let (a, b) = (rect.top() + 15.0, rect.top() + 32.0);
+    let (l, r) = (rect.left() + 12.0, rect.right() - 12.0);
+    ui.painter().text(pos2(l, a), Align2::LEFT_CENTER, if o.guess.is_some() { ph::SPARKLE } else { ph::BRACKETS_CURLY }, theme::icon(15.0), if on { LINK() } else { FAINT() });
+    let mut bytes = plural(o.size, "byte", "bytes");
+    if o.at != doc.selected().start {
+        bytes += &format!(" at {:X}", o.at);
+    }
+    let edge = text_right(ui, pos2(r, a), &if o.lib.is_empty() { bytes } else { format!("{}, {bytes}", o.lib) }, theme::ui(11.5), if on { DIM() } else { FAINT() });
+    let x = rect.left() + 40.0;
+    marked(ui, pos2(x, a), &o.name, marks, mono(12.5), if on { TEXT() } else { mix(DIM(), TEXT(), 0.55) }, edge - x - 12.0);
+    let mut below = String::new();
+    if let Some(g) = &o.guess {
+        below = origin(g);
+        let g = galley(ui, &below, theme::ui(11.0), if on { DIM() } else { FAINT() }, (r - x) * 0.55);
+        let w = g.size().x;
+        ui.painter().galley(pos2(r - w, b - g.size().y / 2.0), g, FAINT());
+        text_at(ui, pos2(x, b), &read::value(&doc.env(), &o.ty, o.at), mono(11.0), FAINT(), r - w - x - 12.0);
+    } else {
+        text_at(ui, pos2(x, b), &read::value(&doc.env(), &o.ty, o.at), mono(11.0), if on { DIM() } else { FAINT() }, r - x);
+    }
+    if below.is_empty() { o.name.clone() } else { format!("{}. {below}", o.name) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn best<'a>(q: &str, items: &[&'a str]) -> Vec<&'a str> {
+        let mut v: Vec<_> = items.iter().filter_map(|t| fuzzy(q, t).map(|s| (s.0, *t))).collect();
+        v.sort_by_key(|x| -x.0);
+        v.into_iter().map(|x| x.1).collect()
+    }
+
+    #[test]
+    fn ranking() {
+        assert_eq!(best("save", &["Undo save", "Save as…", "Save"]), ["Save", "Save as…", "Undo save"]);
+        assert_eq!(best("ns", &["Show structure", "Next symbol"])[0], "Next symbol");
+        assert_eq!(best("zzz", &["Save"]), Vec::<&str>::new());
+        assert_eq!(fuzzy("gta", "Go to address…").unwrap().1, [0, 3, 6]);
+        assert_eq!(fuzzy("wf", "CreateWaitFile").unwrap().1, [6, 10]);
+    }
+
+    #[test]
+    fn scoring_a_large_symbol_table_is_quick() {
+        let names: Vec<String> = (0..100_000).map(|i| format!("core::fmt::Formatter::write_{i}_impl")).collect();
+        let t = std::time::Instant::now();
+        let n = names.par_iter().filter(|n| fuzzy("fwimpl", n).is_some()).count();
+        assert_eq!(n, 100_000);
+        println!("scored 100,000 names in {:?}", t.elapsed());
+        assert!(t.elapsed().as_millis() < 1500, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn without_a_file_only_global_commands_are_offered() {
+        let v = available(None, &["Mine".into()], &Look::empty(), false);
+        let global: Vec<Cmd> = commands::all().into_iter().filter(|d| d.global).map(|d| d.cmd).collect();
+        assert!(!v.is_empty() && v.iter().all(|d| matches!(d.act, Action::Run(c) if global.contains(&c))));
+        let runs = |cmd: Cmd| v.iter().any(|d| matches!(d.act, Action::Run(c) if c == cmd));
+        // Nor is there a side panel to toggle.
+        assert!(runs(Cmd::Open) && runs(Cmd::DebugAttach) && !runs(Cmd::Save) && !runs(Cmd::ToggleLeft) && !runs(Cmd::ToggleRight));
+        // The views of a program that runs can be moved without any file.
+        let now = Arc::new(crate::dbg::View { status: crate::dbg::Status::Running, ..Default::default() });
+        let v = available(None, &["Mine".into()], &Look { now: Some(&now), ..Look::empty() }, false);
+        let has = |name: &str| v.iter().any(|d| d.name == name);
+        assert!(has("Show registers") && has("Layout: Mine") && !has("Show disassembly") && !has("Save"));
+    }
+}

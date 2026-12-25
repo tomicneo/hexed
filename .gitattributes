@@ -1,0 +1,2 @@
+# Every file is kept byte for byte, also on Windows, where scripts and test data would break otherwise.
+* -text

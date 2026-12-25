@@ -1,0 +1,117 @@
+<p align="center">
+  <img src="assets/readme/banner.png" alt="hexed: a black hole with its glowing disc, and the name below it">
+</p>
+
+> Probably slightly overfitted to my needs in exploring Win32 structures within binaries and modules. Yes, this was made entirely by Claude Opus 5.6 during the double usage period, merry christmas 🎄💚
+>
+> Sincerely yours, 僕ちゃん。
+
+<p align="center">
+  <b>A hex editor, disassembler, decompiler and debugger for reverse engineering on Windows.</b><br>
+  One file, no installation, and every view knows what the others have found out.
+</p>
+
+## Features
+
+### It sees structures, not only bytes
+
+- **Windows structures are recognised by themselves**, in files and in the memory of a running program. PE, ELF and Mach-O are taken apart when you open them.
+- **Markers inside the bytes** (`Ctrl+Shift+K`) show where each structure begins and ends while you scroll.
+- **Offsets lead somewhere.** A number that points to something is underlined, and `Enter` follows it, whether it is an address, an RVA or a file offset. Arrays of RVAs are recognised as arrays, with the names they lead to.
+- **The way back is written down.** The trail at the bottom shows how you got here, as an expression or as C.
+- `Ctrl+K` reads any bytes as a type: one that is built in, one from a PDB, or one you write yourself.
+
+![The DOS header, the DOS stub and the Rich header of a program, each framed and named inside the hex view](assets/readme/structures.png)
+
+### Pseudocode that knows Windows
+
+- `Tab` in the disassembly shows the function as C. This is Ghidra's decompiler, built into `hexed.exe`.
+- It gets everything hexed knows: names, types, prototypes and the PDB. Without a PDB, structures are recognised by how the code walks through them, so a hand-written export lookup reads `exportDirectory->AddressOfNames`.
+- Click a part of the text to see its instructions and bytes. Rename with `F2` and set types with `Ctrl+K`, and the disassembly uses them too.
+- Breakpoints and stepping work in the pseudocode, with live values beside the lines.
+
+![A function that searches an export directory, as pseudocode beside its bytes and instructions, without a PDB](assets/readme/pseudocode.png)
+
+### A debugger in the same window
+
+- **Source, disassembly, bytes and variables side by side**, for 64-bit and 32-bit programs. Start `hexed game.exe` in your project folder, like `devenv /debugexe`, and it finds the sources and the PDB.
+- **Every part of an instruction can be clicked.** In `mov rcx, [rsp+modHandle]` the name goes to what the variable holds, the brackets to where it lies.
+- **Breakpoints** on code, data, whole ranges, exceptions, modules, threads and printed text, with conditions such as `player->health < 5`. They can also just log.
+- **Go back in time.** `Ctrl+F11` records a function so you can step through it in both directions. `W` answers where a value came from.
+- **Learn while it runs** marks the code that has run, so a second round shows only what is new.
+- **Unpacking.** *Run to new code* stops where a packed program has unpacked itself, and *Open this module as a file* saves the result.
+
+![A C++ program stopped at a breakpoint, with source, disassembly, bytes, variables and calls](assets/readme/debugger.png)
+
+### A fast editor underneath
+
+- Large files open without being loaded whole. Undo has no limit.
+- Search for bytes with wildcards, text, numbers and patterns. Compare two files.
+- Copy as C, Rust, Python and more. Make signatures, checksums and transforms.
+- Names from exports, debug information, C++ symbols, common library functions and hashed API names.
+
+### Yours to arrange
+
+- Drag panes anywhere, pull them into windows of their own, pin them to a place, and zoom each with `Ctrl+scroll`.
+- What you need most is in the bar at the top. `Ctrl+P` finds everything else: commands, symbols, strings and structures. A second set of keys follows x64dbg.
+- **Six themes**, each with its own background, movement and type. Mix them, set your own accent, or turn the motion off. They rest when nothing happens.
+
+![The six themes: Horizon, hexed, Filings, Thin section, Draper and Lantern](assets/readme/themes.png)
+
+## Get started
+
+`hexed.exe` is a single file and needs nothing else. Drop a file on it, start it with file names, or press `Ctrl+O`. It is not signed, so Windows may ask before it starts it for the first time.
+
+| Key | What it does |
+|---|---|
+| `Ctrl+P` | Find anything: commands, symbols, strings, structures |
+| `Ctrl+G` | Go to an offset, an address, or an expression such as `entry+20` |
+| `Enter`, `Alt+Left` | Follow what is at the cursor, and come back |
+| `Ctrl+K`, `Ctrl+Shift+K` | Read bytes as a type, mark structures inside the bytes |
+| `Tab` | Switch between disassembly and pseudocode |
+| `F12` | Show the definition of a type, or the source line of the code |
+| `F5`, `F9`, `F10`, `F11` | Run, set a breakpoint, step over, step into |
+| `Alt+F10` | Look one stop back |
+| `=` | Ask a question about a file or a stopped program: `[rcx+18] == 64` |
+| `F1` | List all keys |
+
+## Good to know
+
+- **Programs really run in the debugger.** Look at malware only in a virtual machine.
+- **Nothing is sent without you.** PDB files are looked for on your computer first and downloaded only when you confirm it.
+- To debug a program that runs as administrator, start hexed as administrator.
+- If hexed is killed while it is attached, its breakpoints stay in the program, which can then crash. Detaching or closing hexed takes them out.
+- Pseudocode is worked out from the code. Where it and the disassembly disagree, the disassembly is right. It has no `try` blocks, but a remark says where exceptions are caught.
+- Call stacks of 32-bit programs can miss a call, and variables of optimised C++ code are only as right as the PDB.
+- .NET programs and drivers can be read but not debugged as such. There is no debugger for ARM programs.
+
+<details>
+<summary><b>Show what you are doing on Discord</b> (off by default)</summary>
+
+<br>
+
+Turn on *Show activity in Discord* in Preferences. Others then see whether you are viewing, reversing or debugging, what kind of file it is and how large. File names are not sent unless you turn on *Show file names*.
+
+</details>
+
+## Build it yourself
+
+You need [Rust](https://rustup.rs) and the C++ build tools of Visual Studio.
+
+```powershell
+cargo build --release
+```
+
+To pass the program on, use `build-release.ps1` instead. It keeps the paths of your computer, and with them your user name, out of the exe.
+
+`./run-tests.sh` runs all tests (in Git Bash), and `./run-tests.sh core session` only those groups.
+
+## Licence
+
+Use it, change it and share it for anything that is not commercial, under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). The decompiler and the fonts keep their own licences, named below.
+
+## Credits
+
+- The decompiler is [Ghidra](https://github.com/NationalSecurityAgency/ghidra)'s, translated to Rust (`ghidra-decompiler`, Apache 2.0). Its licence and notice are in [`src/re/decompile`](src/re/decompile) and have to come with every copy of `hexed.exe`. A button in Preferences copies them.
+- The interface is built with [egui](https://github.com/emilk/egui).
+- The fonts are [Geist](https://github.com/vercel/geist-font) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), under the licences in [`assets/fonts`](assets/fonts).
