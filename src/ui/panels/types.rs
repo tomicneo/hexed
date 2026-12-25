@@ -1,6 +1,7 @@
 //! What the bytes at the cursor are: the structure around it, field by field, or the best guesses.
 use super::{common::*, insights, template};
 use crate::{
+    core::inspect,
     re::{
         links::Table,
         template::{Node, PRESETS},
@@ -674,10 +675,74 @@ pub(crate) fn spelled(types: &Types, ty: &Type, v: u64) -> Option<String> {
     }
 }
 
-/// The same for one of any size and kind, from its bytes in the order of memory.
-#[allow(dead_code, reason = "filled in by the parts")]
-pub(crate) fn spelled_bytes(_types: &Types, _f: &FieldType, _bytes: &[u8]) -> Option<String> {
-    None
+/// The same for one of any size and kind, from its bytes in the order of memory. Of a text that is all up to
+/// its end, without quotes.
+pub(crate) fn spelled_bytes(types: &Types, f: &FieldType, bytes: &[u8]) -> Option<String> {
+    let n = types.size_of(&f.0) as usize;
+    let raw = |b: &[u8]| b.iter().rev().fold(0, |v, b| v << 8 | *b as u64);
+    if n == 0 || bytes.len() != n {
+        return None;
+    }
+    if let Some((from, width)) = f.1 {
+        let v = raw(bytes.get(..n.min(8))?) >> from.min(63) & ones(width);
+        // Its sign is that of its own highest bit.
+        let v = if signed(types, &f.0) && width < 64 && width > 0 && v >> (width - 1) == 1 { v | !ones(width) } else { v };
+        return spelled(types, &f.0, if signed(types, &f.0) { v } else { v & ones(8 * n.min(8) as u8) });
+    }
+    match types.strip(&f.0) {
+        Type::Prim(Prim::Float(4)) => Some(format!("{:?}", f32::from_le_bytes(bytes.try_into().ok()?))),
+        Type::Prim(Prim::Float(8)) => Some(format!("{:?}", f64::from_le_bytes(bytes.try_into().ok()?))),
+        Type::Prim(Prim::Guid) => inspect::decode(inspect::Kind::Guid, bytes, true).map(|x| x.0),
+        Type::Prim(Prim::FileTime | Prim::UnixTime(_)) | Type::Offset(..) if n <= 8 => Some(format!("0x{:X}", raw(bytes))),
+        Type::Array(t, _) => {
+            let Type::Prim(Prim::Char(unit)) = *types.strip(t) else { return None };
+            let text = bytes.chunks_exact(unit as usize).map(raw).take_while(|c| *c != 0);
+            let text = match unit {
+                1 => String::from_utf8(text.map(|c| c as u8).collect()).ok()?,
+                2 => String::from_utf16(&text.map(|c| c as u16).collect::<Vec<_>>()).ok()?,
+                _ => text.map(|c| char::from_u32(c as u32)).collect::<Option<_>>()?,
+            };
+            // What cannot be seen in a field cannot be typed back either.
+            (!text.chars().any(char::is_control)).then_some(text)
+        }
+        _ if n <= 8 => spelled(types, &f.0, raw(bytes)),
+        _ => None,
+    }
+}
+
+/// So many bits that are all set.
+fn ones(width: u8) -> u64 {
+    if width >= 64 { u64::MAX } else { (1 << width) - 1 }
+}
+
+fn signed(types: &Types, ty: &Type) -> bool {
+    match types.strip(ty) {
+        Type::Prim(p) => matches!(p, Prim::Int(_, true) | Prim::Char(1)),
+        Type::Named(n) => types.signed(n),
+        _ => false,
+    }
+}
+
+/// The bytes of a text for an array of so many, with an end if there is room for one. What is behind that is
+/// left as it is.
+fn text(text: &str, unit: u8, room: usize) -> Result<Vec<u8>, String> {
+    let mut out: Vec<u8> = match unit {
+        1 => text.bytes().collect(),
+        2 => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        _ => text.chars().flat_map(|c| (c as u32).to_le_bytes()).collect(),
+    };
+    if out.len() > room {
+        return Err(format!("There is room for {}", plural(room as u64 / unit as u64, "letter", "letters")));
+    }
+    out.extend(std::iter::repeat_n(0, (unit as usize).min(room - out.len())));
+    Ok(out)
+}
+
+/// The bytes of a GUID in one of the ways it is written.
+fn guid(text: &str) -> Option<Vec<u8>> {
+    let digits: String = text.trim().trim_start_matches('{').trim_end_matches('}').chars().filter(|c| *c != '-').collect();
+    let v = u128::from_str_radix(&digits, 16).ok().filter(|_| digits.len() == 32)?.to_be_bytes();
+    Some([3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15].map(|i| v[i]).to_vec())
 }
 
 /// `hex`: digits that make no decimal number are hexadecimal without saying so.
@@ -691,10 +756,28 @@ fn number(s: &str, hex: bool) -> Option<i128> {
     Some(if neg { -v } else { v })
 }
 
-/// Bytes for what was typed: a number, or for enums the constants' names joined with `|`. `hex` as in
-/// `number`.
+/// Bytes for what was typed: a number, for enums the constants' names joined with `|`, or a text, which can be
+/// shorter than its array. Of a bitfield they are the bytes around it, with nothing in them but its own bits.
+/// `hex` as in `number`.
 pub(crate) fn encode(types: &Types, f: &FieldType, text: &str, little: bool, hex: bool) -> Result<Vec<u8>, String> {
     let n = types.size_of(&f.0) as usize;
+    let order = |mut b: Vec<u8>| {
+        if !little {
+            b.reverse();
+        }
+        b
+    };
+    match types.strip(&f.0) {
+        Type::Prim(Prim::Float(size)) => {
+            let typed = text.trim().replace(',', ".");
+            let bytes = if *size == 4 { typed.parse::<f32>().map(|v| v.to_le_bytes().to_vec()) } else { typed.parse::<f64>().map(|v| v.to_le_bytes().to_vec()) };
+            return bytes.map(order).map_err(|_| "Not a number".into());
+        }
+        Type::Prim(Prim::Guid) => return guid(text).ok_or_else(|| "Write it like 12345678-1234-1234-1234-123456789ABC".into()),
+        Type::Array(t, _) if let Type::Prim(Prim::Char(unit)) = *types.strip(t) => return self::text(text, unit, n),
+        _ if !(1..=8).contains(&n) => return Err("Change its fields one by one".into()),
+        _ => {}
+    }
     let words: &[(Arc<str>, u64)] = match types.strip(&f.0) {
         Type::Named(t) => match types.get(t).map(|d| &d.kind) {
             Some(Kind::Enum { values, .. }) => values,
@@ -722,21 +805,13 @@ pub(crate) fn encode(types: &Types, f: &FieldType, text: &str, little: bool, hex
         let w = word(w).ok_or_else(wrong)?;
         v = if i == 0 { w } else { v | w };
     }
-    let bits = 8 * n as u32;
-    let signed = match types.strip(&f.0) {
-        Type::Prim(p) => matches!(p, Prim::Int(_, true) | Prim::Char(1)),
-        Type::Named(n) => types.signed(n),
-        _ => false,
-    };
-    let low = if signed { -(1i128 << (bits - 1)) } else { 0 };
+    let (from, bits) = f.1.map_or((0, 8 * n as u32), |b| (b.0 as u32, (b.1 as u32).clamp(1, 8 * n as u32)));
+    let low = if signed(types, &f.0) { -(1i128 << (bits - 1)) } else { 0 };
     if v < low || v >> bits > 0 {
-        return Err(format!("Does not fit in {}", plural(n as u64, "byte", "bytes")));
+        return Err(format!("Does not fit in {}", if f.1.is_some() { plural(bits as u64, "bit", "bits") } else { plural(n as u64, "byte", "bytes") }));
     }
-    let mut b = (v as u64).to_le_bytes()[..n].to_vec();
-    if !little {
-        b.reverse();
-    }
-    Ok(b)
+    let v = (v as u64 & ones(bits as u8)).checked_shl(from).unwrap_or(0);
+    Ok(order(v.to_le_bytes()[..n].to_vec()))
 }
 
 fn value_id() -> Id {
@@ -927,6 +1002,52 @@ mod tests {
         assert_eq!(e(Type::Pointer(Box::new(Type::Prim(Prim::Void))), "0x140001000", true), Ok(vec![0, 0x10, 0, 0x40, 1, 0, 0, 0]));
         assert_eq!(e(Type::Prim(Prim::Hex(1)), "-1", true).unwrap_err(), "Does not fit in 1 byte");
         assert_eq!(e(Type::Prim(Prim::Bool(1)), "TRUE", true), Ok(vec![1]));
+    }
+
+    /// What is shown to be typed over gives the same bytes when nothing is changed.
+    #[test]
+    fn all_kinds_can_be_typed_back() {
+        let t = types();
+        let array = |unit, n| Type::Array(Box::new(Type::Prim(Prim::Char(unit))), n);
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+        let there = [
+            (Type::Prim(Prim::Float(4)), 1.5f32.to_le_bytes().to_vec(), "1.5"),
+            (Type::Prim(Prim::Float(4)), 0.1f32.to_le_bytes().to_vec(), "0.1"),
+            (Type::Prim(Prim::Float(8)), (-1e300f64).to_le_bytes().to_vec(), "-1e300"),
+            (Type::Prim(Prim::Float(4)), f32::INFINITY.to_le_bytes().to_vec(), "inf"),
+            (Type::Prim(Prim::Guid), vec![0x78, 0x56, 0x34, 0x12, 0x34, 0x12, 0x78, 0x56, 1, 2, 3, 4, 5, 6, 7, 8], "12345678-1234-5678-0102-030405060708"),
+            (Type::Prim(Prim::Int(2, true)), vec![0xFE, 0xFF], "-2"),
+            (Type::Prim(Prim::FileTime), 0x1D0_0000_0000_0000u64.to_le_bytes().to_vec(), "0x1D0000000000000"),
+            (Type::Named("ACCESS".into()), vec![2, 0], "WRITE"),
+            (array(1, 4), b"abcd".to_vec(), "abcd"),
+            (array(1, 4), b"ab\0".to_vec(), "ab"),
+            (array(2, 4), utf16("ß7\0"), "ß7"),
+        ];
+        for (ty, mut bytes, text) in there {
+            let f = (ty, None);
+            assert_eq!(encode(&t, &f, text, true, false), Ok(bytes.clone()), "{text}");
+            // What is behind the end of a text is nobody's.
+            bytes.resize(t.size_of(&f.0) as usize, 7);
+            assert_eq!(spelled_bytes(&t, &f, &bytes).as_deref(), Some(text));
+        }
+        assert_eq!(encode(&t, &(array(1, 4), None), "abcde", true, false).unwrap_err(), "There is room for 4 letters");
+        assert_eq!(encode(&t, &(array(1, 4), None), "", true, false), Ok(vec![0]));
+        assert_eq!(encode(&t, &(Type::Prim(Prim::Float(4)), None), "1,5", false, false), Ok(1.5f32.to_be_bytes().to_vec()));
+        assert_eq!(encode(&t, &(Type::Prim(Prim::Float(4)), None), "x", true, false).unwrap_err(), "Not a number");
+        assert!(encode(&t, &(Type::Prim(Prim::Guid), None), "1234", true, false).is_err() && encode(&t, &(Type::Named("OUTER".into()), None), "1", true, false).is_err());
+        assert_eq!([spelled_bytes(&t, &(array(1, 2), None), b"\n\0"), spelled_bytes(&t, &(Type::Named("OUTER".into()), None), &[0; 20]), spelled_bytes(&t, &(Type::Prim(Prim::Float(4)), None), &[0; 3])], [None, None, None]);
+    }
+
+    #[test]
+    fn bitfields_have_only_their_own_bits() {
+        let t = types();
+        let of = |ty: Prim, from, width| (Type::Prim(ty), Some((from, width)));
+        let (count, sign) = (of(Prim::Int(4, false), 3, 5), of(Prim::Int(4, true), 4, 4));
+        assert_eq!(spelled_bytes(&t, &count, &[0b1010_1111, 1, 2, 3]).as_deref(), Some("21"));
+        assert_eq!(encode(&t, &count, "21", true, false), Ok(vec![0b1010_1000, 0, 0, 0]));
+        assert_eq!(encode(&t, &count, "32", true, false).unwrap_err(), "Does not fit in 5 bits");
+        assert_eq!(spelled_bytes(&t, &sign, &[0xEF, 0, 0, 0]).as_deref(), Some("-2"));
+        assert_eq!(encode(&t, &sign, "-2", true, false), Ok(vec![0xE0, 0, 0, 0]));
     }
 
     #[test]

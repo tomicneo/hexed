@@ -277,7 +277,7 @@ const LOST: &str = "Not known as it was then";
 fn typed(types: &Types, ty: &Type) -> bool {
     (1..=8).contains(&types.size_of(ty))
         && match types.strip(ty) {
-            Type::Prim(p) => !matches!(p, Prim::Float(_) | Prim::Void | Prim::Guid),
+            Type::Prim(p) => !matches!(p, Prim::Void | Prim::Guid),
             Type::Pointer(_) => true,
             Type::Named(n) => types.get(n).is_some_and(|d| matches!(d.kind, Kind::Enum { .. })),
             _ => false,
@@ -586,7 +586,7 @@ fn value(ui: &mut Ui, at: Place, h: &Held, editing: &mut Option<(String, String)
         match cannot {
             Some(why) => actions.push(Action::Error(why.into())),
             None => {
-                let text = values::raw(doc, m, &l.thing).and_then(|v| types::spelled(types, &l.thing.ty, v)).unwrap_or_default();
+                let text = values::raw(doc, m, &l.thing).and_then(|v| types::spelled_bytes(types, &(l.thing.ty.clone(), None), v.to_le_bytes().get(..types.size_of(&l.thing.ty) as usize)?)).unwrap_or_default();
                 types::begin(ui, value_id(), &text);
                 *editing = Some((l.key.clone(), text));
             }

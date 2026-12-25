@@ -1,20 +1,43 @@
 //! Where every change of a class is made: on the text as it is now, all of it or nothing.
 use super::{
     home,
-    model::{Act, Home},
+    model::{Act, Choice, For, Home},
     objects, subject,
 };
 use crate::{
-    dbg::Breakpoint,
+    core::{
+        ask::{Func, Scope, Value},
+        jobs::{Job, Poll},
+    },
+    dbg::{Breakpoint, Place, moment::When},
     re::{
         decompile::Storage,
-        know::{Loose, Object, Project},
-        source::amend::{self, Amended, Refusal, Yours},
+        know::{Loose, LooseKind, Object, Project},
+        source::amend::{self, Amended, Expect, Op, Over, Refusal, Yours},
+        sym::derive::live_rtti,
+        types::{Kind, Types, parse},
     },
-    ui::{app::App, doc::Doc},
+    ui::{
+        app::App,
+        chrome::Offer,
+        doc::{Action, Doc},
+        panes::View,
+        session::Asking,
+        source::Of,
+    },
 };
 use eframe::egui::Context;
-use std::{collections::VecDeque, ops::Range};
+use std::{collections::VecDeque, ops::Range, sync::Arc};
+
+mod value;
+
+/// From so many bytes of text on, for a class of so many parts and for so many operations at once, a change is
+/// worked out in the background. Everything smaller is there in the frame it was asked for.
+pub const INLINE: usize = 256 << 10;
+const PARTS: usize = 2000;
+const OPS: usize = 500;
+/// How often it is begun anew because the text has changed meanwhile.
+const TRIES: u8 = 3;
 
 /// The most objects that can be open.
 const TABS: usize = 64;
@@ -74,9 +97,34 @@ pub struct History {
     pub undone: Vec<Step>,
     /// The last step is typing in the text of this one, at that time.
     typed: Option<(Home, f64)>,
+    /// What was asked for while a change is worked out, in that order. The first one is that change.
+    waiting: VecDeque<Waiting>,
+    job: Option<Job<(String, Result<Made, Refusal>)>>,
+    /// Values that nobody has seen to be there yet.
+    written: Vec<value::Written>,
+    files: value::Files,
+    /// Process, stop and objects that `Live::place` knows of.
+    placed: Option<(u32, u64, Vec<Object>)>,
+}
+
+struct Waiting {
+    doc: u64,
+    act: Act,
+    tries: u8,
 }
 
 impl History {
+    /// Whether a change is still being worked out.
+    pub fn busy(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// The same for people, such as "Changing Player".
+    pub fn changing(&self) -> Option<String> {
+        let first = self.waiting.front()?;
+        Some(about(&first.act).map_or("Changing your types".into(), |n| format!("Changing {n}")))
+    }
+
     pub fn record(&mut self, step: Step) {
         self.undone.clear();
         self.typed = None;
@@ -110,29 +158,224 @@ pub struct Planned {
     pub said: String,
 }
 
+/// A change of the text that is worked out.
+#[derive(Clone)]
+struct Made {
+    yours: Yours,
+    /// The class that is new.
+    name: String,
+    said: String,
+}
+
+/// The class an act is about.
+fn about(act: &Act) -> Option<&str> {
+    match act {
+        Act::Change { class, .. } | Act::RemoveClass(class) | Act::Duplicate(class) | Act::RenameClass { old: class, .. } => Some(class),
+        Act::Create { name, .. } => Some(name).filter(|n| !n.is_empty()).map(|n| &**n),
+        _ => None,
+    }
+}
+
 /// Do something on the subject, or on the document that the act names. Actions of a message arrive with
 /// the active document, so nobody else can say which one is meant.
 pub fn act(app: &mut App, ctx: &Context, act: Act) {
-    let doc = if let Act::Append { doc: Some(id), .. } = act { Some(id) } else { subject(app) };
-    let Some(doc) = doc else { return app.say(ctx, "Open a file or start a program first", true) };
-    let p = match planned(app, doc, &act) {
-        Ok(p) => p,
-        Err(why) => return app.say(ctx, why, true),
+    app.classes.pane.choice = None;
+    let doc = match &act {
+        Act::Append { doc: Some(id), .. } => Some(*id),
+        Act::Write(p) => Some(p.doc),
+        _ => subject(app),
     };
+    let Some(doc) = doc else { return app.say(ctx, "Open a file or start a program first", true) };
+    // One after the other, as they were asked for.
+    if app.classes.history.busy() || heavy(app, doc, &act) {
+        app.classes.history.waiting.push_back(Waiting { doc, act, tries: 0 });
+        return go_on(app, ctx);
+    }
+    at_once(app, ctx, doc, act);
+}
+
+fn at_once(app: &mut App, ctx: &Context, doc: u64, act: Act) {
+    match &act {
+        Act::Undo | Act::Redo => turn(app, ctx, act == Act::Redo),
+        Act::Write(p) => {
+            if let Err(why) = value::write(app, ctx, p) {
+                app.say(ctx, why, true);
+            }
+        }
+        Act::Open { .. } | Act::Object { .. } => match planned(app, doc, &act) {
+            Ok(p) => carry(app, ctx, doc, &act, p, None),
+            Err(why) => app.say(ctx, why, true),
+        },
+        _ => {
+            let made = read(app, doc).ok_or_else(gone).and_then(|y| edited(&y, &act, &called(app, doc, &act)));
+            finish(app, ctx, doc, &act, made);
+        }
+    }
+}
+
+fn gone() -> Refusal {
+    Refusal::Said("The file was closed".into())
+}
+
+/// Whether an act is too much for one frame.
+fn heavy(app: &App, doc: u64, act: &Act) -> bool {
+    if matches!(act, Act::Open { .. } | Act::Object { .. } | Act::Write(_) | Act::Undo | Act::Redo) {
+        return false;
+    }
+    let Some(d) = app.docs.iter().find(|d| d.id == doc) else { return false };
+    let many = match act {
+        Act::Change { ops, .. } | Act::Create { then: ops, .. } => ops.iter().map(|o| if let Op::Fields(all) = o { all.len() } else { 1 }).sum::<usize>() > OPS,
+        Act::Append { text, .. } => text.len() > INLINE,
+        _ => false,
+    };
+    let long = || home(app, doc).and_then(|h| app.project_at(&h).map(|p| p.source.len() >= INLINE)).unwrap_or(false);
+    let parts = |n: &str| match d.know.types.get(n).map(|d| &d.kind) {
+        Some(Kind::Struct(fields) | Kind::Union(fields)) => {
+            let mut end = 0;
+            let gaps = fields.iter().filter(|f| std::mem::replace(&mut end, f.offset as u64 + d.know.types.size_of(&f.ty)) < f.offset as u64).count();
+            fields.len() + gaps
+        }
+        _ => 0,
+    };
+    many || long() || about(act).is_some_and(|n| parts(n) > PARTS)
+}
+
+/// Work through what waits.
+fn go_on(app: &mut App, ctx: &Context) {
+    while let Some(first) = app.classes.history.waiting.front() {
+        let (doc, tries, act) = (first.doc, first.tries, first.act.clone());
+        let source = |app: &App| home(app, doc).and_then(|h| app.project_at(&h).map(|p| p.source.clone()));
+        let made = match app.classes.history.job.take() {
+            None if heavy(app, doc, &act) => {
+                let d = app.docs.iter().find(|d| d.id == doc);
+                let (Some(source), Some(d)) = (source(app), d) else {
+                    app.classes.history.waiting.pop_front();
+                    app.say(ctx, gone().to_string(), true);
+                    continue;
+                };
+                let (others, ptr, name) = (amend::others(&d.know.types), d.know.types.ptr(), called(app, doc, &act));
+                app.classes.history.job = Some(Job::spawn(Doc::wake(ctx), move |_| {
+                    let made = edited(&Yours::read(&source, &others, ptr), &act, &name);
+                    (source, made)
+                }));
+                return;
+            }
+            None => None,
+            Some(job) => match job.poll() {
+                Poll::Pending => {
+                    app.classes.history.job = Some(job);
+                    return;
+                }
+                Poll::Ready((from, made)) if source(app).as_ref() == Some(&from) => Some(made),
+                Poll::Ready(_) if tries < TRIES && source(app).is_some() => {
+                    app.classes.history.waiting[0].tries += 1;
+                    continue;
+                }
+                Poll::Ready(_) => Some(Err(if source(app).is_some() { Refusal::Stale } else { gone() })),
+                Poll::Failed => Some(Err(Refusal::Said("That could not be worked out. Nothing was changed".into()))),
+            },
+        };
+        app.classes.history.waiting.pop_front();
+        match made {
+            Some(made) => finish(app, ctx, doc, &act, made),
+            None => at_once(app, ctx, doc, act),
+        }
+    }
+}
+
+fn finish(app: &mut App, ctx: &Context, doc: u64, act: &Act, made: Result<Made, Refusal>) {
+    let made = made.and_then(|m| Ok((whole(app, doc, act, &m)?, m)));
+    match made {
+        Ok((p, m)) => carry(app, ctx, doc, act, p, Some(m.yours)),
+        Err(no) => refused(app, ctx, act, &no),
+    }
+}
+
+fn carry(app: &mut App, ctx: &Context, doc: u64, act: &Act, p: Planned, yours: Option<Yours>) {
+    let before = shown(app, doc);
     if !app.edit_classes(ctx, &p.touched, false) {
         return app.say(ctx, Refusal::Stale.to_string(), true);
     }
+    let Some(home) = home(app, doc) else { return };
+    if let Some((y, d)) = yours.zip(app.docs.iter().find(|d| d.id == doc)) {
+        app.classes.pane.yours = Some(((home.clone(), d.revision), Arc::new(y)));
+    }
     // Opening and closing tabs changes nothing of the classes.
-    if !p.touched.is_empty() && !matches!(act, Act::Open { .. } | Act::Object { .. }) {
+    let step = match act {
+        Act::Open { .. } => false,
+        Act::Object { was, now, .. } => now.as_ref().is_some_and(|now| Object { pid: was.pid, ..now.clone() } != *was),
+        _ => !p.touched.is_empty(),
+    };
+    if step {
         app.classes.history.record(Step::Said(p.touched));
     }
-    if let Act::Open { at, .. } = &act
-        && let Some((home, n)) = tab(app, doc, at)
-    {
-        app.classes.pane.tab.insert(home, n);
+    let pane = &mut app.classes.pane;
+    match act {
+        Act::Object { n, now: None, .. } => {
+            let tab = pane.tab.entry(home).or_default();
+            if *tab > *n {
+                *tab -= 1;
+            }
+        }
+        Act::Open { at, .. } => {
+            if let Some((home, n)) = tab(app, doc, at) {
+                let after = app.project_at(&home).and_then(|p| p.objects.get(n).cloned());
+                let pane = &mut app.classes.pane;
+                pane.tab.insert(home, n);
+                if let Some(before) = before.filter(|b| after.is_none_or(|a| a.at != b.at)) {
+                    pane.back.push(before);
+                    pane.forward.clear();
+                }
+            }
+        }
+        _ => {}
     }
     if !p.said.is_empty() {
         app.say(ctx, p.said, false);
+    }
+}
+
+/// The object whose tab is in front.
+pub(super) fn shown(app: &App, doc: u64) -> Option<Object> {
+    let home = home(app, doc)?;
+    let n = app.classes.pane.tab.get(&home).copied().unwrap_or(0);
+    let p = app.project_at(&home)?;
+    p.objects.get(n).or(p.objects.last()).cloned()
+}
+
+/// Say why not, with what can be done about it.
+fn refused(app: &mut App, ctx: &Context, act: &Act, no: &Refusal) {
+    let text = no.to_string();
+    if let (Refusal::Covers { .. }, Act::Change { class, ops, expect, say }) = (no, act)
+        && ops.iter().any(|o| matches!(o, Op::Type { over: Over::Refuse, .. }))
+    {
+        let with = |to: Over| {
+            let ops = ops.iter().map(|o| if let Op::Type { at, ty, over: Over::Refuse } = o { Op::Type { at: at.clone(), ty: ty.clone(), over: to } } else { o.clone() }).collect();
+            Act::Change { class: class.clone(), ops, expect: expect.clone(), say }
+        };
+        app.classes.pane.choice = Some(Choice { text, ways: vec![("Cover it", with(Over::Cover)), ("Move the rest", with(Over::Shift))] });
+        return ctx.request_repaint();
+    }
+    if !by_hand(no) {
+        return app.say(ctx, text, true);
+    }
+    app.offer(ctx, text, Some(Offer { label: "Show the text", actions: vec![about(act).map_or(Action::Reveal(View::Types), |n| Action::Definition(Of::Type(n.into())))] }));
+}
+
+/// Whether the way on is to change the text by hand.
+fn by_hand(no: &Refusal) -> bool {
+    let text = no.to_string();
+    matches!(no, Refusal::Locked(_)) || ["in the text", "in its text", "would move other fields"].iter().any(|t| text.contains(t))
+}
+
+/// Whether there is anything wrong with a change that only another word would put right. Of all else `act`
+/// says it, with what can be done about it. Nor is anything said of a change that takes longer than a frame.
+pub(super) fn trial(app: &App, act: &Act) -> Result<(), String> {
+    let Some(doc) = subject(app).filter(|d| !app.classes.history.busy() && !heavy(app, *d, act)) else { return Ok(()) };
+    let made = read(app, doc).ok_or_else(gone).and_then(|y| edited(&y, act, &called(app, doc, act)));
+    match made.and_then(|m| whole(app, doc, act, &m)) {
+        Err(no) if !by_hand(&no) && !matches!(no, Refusal::Covers { .. } | Refusal::Stale) => Err(no.to_string()),
+        _ => Ok(()),
     }
 }
 
@@ -143,15 +386,21 @@ fn tab(app: &App, doc: u64, at: &str) -> Option<(Home, usize)> {
     Some((home, n))
 }
 
+/// What the user wrote for a document, read already if that was needed before.
+pub(super) fn read(app: &App, doc: u64) -> Option<Arc<Yours>> {
+    let d = app.docs.iter().find(|d| d.id == doc)?;
+    let home = home(app, doc)?;
+    let p = app.project_at(&home)?;
+    let known = app.classes.pane.yours.as_ref().filter(|(key, y)| key.0 == home && key.1 == d.revision && **y.source() == *p.source);
+    Some(known.map_or_else(|| Arc::new(Yours::read(&p.source, &amend::others(&d.know.types), d.know.types.ptr())), |k| k.1.clone()))
+}
+
 /// What an act would change, without doing it: for the assistant and for previews. No side effects.
 pub fn planned(app: &App, doc: u64, act: &Act) -> Result<Planned, String> {
-    let gone = || "The file was closed".to_string();
-    let d = app.docs.iter().find(|d| d.id == doc).ok_or_else(gone)?;
-    let home = home(app, doc).ok_or_else(gone)?;
-    let p = app.project_at(&home).ok_or_else(gone)?;
+    let d = app.docs.iter().find(|d| d.id == doc).ok_or_else(|| gone().to_string())?;
+    let home = home(app, doc).ok_or_else(|| gone().to_string())?;
+    let p = app.project_at(&home).ok_or_else(|| gone().to_string())?;
     match act {
-        Act::Append { text, .. } => changed(d, home, &p, "", |y| amend::append(y, text)),
-        Act::Change { class, ops, expect, say } => changed(d, home, &p, say, |y| amend::amend(y, class, ops, expect)),
         Act::Open { at, ty } => {
             let o = Object { ty: ty.clone(), ..objects::lasting(app, d, at)? };
             let touched = match p.objects.iter().find(|x| x.at == o.at) {
@@ -170,18 +419,421 @@ pub fn planned(app: &App, doc: u64, act: &Act) -> Result<Planned, String> {
             if p.objects.get(*n) != Some(was) {
                 return Err(Refusal::Stale.to_string());
             }
-            Ok(Planned { touched: vec![(home, Touched::Object(Some(was.clone()), now.clone()))], said: String::new() })
+            let mut touched = vec![(home, Touched::Object(Some(was.clone()), now.clone()))];
+            if let Some(now) = now.as_ref().filter(|now| now.ty != was.ty && now.at == was.at) {
+                touched.extend(mark(app, d, now, &was.ty, &d.know.types));
+            }
+            Ok(Planned { touched, said: String::new() })
         }
-        Act::Undo | Act::Redo => Err("Nothing to undo here".into()),
-        Act::Create { .. } | Act::RenameClass { .. } | Act::RemoveClass(_) | Act::Duplicate(_) | Act::Write(_) => Err("Not there yet".into()),
+        Act::Write(p) => value::possible(app, p).map(|_| Planned { touched: vec![], said: String::new() }),
+        Act::Undo | Act::Redo => {
+            let h = &app.classes.history;
+            match if *act == Act::Undo { h.done.back() } else { h.undone.last() } {
+                Some(Step::Said(all)) => Ok(Planned { touched: all.clone(), said: String::new() }),
+                Some(_) => Ok(Planned { touched: vec![], said: String::new() }),
+                None => Err(nothing(*act == Act::Redo).into()),
+            }
+        }
+        _ => {
+            let y = read(app, doc).ok_or_else(|| gone().to_string())?;
+            edited(&y, act, &called(app, doc, act)).and_then(|m| whole(app, doc, act, &m)).map_err(|e| e.to_string())
+        }
     }
 }
 
-/// The text of a home with one change made to it.
-fn changed(d: &Doc, home: Home, p: &Project, said: &str, change: impl FnOnce(&Yours) -> Result<Amended, Refusal>) -> Result<Planned, String> {
-    let types = &d.know.types;
-    let new = change(&Yours::read(&p.source, &amend::others(types), types.ptr())).map_err(|e| e.to_string())?.new;
-    Ok(Planned { touched: vec![(home, Touched::Source(p.source.clone(), new.source().to_string()))], said: said.into() })
+// ---- In the text
+
+/// Make a change in the text of the user. It asks nobody else, so it can be done anywhere. `called` is how a
+/// class without a name is best called.
+fn edited(y: &Yours, act: &Act, called: &str) -> Result<Made, Refusal> {
+    let plain = |a: Amended, said: String| Made { yours: a.new, name: String::new(), said };
+    match act {
+        Act::Append { text, .. } => amend::append(y, text).map(|a| plain(a, String::new())),
+        Act::Change { class, ops, expect, say } => {
+            let before = y.class(class)?.size;
+            let a = amend::amend(y, class, ops, expect)?;
+            let said = if a.size == before { say.to_string() } else { grown(class, before, &a) };
+            Ok(plain(a, said))
+        }
+        Act::Create { name, size, to, then } => {
+            let name = if name.trim().is_empty() { amend::free_name(y, if called.is_empty() { "Class_1" } else { called }) } else { name.trim().to_string() };
+            let mut a = amend::create(y, &name, *size)?;
+            if !then.is_empty() {
+                a = amend::amend(&a.new, &name, then, &Expect::default())?;
+            }
+            if let For::Pointer { class, at } = to {
+                a = amend::amend(&a.new, class, &[Op::Type { at: at.clone(), ty: format!("{name} *"), over: Over::Refuse }], &Expect::default())?;
+            }
+            let said = if *to == For::Nobody { format!("{name} is one of your types now") } else { String::new() };
+            Ok(Made { name, ..plain(a, said) })
+        }
+        Act::RenameClass { old, new } => amend::rename(y, old, new.trim()).map(|a| plain(a, String::new())),
+        Act::RemoveClass(class) => amend::remove(y, class).map(|a| {
+            let said = match &a.also[..] {
+                [] => format!("{class} is removed"),
+                [one] => format!("{class} is removed. {one} still points to it"),
+                more => format!("{class} is removed. {} classes still point to it", more.len()),
+            };
+            plain(a, said)
+        }),
+        Act::Duplicate(class) => {
+            let (a, name) = copied(y, class)?;
+            let said = format!("{name} is a copy of {class}");
+            Ok(Made { name, ..plain(a, said) })
+        }
+        _ => Err(Refusal::Said("That is no change of the text".into())),
+    }
+}
+
+/// How large a class is now, and who else is of another size for it.
+fn grown(class: &str, before: u32, a: &Amended) -> String {
+    let what = if a.size > before { "grew" } else { "shrank" };
+    let also = match &a.also[..] {
+        [] => String::new(),
+        [one] => format!(". {one} holds it and {what} too"),
+        [one, two] => format!(". {one} and {two} hold it and {what} too"),
+        more => format!(". {} classes hold it and {what} too", more.len()),
+    };
+    format!("{class} is 0x{:X} bytes now{also}", a.size)
+}
+
+/// Another class with the same fields. Its text is that of the first one, comments and all, and nothing is
+/// taken for granted: only if it is read as the same it is one.
+fn copied(y: &Yours, class: &str) -> Result<(Amended, String), Refusal> {
+    let c = y.class(class)?;
+    let cannot = || Refusal::Said(format!("Copy {class} in the text. It is written in a way of its own"));
+    let text = &y.source()[c.range.clone()];
+    let (open, shut) = text.find('{').zip(text.rfind('}')).filter(|(a, b)| a < b).ok_or_else(cannot)?;
+    let (head, body) = (&text[..open], &text[open..=shut]);
+    // What it is derived from stands behind a colon that is not one of two.
+    let bases = head.replace("::", "  ").rfind(':').map_or("", |i| head[i..].trim_end());
+    let name = amend::free_name(y, class);
+    let kind = if c.union { "union" } else { "struct" };
+    let written = |align: String| if bases.is_empty() { format!("typedef {kind} {align}{name} {body} {name};") } else { format!("{kind} {align}{name} {bases} {body};") };
+    let packed = |n: u32| format!("#pragma pack(push, {n})\n{}\n#pragma pack(pop)", written(String::new()));
+    let alike = |a: &Amended| {
+        let layout = |y: &Yours, n: &str| y.class(n).map(|c| (c.size, c.align, c.pieces.iter().map(|p| (p.what, p.offset, p.size, p.bits, p.name.clone())).collect::<Vec<_>>()));
+        layout(&a.new, &name).is_ok_and(|b| Ok(b) == layout(y, class))
+    };
+    let ways = [written(String::new()), packed(1), packed(2), packed(4), packed(8), written(format!("__declspec(align({})) ", c.align))];
+    ways.iter().filter_map(|t| amend::append(y, t).ok()).find(alike).map(|a| (a, name.clone())).ok_or_else(cannot)
+}
+
+// ---- What goes with it
+
+/// Everything that a change of the text leads to.
+fn whole(app: &App, doc: u64, act: &Act, m: &Made) -> Result<Planned, Refusal> {
+    let d = app.docs.iter().find(|d| d.id == doc).ok_or_else(gone)?;
+    let home = home(app, doc).ok_or_else(gone)?;
+    let p = app.project_at(&home).ok_or_else(gone)?;
+    let mut touched = vec![];
+    if *p.source != **m.yours.source() {
+        touched.push((home.clone(), Touched::Source(p.source.clone(), m.yours.source().to_string())));
+    }
+    match act {
+        Act::Create { to: For::Object(at), .. } => {
+            let o = objects::lasting(app, d, at).map_err(Refusal::Said)?;
+            let was = p.objects.iter().find(|x| x.at == o.at || x.at == *at);
+            if was.is_none() && p.objects.len() >= TABS {
+                return Err(Refusal::Said(format!("{TABS} objects are open. Close one first")));
+            }
+            let now = Object { ty: m.name.clone(), ..was.cloned().unwrap_or(o) };
+            touched.extend(mark(app, d, &now, was.map_or("", |w| &w.ty), m.yours.types()));
+            touched.push((home, Touched::Object(was.cloned(), Some(now))));
+        }
+        Act::RenameClass { old, new } if old != new.trim() => {
+            for (at, p) in everywhere(app, d, &home, old) {
+                touched.extend(renamed(&p, old, new.trim()).into_iter().map(|t| (at.clone(), t)));
+            }
+            touched.extend(points(app).into_iter().filter_map(|b| {
+                let now = in_point(&b, old, new.trim());
+                (now != b).then(|| (home.clone(), Touched::Point(b, now)))
+            }));
+        }
+        Act::RemoveClass(class) => {
+            // Any other name will do to see who speaks of it.
+            let speaks = |ty: &str| amend::renamed(ty, class, "hexed_gone") != ty;
+            for o in p.objects.iter().filter(|o| speaks(&o.ty)) {
+                touched.push((home.clone(), Touched::Object(Some(o.clone()), Some(Object { ty: String::new(), ..o.clone() }))));
+            }
+            for (at, p) in everywhere(app, d, &home, class) {
+                touched.extend(p.types.iter().filter(|t| t.1.0 == *class).map(|(o, t)| (at.clone(), Touched::Type(*o, Some(t.clone()), None))));
+            }
+        }
+        _ => {}
+    }
+    Ok(Planned { touched, said: m.said.clone() })
+}
+
+/// The projects whose types are those of this home: its own, that of memory without a file, and those of the
+/// other modules, unless they say for themselves what that name is.
+fn everywhere(app: &App, d: &Doc, home: &Home, class: &str) -> Vec<(Home, Project)> {
+    let mut out: Vec<_> = app.project_at(home).map(|p| (home.clone(), p.into_owned())).into_iter().collect();
+    let (Some(_), Home::File(main), Some(view)) = (&d.live, home, app.debug.view()) else { return out };
+    let own = Home::Own(d.id);
+    out.extend(app.project_at(&own).map(|p| (own, p.into_owned())));
+    for m in view.modules.iter().filter(|m| m.path != *main && !m.path.as_os_str().is_empty()) {
+        let Some(p) = app.project_of(&m.path).filter(|p| !p.is_empty()) else { continue };
+        let types = &d.know.types;
+        let declares = p.source.contains(class) && Yours::read(&p.source, &amend::others(types), types.ptr()).names().any(|n| n == class);
+        if !declares {
+            out.push((Home::File(m.path.clone()), p.clone()));
+        }
+    }
+    out
+}
+
+/// What a project says about a class, under its other name. Without the source, which is amended.
+fn renamed(p: &Project, old: &str, new: &str) -> Vec<Touched> {
+    let ty = |t: &str| amend::renamed(t, old, new);
+    let mut out = vec![];
+    out.extend(p.types.iter().map(|(at, t)| Touched::Type(*at, Some(t.clone()), Some((ty(&t.0), t.1.clone())))));
+    out.extend(p.holds.iter().map(|(at, all)| Touched::Hold(*at, all.clone(), all.iter().map(|(r, t)| (r.clone(), ty(t))).collect())));
+    out.extend(p.slots.iter().map(|(at, t)| Touched::Slot(*at, t.clone(), (t.0.clone(), ty(&t.1)))));
+    out.extend(p.vars.iter().map(|(at, all)| Touched::Var(*at, all.clone(), all.iter().map(|(s, n, t)| (s.clone(), n.clone(), ty(t))).collect())));
+    out.extend(p.protos.iter().map(|(at, t)| Touched::Proto(*at, t.clone(), in_proto(t, old, new))));
+    out.extend(p.objects.iter().map(|o| Touched::Object(Some(o.clone()), Some(Object { ty: ty(&o.ty), at: amend::renamed_ask(&o.at, old, new), ..o.clone() }))));
+    // One line for the type and one for the name.
+    let loose = |l: &Loose| Loose { text: l.text.split_once('\n').map_or_else(|| ty(&l.text), |(t, n)| format!("{}\n{n}", ty(t))), ..l.clone() };
+    out.extend(p.loose.iter().filter(|l| l.kind == LooseKind::Type).map(|l| Touched::Loose(l.clone(), loose(l))));
+    out.extend(p.kept.iter().map(|k| Touched::Kept(k.clone(), amend::renamed_ask(k, old, new))));
+    out.retain(|t| match t {
+        Touched::Type(_, a, b) => a != b,
+        Touched::Hold(_, a, b) => a != b,
+        Touched::Slot(_, a, b) => a != b,
+        Touched::Var(_, a, b) => a != b,
+        Touched::Proto(_, a, b) => a != b,
+        Touched::Object(a, b) => a != b,
+        Touched::Loose(a, b) => a != b,
+        Touched::Kept(a, b) => a != b,
+        _ => false,
+    });
+    out
+}
+
+/// In `int hurt(Player *who, int by)` only types are meant, and neither the function nor what it takes is
+/// called after one.
+fn in_proto(proto: &str, old: &str, new: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == ':';
+    // Without its last word, unless that is all there is.
+    let but_name = |t: &str| {
+        let end = t.trim_end().len();
+        let from = t[..end].rfind(|c| !word(c)).map_or(0, |i| i + t[i..].chars().next().map_or(1, char::len_utf8));
+        if t[..from].trim().is_empty() || from == end { amend::renamed(t, old, new) } else { format!("{}{}", amend::renamed(&t[..from], old, new), &t[from..]) }
+    };
+    let Some((head, rest)) = proto.split_once('(') else { return but_name(proto) };
+    let mut out = but_name(head) + "(";
+    let (mut from, mut depth) = (0, 0i32);
+    for (i, c) in rest.char_indices() {
+        if depth == 0 && matches!(c, ',' | ')') {
+            out += &but_name(&rest[from..i]);
+            out.push(c);
+            from = i + 1;
+        }
+        depth += matches!(c, '(' | '[' | '<') as i32 - matches!(c, ')' | ']' | '>') as i32;
+        if depth < 0 {
+            break;
+        }
+    }
+    out + &rest[from..]
+}
+
+/// The user's breakpoints in the list that counts.
+fn points(app: &App) -> Vec<Breakpoint> {
+    match app.debug.view().filter(|v| v.alive()) {
+        Some(v) => v.breakpoints.iter().map(|b| b.spec.clone()).filter(|b| !b.quiet).collect(),
+        None => app.debug.breakpoints.iter().filter(|b| !b.quiet).cloned().collect(),
+    }
+}
+
+fn in_point(b: &Breakpoint, old: &str, new: &str) -> Breakpoint {
+    let ask = |t: &str| amend::renamed_ask(t, old, new);
+    let place = if let Place::Path(p) = &b.place { Place::Path(ask(p)) } else { b.place.clone() };
+    Breakpoint { place, condition: ask(&b.condition), log: in_braces(&b.log, &ask), ..b.clone() }
+}
+
+/// Change the questions in the text of a log, which stand in braces. `{{` is one brace of the text.
+fn in_braces(text: &str, change: &dyn Fn(&str) -> String) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(i) = rest.find('{') {
+        out += &rest[..=i];
+        rest = &rest[i + 1..];
+        if let Some(more) = rest.strip_prefix('{') {
+            out.push('{');
+            rest = more;
+            continue;
+        }
+        let end = rest.find('}').unwrap_or(rest.len());
+        out += &change(&rest[..end]);
+        rest = &rest[end..];
+    }
+    out + rest
+}
+
+// ---- Where objects are
+
+/// The address that an expression leads to now.
+pub(super) fn address(app: &App, d: &Doc, at: &str) -> Option<u64> {
+    let look = app.debug.look();
+    let asking = Asking::new(d, &look);
+    number(asking.value(&asking.read(at).ok()?).ok()?)
+}
+
+fn number(v: Value) -> Option<u64> {
+    if let Value::Number { v, .. } = v { u64::try_from(v).ok() } else { None }
+}
+
+/// The address, if that is the same in every run: it takes neither a register nor memory to find it.
+fn fixed(app: &App, d: &Doc, at: &str) -> Option<u64> {
+    struct Bare<'a>(&'a dyn Scope);
+    impl Scope for Bare<'_> {
+        fn name(&self, name: &str) -> Option<Value> {
+            // Modules are all that keeps its name.
+            name.contains('.').then(|| self.0.name(name)).flatten()
+        }
+        fn read(&self, _: u64, _: &mut [u8]) -> usize {
+            0
+        }
+        fn call(&self, _: &Func, _: &Value) -> Option<Value> {
+            None
+        }
+    }
+    let look = app.debug.look();
+    let asking = Asking::new(d, &look);
+    let ask = asking.read(at).ok()?;
+    number(ask.value(&Bare(&asking.here())).ok()?)
+}
+
+/// Say of the bytes of an object what they are now, in the file that has them. Nothing for the heap and for what
+/// starts as zero, which `Live::place` shows, and nothing where somebody has said something else.
+fn mark(app: &App, d: &Doc, o: &Object, was: &str, types: &Types) -> Option<(Home, Touched)> {
+    let va = fixed(app, d, &o.at)?;
+    let (home, offset, here) = match &d.live {
+        None => {
+            let image = d.image.as_ref()?;
+            let offset = image.va_to_offset(va.wrapping_sub(app.debug.look().on(d).slide))?;
+            (Home::Doc(d.id), offset, offset)
+        }
+        Some(l) => {
+            let view = app.debug.view()?;
+            let (m, file) = l.files(&view).find(|(m, _)| (m.base..m.base + m.size).contains(&va) && !m.path.as_os_str().is_empty())?;
+            let in_file = va - m.base + file.image.base;
+            // Code is often unpacked, and then the file has something else there.
+            if file.image.section_of(in_file).is_none_or(|s| s.exec) {
+                return None;
+            }
+            (Home::File(m.path.clone()), file.image.va_to_offset(in_file)?, l.layout.offset(va)?)
+        }
+    };
+    let old = app.project_at(&home)?.types.get(&offset).cloned();
+    if old.as_ref().is_some_and(|(ty, _)| !ty.is_empty() && ty != was) {
+        return None;
+    }
+    let new = (!o.ty.is_empty()).then(|| (o.ty.clone(), if o.name.is_empty() { old.as_ref().map_or(String::new(), |t| t.1.clone()) } else { o.name.clone() }));
+    if new.is_some() {
+        // One that cuts across another would be dropped without a word.
+        let range = here..here + types.size_of(&parse::expr(&o.ty, types).ok()?);
+        let crosses = |r: &Range<u64>| r.start < range.end && range.start < r.end && !(r.start <= range.start && range.end <= r.end) && !(range.start <= r.start && r.end <= range.end);
+        if d.know.marks.all().iter().any(|m| crosses(&m.range)) {
+            return None;
+        }
+    }
+    (new != old).then_some((home, Touched::Type(offset, old, new)))
+}
+
+/// What the object is called that a new class is made for, if the table it begins with says so.
+fn called(app: &App, doc: u64, act: &Act) -> String {
+    let Act::Create { name, to, .. } = act else { return String::new() };
+    let named = || {
+        let d = app.docs.iter().find(|d| d.id == doc).filter(|_| name.trim().is_empty())?;
+        let look = app.debug.look();
+        let asking = Asking::new(d, &look);
+        let read = |va: u64, out: &mut [u8]| asking.here().read(va, out);
+        let ptr = d.know.types.ptr();
+        let pointer = |va: u64| {
+            let mut b = [0; 8];
+            (read(va, &mut b[..ptr as usize]) == ptr as usize).then(|| u64::from_le_bytes(b))
+        };
+        let start = match to {
+            For::Nobody => return None,
+            For::Object(at) => address(app, d, at)?,
+            For::Pointer { class, at } => {
+                let o = shown(app, doc).filter(|o| o.ty == *class)?;
+                pointer(address(app, d, &o.at)?.wrapping_add(at.offset as u64))?
+            }
+        };
+        let table = pointer(start)?;
+        let ev = look.on(d);
+        let said = d.image.as_ref().and_then(|i| i.name_at(table.wrapping_sub(ev.slide))).and_then(|n| {
+            let n = n.replace(['`', '\''], "");
+            Some(n.strip_suffix("vftable").or(n.strip_suffix("vtable"))?.strip_suffix("::")?.to_string())
+        });
+        said.or_else(|| {
+            let m = ev.modules.iter().find(|m| (m.base..m.base + m.size).contains(&table))?;
+            live_rtti::class(&read, table, m.base, m.size, ptr)
+        })
+    };
+    named().map(|n| amend::c_name(&n)).unwrap_or_default()
+}
+
+/// Show in the bytes what the objects are that no file has, or that only a chain of pointers leads to.
+fn place(app: &mut App, ctx: &Context) {
+    let Some(view) = app.debug.view().filter(|v| v.stopped()) else { return };
+    let Some(i) = app.docs.iter().position(|d| Some(d.id) == app.debug.memory_doc).filter(|_| app.debug.past.when == When::Now) else { return };
+    let d = &app.docs[i];
+    let Some(p) = home(app, d.id).and_then(|h| app.project_at(&h)) else { return };
+    if app.classes.history.placed.as_ref().is_some_and(|(pid, stop, all)| (*pid, *stop) == (view.pid, view.stop) && *all == p.objects) {
+        return;
+    }
+    let mut all: Vec<_> = p.objects.iter().filter(|o| !o.ty.is_empty() && o.pid.is_none_or(|p| p == view.pid)).filter_map(|o| Some((address(app, d, &o.at)?, o.ty.clone(), o.name.clone()))).collect();
+    all.sort();
+    all.dedup_by_key(|o| o.0);
+    let key = (view.pid, view.stop, p.objects.clone());
+    app.classes.history.placed = Some(key);
+    if app.docs[i].live.as_mut().is_some_and(|l| l.place(all)) {
+        app.copy_corrections(ctx, true);
+    }
+}
+
+// ---- Back and forth
+
+fn nothing(redo: bool) -> &'static str {
+    if redo { "Nothing to redo here" } else { "Nothing to undo here" }
+}
+
+/// Undo the last step, or do the one again that was undone last.
+fn turn(app: &mut App, ctx: &Context, redo: bool) {
+    const ELSE: &str = "It was changed elsewhere since";
+    let h = &app.classes.history;
+    let Some(step) = (if redo { h.undone.last() } else { h.done.back() }).cloned() else { return app.say(ctx, nothing(redo), true) };
+    // `true`: nothing can ever come of it again.
+    let done = match &step {
+        Step::Said(all) if app.edit_classes(ctx, all, !redo) => Ok(()),
+        Step::Said(all) => {
+            let lost = all.iter().any(|(h, _)| app.project_at(h).is_none());
+            Err(if lost { (gone().to_string(), true) } else { (ELSE.into(), false) })
+        }
+        Step::Bytes { pid, va, was, is } => {
+            let (from, to) = if redo { (was, is) } else { (is, was) };
+            value::back(app, ctx, *pid, *va, from, to).map_err(|e| (e.unwrap_or_else(|| ELSE.into()), true))
+        }
+        Step::File { doc, generation } => value::file(app, ctx, *doc, *generation, redo).map_err(|e| (e.unwrap_or_else(|| ELSE.into()), true)),
+    };
+    let h = &mut app.classes.history;
+    h.typed = None;
+    let keep = !matches!(done, Err((_, true)));
+    let step = if redo { h.undone.pop() } else { h.done.pop_back() };
+    match (step, &done) {
+        (Some(s), Ok(())) if redo => h.done.push_back(s),
+        (Some(s), Ok(())) => h.undone.push(s),
+        // It may be possible again once that is taken back as well.
+        (Some(s), _) if keep && redo => h.undone.push(s),
+        (Some(s), _) if keep => h.done.push_back(s),
+        _ => {}
+    }
+    if let Err((why, _)) = done {
+        app.say(ctx, why, true);
+    }
 }
 
 /// The text of `yours`, as it is typed.
@@ -194,7 +846,11 @@ pub fn typed(app: &mut App, ctx: &Context, doc: usize, source: String) {
 }
 
 /// Once a frame.
-pub(super) fn tend(_app: &mut App, _ctx: &Context) {}
+pub(super) fn tend(app: &mut App, ctx: &Context) {
+    go_on(app, ctx);
+    value::tend(app, ctx);
+    place(app, ctx);
+}
 
 #[cfg(test)]
 mod tests {
@@ -222,5 +878,29 @@ mod tests {
         assert_eq!((h.done.len(), &h.done[0]), (STEPS, &Step::File { doc: 1, generation: 5 }));
         (0..3).for_each(|_| h.record(Step::Bytes { pid: 1, va: 0, was: vec![0; ROOM / 4], is: vec![0; ROOM / 4] }));
         assert_eq!(h.done.len(), 2);
+    }
+
+    #[test]
+    fn a_name_is_changed_where_a_type_is_meant() {
+        let proto = |t: &str| in_proto(t, "Player", "Hero");
+        assert_eq!(proto("int hurt(Player *who, int by)"), "int hurt(Hero *who, int by)");
+        assert_eq!(proto("Player *Player(int Player, const Player *, Player)"), "Hero *Player(int Player, const Hero *, Hero)", "nobody is called after it");
+        assert_eq!(proto("void each(void (*f)(Player *), Player all[2])"), "void each(void (*f)(Hero *), Hero all[2])");
+        let log = |t: &str| in_braces(t, &|q| q.replace("Player", "Hero"));
+        assert_eq!(log("Player {x:Player.health} {{Player}} {y"), "Player {x:Hero.health} {{Player}} {y");
+        assert_eq!(log("{Player"), "{Hero");
+        let b = Breakpoint { condition: "[rcx]:Player.health > 3".into(), log: "Player {rcx:Player.id}".into(), ..Breakpoint::at(Place::Path("[rcx]:Player.next".into())) };
+        let now = in_point(&b, "Player", "Hero");
+        assert_eq!((now.condition.as_str(), now.log.as_str(), now.place), ("[rcx]:Hero.health > 3", "Player {rcx:Hero.id}", Place::Path("[rcx]:Hero.next".into())));
+    }
+
+    #[test]
+    fn a_copy_is_laid_out_the_same() {
+        let y = Yours::read("#pragma pack(push, 1)\nstruct Tight {\n    char a; // one\n    int b;\n};\n#pragma pack(pop)\nstruct Base {\n    int x;\n};\nstruct Derived : Base {\n    float y;\n};\nunion Either {\n    int a;\n    float b;\n};", &Types::default(), 8);
+        for n in ["Tight", "Base", "Derived", "Either"] {
+            let (a, name) = copied(&y, n).unwrap_or_else(|e| panic!("{n}: {e}"));
+            let shape = |n: &str| a.new.class(n).map(|c| (c.size, c.align, c.union, c.pieces.iter().map(|p| (p.what, p.offset, p.comment.clone())).collect::<Vec<_>>())).unwrap();
+            assert_eq!((name.as_str(), shape(n)), (format!("{n}_2").as_str(), shape(&name)), "{}", a.new.source());
+        }
     }
 }
