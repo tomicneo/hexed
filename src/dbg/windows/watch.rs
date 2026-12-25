@@ -82,7 +82,7 @@ impl Watcher {
         }
         let open = |access| {
             let h = unsafe { OpenProcess(access, 0, pid) };
-            // Asked for before anything else calls Windows, which `Owned` does even with no handle at all.
+            // Asked for before anything else calls Windows, which `Owned` may do even with no handle at all.
             let e = sys::last_error();
             Owned::new(h).ok_or(e)
         };
@@ -200,7 +200,16 @@ impl Watcher {
             name.push_str(" (64-bit)");
         }
         let build = image::build(&|rva, out| crate::dbg::Memory::read(&**remote, base + rva, out));
-        Module { name, path, base, size: remote.u32(pe + 24 + 56).unwrap_or(0x1000) as u64, build }
+        Module { name, path, base, size: self.size(base, pe), build }
+    }
+
+    /// The loader knows it best: a program may have wiped its own header long before anybody looks, as packers
+    /// do. A module is never without a page, or no address would belong to it.
+    fn size(&self, base: u64, pe: u64) -> u64 {
+        let mut info = MODULEINFO::default();
+        let known = unsafe { K32GetModuleInformation(self.process, base as _, &mut info, size_of::<MODULEINFO>() as u32) } != 0;
+        let size = Some(info.SizeOfImage).filter(|s| known && *s != 0).or_else(|| self.shared.remote.u32(pe + 24 + 56));
+        size.unwrap_or(0).max(0x1000) as u64
     }
 
     // ---- threads

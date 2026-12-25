@@ -16,6 +16,8 @@ DATA volatile LONG question = 0, answer = 0;
 DATA volatile LONG load = 0, go_on = 0;
 // How often a debugger was there, and how many threads have begun.
 DATA volatile LONG noticed = 0, begun = 0;
+// The same number from before anybody could look at this.
+DATA volatile LONG begun_alone = -1;
 DATA const LONG fixed[4] = {11, 22, 33, 44};
 DATA void* volatile block = 0;
 
@@ -70,8 +72,16 @@ extern "C" int main(int argc, char** argv) {
     memset(pages, 0x41, 0x2000);
     VirtualProtect(pages + 0x1000, 0x1000, PAGE_READONLY, &old);
     block = pages;
+    // As packers do, so that nobody finds out from the memory how large this is.
+    if (!strcmp(what, "headless")) {
+        void* head = GetModuleHandleA(0);
+        if (!VirtualProtect(head, 0x1000, PAGE_READWRITE, &old)) ExitProcess(4);
+        SecureZeroMemory(head, 0x1000);
+        VirtualProtect(head, 0x1000, old, &old);
+    }
     char name[64];
     sprintf_s(name, "Local\\hexed-ready-%lu", GetCurrentProcessId());
+    begun_alone = begun;
     CreateEventA(0, TRUE, TRUE, name);
     HMODULE more = 0;
     ULONGLONG start = GetTickCount64();

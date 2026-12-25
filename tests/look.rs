@@ -167,7 +167,9 @@ fn nobody_notices_and_nothing_is_told_twice() {
         let l = Look::at(child.0.id());
         let v = l.running();
         let at = |name: &str| address(&v, &f.at(name));
-        let begun = l.number(at("begun"));
+        // From before hexed opened it, which is when something could have been put into it.
+        let begun = l.number(at("begun_alone"));
+        assert!(begun >= 0);
         // Windows has threads of its own in every program, which it may end at any time.
         let quiet = (0..6).any(|_| {
             let before = l.0.view();
@@ -179,6 +181,24 @@ fn nobody_notices_and_nothing_is_told_twice() {
         assert!(quiet, "there was something new all the time");
         assert_eq!((l.number(at("begun")), l.number(at("noticed"))), (begun, 0));
         assert!(l.0.take().is_empty());
+    });
+}
+
+/// Programs that are packed wipe their own header, and looking always comes after that.
+#[test]
+fn a_program_without_a_header_keeps_its_places() {
+    each(|f, _| {
+        let size = goblin::pe::PE::parse(&std::fs::read(&f.path).unwrap()).unwrap().header.optional_header.unwrap().windows_fields.size_of_image as u64;
+        let child = undebugged(f, "headless");
+        let l = Look::at(child.0.id());
+        let v = l.running();
+        let main = v.main().unwrap();
+        assert_eq!((&main.name, &main.path, main.size), (&f.name, &f.path, size));
+        assert_eq!(l.number(main.base), 0, "the header is still there");
+        for name in ["marker", "beats"] {
+            let va = main.base + f.exports[name];
+            assert_eq!((v.module_at(va).map(|m| m.base), v.place(va)), (Some(main.base), f.at(name)));
+        }
     });
 }
 
