@@ -45,6 +45,13 @@ use Type::*;
 const AT: &str = "Address: 0x-number, name, or expression such as main+0x20, rip, [rsp+8], \"kernel32!CreateFileW\". `offset:0x200` means an offset in the open file. Leave out for the user's cursor";
 const WAIT: Param = may("seconds", Number, "How long to wait for the program to stop, 20 if left out, at most 600. If it still runs then, it goes on running");
 const FILTER: Param = may("filter", Text, "Only those that contain this, without regard to case");
+const CLASS: Param = need("class", Text, "Its name, as `list_classes` has it");
+const CHANGES: &str = "One change in each line. They are carried out from top to bottom, so each is about the class as those above it leave it. Offsets and counts are HEXADECIMAL.
+`+18 int health // current hit points` says what is at +18, as a field in C. Its name and comment can be left out and then stay as they are
+`+18 // current hit points` changes only the comment, and nothing behind `//` takes it away
+`+20 unknown 8` makes 8 bytes unknown again. Nothing moves
+`insert +30 8` and `remove +30 8` make room and take it away. Everything behind moves
+A field never covers another: make that one unknown first, or insert room";
 const FROM: Param = may("skip", Number, "How many to leave out at the start, to page through a long list");
 
 /// Every tool, by area.
@@ -69,17 +76,23 @@ pub static ALL: &[Tool] = &[
     tool("breakpoints", "list breakpoints", Area::Look, "All breakpoints with their numbers, conditions and how often each was reached.", &[]),
     tool("log", "read the log", Area::Look, "What the program did lately: stops, exceptions, modules, debug output, and what breakpoints that log have written.", &[may("count", Number, "How many lines, 60 if left out, at most 400"), FILTER]),
     tool("wait_for_stop", "wait", Area::Look, "Wait until the running program stops or ends.", &[WAIT]),
+    tool("list_classes", "list classes", Area::Look, "The structures that the user and you have written, with their sizes, and the objects that are open in Classes. With a filter also those of Windows and the debug information.", &[FILTER, FROM]),
+    tool("read_class", "read a class", Area::Look, "What is where in a class: offset, type, name and comment, and the values of an object of it. For bytes that nobody knows yet it says what they may be.", &[CLASS, may("at", Text, "Address of the object, as for other tools: 0x-number, name, or expression such as [rsp+8]. The one that is open in Classes if left out"), FROM]),
     // ---- Show
     tool("go_to", "move the cursor", Area::Show, "Show the user an address: moves the cursor and the views. Do this when you talk about a place.", &[need("at", Text, AT), may("count", Number, "Select this many bytes")]),
-    tool("show_view", "bring up a view", Area::Show, "Bring up one of hexed's views.", &[need("view", OneOf(&["bytes", "disassembly", "pseudocode", "inspector", "structure", "symbols", "strings", "search", "types", "insights", "registers", "stack", "calls", "breakpoints", "threads", "modules", "memory", "log", "variables"]), "Which one")]),
+    tool("show_view", "bring up a view", Area::Show, "Bring up one of hexed's views.", &[need("view", OneOf(&["bytes", "disassembly", "pseudocode", "inspector", "structure", "symbols", "strings", "search", "types", "insights", "registers", "stack", "calls", "breakpoints", "threads", "modules", "memory", "log", "variables", "classes"]), "Which one")]),
     tool("switch_file", "switch to an open file", Area::Show, "Make another open file the active one. The other tools work on the active file.", &[need("file", Text, "Its name or number, as `state` lists them")]),
     // ---- Note
     tool("rename", "name an address", Area::Note, "Name a function or data. The name shows everywhere, also in pseudocode. An empty name takes yours back.", &[need("at", Text, AT), need("name", Text, "The new name")]),
     tool("comment", "write a comment", Area::Note, "Write a comment at an address. Empty takes it away.", &[need("at", Text, AT), need("text", Text, "The comment")]),
     tool("set_type", "say what data is", Area::Note, "Say what type of data lies at an address.", &[need("at", Text, AT), need("type", Text, "A C type"), may("name", Text, "A name for it")]),
     tool("set_prototype", "set a prototype", Area::Note, "Set the C prototype of a function, which makes its pseudocode and that of its callers better. Empty takes it back.", &[need("at", Text, AT), need("prototype", Text, "Such as `int check(const char* key, int length)`")]),
-    tool("declare_types", "declare types", Area::Note, "Add C declarations (struct, union, enum, typedef) to those of the active file. One with the same name replaces the old one only if you repeat all with `replace`.", &[need("source", Text, "The C text"), may("replace", Flag, "Replace all the user's declarations instead of adding to them")]),
+    tool("declare_types", "declare types", Area::Note, "Add C declarations (struct, union, enum, typedef) to those of the active file. To work on the fields of a structure use `edit_class`. One with the same name replaces the old one only if you repeat all with `replace`.", &[need("source", Text, "The C text"), may("replace", Flag, "Replace all the user's declarations instead of adding to them")]),
     tool("bookmark", "set a bookmark", Area::Note, "Bookmark a place.", &[need("at", Text, AT), need("name", Text, "What to call it"), may("count", Number, "How many bytes")]),
+    tool("edit_class", "change a class", Area::Note, "Change the fields of a class, or make the class if there is none of this name. All of it is done or nothing, and other classes keep their layout. Good for working out a structure step by step: start with what you know, look with `read_class`, and name what you find.", &[need("class", Text, "Its name. A new one needs a name that C allows"), may("changes", Text, CHANGES), may("size", Number, "How many bytes it has in the end. Left out, it is as large as its fields need")]),
+    tool("rename_class", "rename a class", Area::Note, "Give a class another name, wherever it is used.", &[CLASS, need("name", Text, "The new name")]),
+    tool("remove_class", "remove a class", Area::Note, "Remove a class from the user's declarations. Not possible while another one holds it.", &[CLASS]),
+    tool("add_object", "open an object", Area::Note, "Open an object in Classes, where the user sees its fields with their values as they change. One that is open already comes to the front.", &[need("at", Text, "Its address. Best an expression that finds it again in the next run, such as [game.exe+3010]"), may("class", Text, "What it is, as a C type. Left out, its bytes are shown as unknown")]),
     // ---- Points
     tool("set_breakpoint", "set a breakpoint", Area::Points, "Stop, or write a line into the log, when the program gets to an address or touches data. Also works before the program is started. To find who changes a value, use kind `write`.", &[
         need("at", Text, "Address, name such as `main` or \"kernel32!CreateFileW\", or expression"),

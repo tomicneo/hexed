@@ -2,17 +2,19 @@
 use super::places::*;
 use crate::{
     core::{ask::Value, buffer::Snapshot, search::{self, Pattern}},
-    dbg::{Armed, Breakpoint, Group, Place, RegionKind, Status, Then, View, What, moment::When},
+    dbg::{Armed, Breakpoint, Group, Memory, Place, RegionKind, Status, Then, View, What, moment::When},
     re::{
         disasm,
         image::SymbolKind,
+        know::Object,
         phrase,
+        source::{amend::{self, Piece, What as Part, Yours}, holds::{Holds, Thing}},
         strings,
         sym::DebugState,
         template::Node,
-        types::{self, read},
+        types::{self, Kind, Type, Types, read},
     },
-    ui::{app::App, debug, source},
+    ui::{app::App, classes::{self, Home, guess}, debug::{self, names::Eyes}, source},
 };
 use iced_x86::{Decoder, DecoderOptions, Formatter, Instruction};
 use std::sync::Arc;
@@ -211,6 +213,281 @@ pub fn evaluate(app: &App, text: &str) -> Result<String, String> {
         Value::Text(t) => format!("{text} = {t:?}{stale}"),
         Value::Nothing => format!("{text} has no answer now"),
     })
+}
+
+// ---------------------------------------------------------------- Classes
+
+/// The classes that the user sees in Classes, read from the text as it is now.
+pub struct Written {
+    /// The document they are about, by its place in the list and by its number.
+    pub doc: usize,
+    pub id: u64,
+    pub home: Home,
+    pub yours: Yours,
+    objects: Vec<Object>,
+}
+
+pub fn written(app: &App) -> Result<Written, String> {
+    let id = classes::subject(app).ok_or("No file is open")?;
+    let (doc, home) = app.docs.iter().position(|d| d.id == id).zip(classes::home(app, id)).ok_or("The file was closed")?;
+    let p = app.project_at(&home).ok_or("The file was closed")?;
+    let types = &app.docs[doc].know.types;
+    Ok(Written { doc, id, home, yours: Yours::read(&p.source, &amend::others(types), types.ptr()), objects: p.objects.clone() })
+}
+
+/// The file that classes are kept with, in words.
+pub fn kept_with(app: &App, home: &Home) -> String {
+    match home {
+        Home::Doc(id) => app.docs.iter().find(|d| d.id == *id).map_or(String::new(), |d| clean(&d.name)),
+        Home::File(p) => p.file_name().map_or(String::new(), |n| clean(&n.to_string_lossy())),
+        Home::Own(_) => "nothing but this run of the program".into(),
+    }
+}
+
+impl Written {
+    /// Where an object is now. One of an earlier run is nowhere.
+    fn found(&self, app: &App, o: &Object) -> Option<u64> {
+        let pid = app.debug.view().filter(|v| v.alive()).map(|v| v.pid);
+        (o.pid.is_none() || o.pid == pid).then(|| address(app, &o.at).ok()).flatten()
+    }
+}
+
+pub fn list_classes(app: &App, filter: Option<&str>, skip: usize) -> Result<String, String> {
+    let w = written(app)?;
+    let y = &w.yours;
+    let sized = |name: &str, about: &str| format!("{}  0x{:X} bytes{about}", clean(name), y.types().get(name).map_or(0, |d| d.size));
+    let own = |n: &str| {
+        let open = w.objects.iter().filter(|o| o.ty == n).count();
+        let locked = match y.class(n) {
+            Ok(c) if c.locked.is_none() => "",
+            Ok(_) => ", can only be changed in the text",
+            Err(_) => ", cannot be read",
+        };
+        sized(n, &format!("{locked}{}", if open > 0 { format!(", {open} open") } else { String::new() }))
+    };
+    let mut all: Vec<(&str, &str)> = y.names().filter(|n| matches(n, filter)).map(|n| (n, "")).collect();
+    // There are thousands of the others, and most are never looked for.
+    if filter.is_some() {
+        for l in &y.types().libs[1..] {
+            all.extend(l.defs.iter().filter(|d| matches!(d.kind, Kind::Struct(_) | Kind::Union(_)) && d.size > 0 && matches(&d.name, filter)).map(|d| (&*d.name, &*l.name)));
+        }
+    }
+    let what = if filter.is_some() { "classes".into() } else { format!("classes kept with {}", kept_with(app, &w.home)) };
+    let mut out = page_of(&all, skip, &what, |(n, of)| if of.is_empty() { own(n) } else { sized(n, &format!(", from {}", clean(of))) });
+    if filter.is_none() && skip == 0 {
+        out += "\nThose of Windows and of the debug information are only listed with a filter";
+        if let Some(p) = y.problems().first() {
+            out += &format!("\nSomething in the user's declarations cannot be read: {}", clean(p));
+        }
+        let row = |(i, o): (usize, &Object)| {
+            let now = w.found(app, o).map_or(", which leads nowhere now".into(), |va| format!(", now 0x{va:X}"));
+            format!("\n  {}. {} at {}{now}", i + 1, if o.ty.is_empty() { "something".into() } else { clean(&o.ty) }, clean(&o.at))
+        };
+        if !w.objects.is_empty() {
+            out += &format!("\nOpen objects:{}", w.objects.iter().enumerate().map(row).collect::<String>());
+        }
+    }
+    Ok(out)
+}
+
+/// The parts of a class, and the library it is from if the user has not written it.
+fn parts(y: &Yours, name: &str) -> Result<(String, u32, Option<&'static str>, Vec<Piece>, Option<String>), String> {
+    let why = match y.class(name) {
+        Ok(c) => return Ok((c.name.clone(), c.size, c.locked, c.pieces.clone(), None)),
+        Err(e) => e.to_string(),
+    };
+    let l = y.types().libs.iter().find(|l| l.get(name).is_some()).filter(|l| l.name != "Yours").ok_or(why.clone())?;
+    let (d, types) = (l.get(name).ok_or(why.clone())?, y.types());
+    let (Kind::Struct(fields) | Kind::Union(fields)) = &d.kind else { return Err(why) };
+    let mut end = 0;
+    let mut all = vec![];
+    for f in fields {
+        let part = |what, offset, size, ty: Type| Piece { what, offset, size, ty, bits: f.bits, name: f.name.to_string(), comment: String::new(), decl: 0..0, inner: vec![], locked: None };
+        if f.offset > end {
+            all.push(Piece { bits: None, name: String::new(), ..part(Part::Gap, end, f.offset - end, Type::Function) });
+        }
+        let size = types.size_of(&f.ty).min(u32::MAX as u64) as u32;
+        end = end.max(f.offset.saturating_add(size));
+        all.push(part(Part::Field, f.offset, size, f.ty.clone()));
+    }
+    Ok((d.name.to_string(), d.size, None, all, Some(l.name.clone())))
+}
+
+/// One line about a class.
+struct Row<'a> {
+    piece: &'a Piece,
+    name: String,
+    offset: u32,
+    size: u32,
+}
+
+/// The rows of a class. With an object unknown bytes are shown in steps as wide as a pointer.
+fn rows<'a>(pieces: &'a [Piece], path: &str, step: Option<u32>, out: &mut Vec<Row<'a>>) {
+    /// More of one run say little, and `read_memory` shows them better.
+    const STEPS: u32 = 64;
+    for p in pieces {
+        let name = if path.is_empty() || p.name.is_empty() { format!("{path}{}", p.name) } else { format!("{path}.{}", p.name) };
+        let row = |offset, size| Row { piece: p, name: name.clone(), offset, size };
+        match step.filter(|_| p.what == Part::Unknown) {
+            Some(step) => {
+                let (mut at, end) = (p.offset, p.offset + p.size);
+                for _ in 0..STEPS {
+                    // Pointers lie where their size divides the offset.
+                    let next = (at / step + 1).saturating_mul(step).min(end);
+                    if at < end {
+                        out.push(row(at, next - at));
+                    }
+                    at = next;
+                }
+                if at < end {
+                    out.push(row(at, end - at));
+                }
+            }
+            None => out.push(row(p.offset, p.size)),
+        }
+        // Of an array these are only those of its first element.
+        if !matches!(p.ty, Type::Array(..)) {
+            rows(&p.inner, &name, step, out);
+        }
+    }
+}
+
+/// An object in memory, or in a file if no program runs.
+struct Seen<'a> {
+    app: &'a App,
+    types: &'a Types,
+    doc: usize,
+    base: u64,
+}
+
+impl Seen<'_> {
+    fn read(&self, va: u64, out: &mut [u8]) -> bool {
+        let d = &self.app.docs[self.doc];
+        if d.live.is_some() {
+            return self.app.debug.memory().is_some_and(|m| m.read(va, out) == out.len());
+        }
+        let at = match &d.image {
+            Some(i) => i.va_to_offset(va.wrapping_sub(slide(self.app, self.doc))),
+            None => Some(va),
+        };
+        let b = at.map(|at| d.buffer.view().slice(at..at.saturating_add(out.len() as u64).min(d.len())));
+        b.filter(|b| b.len() == out.len()).map(|b| out.copy_from_slice(&b)).is_some()
+    }
+
+    /// What a field holds, on one line.
+    fn value(&self, r: &Row) -> Option<String> {
+        let read = |va: u64, out: &mut [u8]| self.read(va, out);
+        let h = Holds { types: self.types, read: &read };
+        let t = Thing { bits: r.piece.bits, ..Thing::at(r.piece.ty.clone(), self.base.wrapping_add(r.offset as u64)) };
+        if !self.read(t.at?, &mut [0]) {
+            return Some("cannot be read".into());
+        }
+        let text = source::values::short(&h, &self.app.docs[self.doc], &t)?;
+        // Where a pointer leads is worth as much as what is there.
+        if let Some(va) = h.pointer(&t).filter(|va| *va != 0) {
+            return Some(format!("0x{va:X}{}", text.strip_prefix(&format!("{va:X}")).map_or_else(|| format!(" {text}"), String::from)));
+        }
+        // Somebody may have taken an address for a number.
+        let number = source::values::number_of(&h, &t).filter(|_| r.size == self.types.ptr() as u32).zip(h.raw(&t)).filter(|n| n.1 > 0xFFFF);
+        Some(number.map_or(text.clone(), |(hex, n)| format!("{text} ({hex}{})", meaning(self.app, n))))
+    }
+
+    /// What unknown bytes may be, as Classes says it.
+    fn hint(&self, va: u64, b: &[u8]) -> String {
+        let ptr = self.types.ptr();
+        let d = &self.app.docs[self.doc];
+        let (view, memory, look) = (self.app.debug.view(), self.app.debug.memory(), self.app.debug.look());
+        if let Some((v, m)) = view.as_ref().zip(memory.as_ref()).filter(|_| d.live.is_some()) {
+            let eyes = Eyes { view: v, image: d.image.as_deref(), doc: Some(d), moment: look.moment, ev: None, memory: Some(&**m as &dyn Memory), bytes: None, session: None, locked: "", missing: "" };
+            let mut cache = guess::Cache::default();
+            let mut say = |at: usize, b: &[u8]| guess::hint(&mut cache, &eyes, va + at as u64, b, ptr).map(|h| format!("  maybe {}: {}", clean(&h.ty), clean(&h.text)));
+            // Two small ones may lie where one pointer would.
+            let all = say(0, b).or_else(|| (b.len() == 8).then(|| [0, 4].iter().filter_map(|&i| say(i, &b[i..i + 4])).collect()));
+            if let Some(all) = all.filter(|t| !t.is_empty()) {
+                return all;
+            }
+        }
+        if b.len() != ptr as usize {
+            return String::new();
+        }
+        let mut n = [0; 8];
+        n[..b.len()].copy_from_slice(b);
+        let to = u64::from_le_bytes(n);
+        match locate(self.app, to).filter(|_| to > 0xFFFF) {
+            Some(_) => format!("  maybe a pointer to 0x{to:X}{}", meaning(self.app, to)),
+            None => String::new(),
+        }
+    }
+}
+
+/// Each part of a class on a line, with what an object holds there.
+fn told(r: &Row, seen: Option<&Seen>) -> String {
+    let (p, at) = (r.piece, format!("+{:<4X}", r.offset));
+    let mut out = match p.what {
+        Part::Gap => format!("{at} padding, 0x{:X} bytes", r.size),
+        Part::Unknown => {
+            // A name by the offset says nothing that is not there already.
+            let name = if amend::automatic(&p.name, p.offset) || p.name.is_empty() || r.offset != p.offset { String::new() } else { format!(" {}", clean(&p.name)) };
+            let Some(s) = seen.filter(|_| r.size <= 8) else { return format!("{at} unknown{name}, 0x{:X} bytes{}", r.size, remark(p)) };
+            let (mut b, va) = (vec![0; r.size as usize], s.base.wrapping_add(r.offset as u64));
+            if s.read(va, &mut b) { format!("{at} unknown{name} {}{}", hex(&b), s.hint(va, &b)) } else { format!("{at} unknown{name}, cannot be read") }
+        }
+        Part::Table => format!("{at} table of virtual functions"),
+        Part::Base => format!("{at} base {}", clean(&read::name(&p.ty))),
+        Part::Field => {
+            let ty = clean(&read::name(&p.ty));
+            // The stars belong to the name in C.
+            let plain = ty.trim_end_matches('*');
+            format!("{at} {} {}{}{}", plain.trim_end(), &ty[plain.len()..], clean(&r.name), p.bits.map_or(String::new(), |b| format!(" : {}", b.1)))
+        }
+    };
+    if !matches!(p.what, Part::Gap | Part::Unknown) && let Some(v) = seen.and_then(|s| s.value(r)) {
+        out += &format!(" = {}", clean(&v));
+    }
+    if r.offset == p.offset { out + &remark(p) } else { out }
+}
+
+fn remark(p: &Piece) -> String {
+    if p.comment.is_empty() { String::new() } else { format!("  // {}", clean(&p.comment)) }
+}
+
+/// A class as it stands in the text, without an object.
+pub fn layout(y: &Yours, name: &str) -> Result<String, String> {
+    let (name, size, _, pieces, _) = parts(y, name)?;
+    let mut all = vec![];
+    rows(&pieces, "", None, &mut all);
+    Ok(page_of(&all, 0, &format!("{}, 0x{size:X} bytes. Its parts", clean(&name)), |r| told(r, None)))
+}
+
+pub fn read_class(app: &App, name: &str, at: Option<&str>, skip: usize) -> Result<String, String> {
+    let w = written(app)?;
+    let y = &w.yours;
+    let (name, size, locked, pieces, from) = parts(y, name.trim())?;
+    let mut about = format!("{}, 0x{size:X} bytes", clean(&name));
+    if let Some(l) = from {
+        about += &format!(", from {}. To change it, declare it under another name", clean(&l));
+    }
+    if let Some(why) = locked {
+        about += &format!(". It can only be changed as a whole: {why}");
+    }
+    let there = match at {
+        // Memory that came since the last look has an address but no place in the document.
+        Some(t) if app.docs[w.doc].live.is_some() => Some((w.doc, address(app, t)?)),
+        Some(t) => Some(spot(app, Some(t)).map(|s| (s.doc, s.va.unwrap_or(s.at)))?),
+        None => w.objects.iter().filter(|o| o.ty == name).find_map(|o| w.found(app, o)).map(|va| (w.doc, va)),
+    };
+    let seen = there.map(|(doc, base)| Seen { app, types: y.types(), doc, base });
+    about += &match &seen {
+        Some(s) => {
+            let there = if app.docs[s.doc].image.is_some() { locate(app, s.base).map_or(format!("0x{:X}", s.base), |s| called(app, &s)) } else { format!("offset 0x{:X}", s.base) };
+            let gone = if s.read(s.base, &mut [0]) { "" } else { ", where the memory cannot be read" };
+            format!("\nAt {there}{gone}")
+        }
+        None => "\nNo object of it is open. Give `at` to see values".into(),
+    };
+    let mut all = vec![];
+    rows(&pieces, "", seen.as_ref().map(|_| y.types().ptr().max(1) as u32), &mut all);
+    Ok(format!("{about}\n{}", page_of(&all, skip, "parts", |r| told(r, seen.as_ref()))))
 }
 
 // ---------------------------------------------------------------- Code
