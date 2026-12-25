@@ -60,7 +60,7 @@
 
 ## Get started
 
-`hexed.exe` is a single file and needs nothing else. Drop a file on it, start it with file names, or press `Ctrl+O`. It is not signed, so Windows may ask before it starts it for the first time.
+Download the zip from the [latest release](https://github.com/tomicneo/hexed/releases/latest) and unpack it. `hexed.exe` is a single file and needs nothing else. Drop a file on it, start it with file names, or press `Ctrl+O`. It is not signed, so Windows may ask before it starts it for the first time.
 
 | Key | What it does |
 |---|---|
