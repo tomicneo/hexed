@@ -10,6 +10,8 @@ use std::borrow::Cow;
 const FILE: usize = 16 << 20;
 const UNPACKED: usize = 64 << 20;
 const NODES: usize = 200_000;
+/// What stands in the elements. ReClass writes up to nine things of a node.
+const ATTRS: usize = 2_000_000;
 const DEPTH: usize = 64;
 /// More bytes than any class has.
 const LARGEST: u64 = 1 << 28;
@@ -99,7 +101,8 @@ pub fn open(bytes: &[u8]) -> Result<File, String> {
         return Err(format!("The file is larger than {} MB", FILE >> 20));
     }
     let data = if bytes.starts_with(b"PK") { Cow::Owned(unpacked(bytes)?) } else { Cow::Borrowed(bytes) };
-    let (comments, root) = xml(&text(&data))?;
+    let said = text(&data);
+    let (comments, root) = xml(&said)?;
     let mut file = File { wide: None, entries: vec![], left_out: vec![] };
     if root.name == "reclass" {
         file.new_form(&root)?;
@@ -188,14 +191,15 @@ fn text(b: &[u8]) -> Cow<'_, str> {
 
 // ---- XML
 
+/// It points into the text, or a small file would take twenty times its size.
 #[derive(Default)]
-struct Element {
-    name: String,
-    attrs: Vec<(String, String)>,
-    inner: Vec<Element>,
+struct Element<'a> {
+    name: &'a str,
+    attrs: Vec<(&'a str, Cow<'a, str>)>,
+    inner: Vec<Element<'a>>,
 }
 
-impl Element {
+impl<'a> Element<'a> {
     /// An attribute, empty if it is not there.
     fn get(&self, name: &str) -> &str {
         self.attrs.iter().find(|a| a.0.eq_ignore_ascii_case(name)).map_or("", |a| &a.1)
@@ -203,15 +207,16 @@ impl Element {
     fn number(&self, name: &str) -> Option<u32> {
         self.get(name).trim().parse().ok()
     }
-    fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Element> {
+    fn all<'b>(&'b self, name: &'b str) -> impl Iterator<Item = &'b Element<'a>> {
         self.inner.iter().filter(move |e| e.name.eq_ignore_ascii_case(name))
     }
 }
 
 /// The elements of a text, and the comments in front of the first. What stands between elements says nothing here.
-fn xml(s: &str) -> Result<(Vec<String>, Element), String> {
+fn xml(s: &str) -> Result<(Vec<&str>, Element<'_>), String> {
     let damaged = || "The file is damaged".to_string();
-    let (mut comments, mut stack, mut count) = (vec![], Vec::<Element>::new(), 0);
+    let many = |n: usize| format!("There are more than {n} things in the file");
+    let (mut comments, mut stack, mut count, mut attrs) = (vec![], Vec::<Element>::new(), 0, 0);
     let mut rest = s;
     while let Some(at) = rest.find('<') {
         rest = &rest[at + 1..];
@@ -219,8 +224,8 @@ fn xml(s: &str) -> Result<(Vec<String>, Element), String> {
         let over = |open: usize, end: &str| rest.get(open..).and_then(|r| r.split_once(end)).ok_or_else(damaged);
         if rest.starts_with("!--") {
             let (text, after) = over(3, "-->")?;
-            if stack.is_empty() {
-                comments.push(text.trim().to_string());
+            if stack.is_empty() && comments.len() < 16 {
+                comments.push(text.trim());
             }
             rest = after;
         } else if rest.starts_with("![CDATA[") {
@@ -241,12 +246,13 @@ fn xml(s: &str) -> Result<(Vec<String>, Element), String> {
         } else {
             count += 1;
             if count > NODES {
-                return Err(format!("There are more than {NODES} things in the file"));
+                return Err(many(NODES));
             }
             if stack.len() >= DEPTH {
                 return Err("The file is nested too deeply".into());
             }
-            let (e, closed, after) = tag(rest)?;
+            let (e, closed, after) = tag(rest, ATTRS - attrs)?.ok_or_else(|| many(ATTRS))?;
+            attrs += e.attrs.len();
             rest = after;
             match stack.last_mut() {
                 _ if !closed => stack.push(e),
@@ -258,33 +264,39 @@ fn xml(s: &str) -> Result<(Vec<String>, Element), String> {
     Err(if stack.is_empty() { "This is no file of ReClass".into() } else { damaged() })
 }
 
-/// What stands between `<` and `>`, whether it is closed by itself, and the rest.
-fn tag(s: &str) -> Result<(Element, bool, &str), String> {
+/// What stands between `<` and `>`, whether it is closed by itself, and the rest. `None` with more than `most` in it.
+fn tag(s: &str, most: usize) -> Result<Option<(Element<'_>, bool, &str)>, String> {
     let damaged = || "The file is damaged".to_string();
     let word = |s: &str| s.find(|c: char| c.is_whitespace() || matches!(c, '/' | '>' | '=' | '<' | '"' | '\'')).unwrap_or(s.len());
     let (name, mut rest) = s.split_at(word(s));
     if name.is_empty() {
         return Err(damaged());
     }
-    let mut e = Element { name: name.into(), ..Default::default() };
+    let mut e = Element { name, ..Default::default() };
     loop {
         rest = rest.trim_start();
         if let Some(after) = rest.strip_prefix('>') {
-            return Ok((e, false, after));
+            return Ok(Some((e, false, after)));
         }
         if let Some(after) = rest.strip_prefix("/>") {
-            return Ok((e, true, after));
+            return Ok(Some((e, true, after)));
         }
         let (name, after) = rest.split_at(word(rest));
         let value = after.trim_start().strip_prefix('=').map(str::trim_start).filter(|_| !name.is_empty()).ok_or_else(damaged)?;
         let quote = value.chars().next().filter(|c| matches!(c, '"' | '\'')).ok_or_else(damaged)?;
         let (value, after) = value[1..].split_once(quote).ok_or_else(damaged)?;
-        e.attrs.push((name.into(), decoded(value)?));
+        if e.attrs.len() == most {
+            return Ok(None);
+        }
+        e.attrs.push((name, decoded(value)?));
         rest = after;
     }
 }
 
-fn decoded(s: &str) -> Result<String, String> {
+fn decoded(s: &str) -> Result<Cow<'_, str>, String> {
+    if !s.contains('&') {
+        return Ok(s.into());
+    }
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some((before, after)) = rest.split_once('&') {
@@ -305,7 +317,7 @@ fn decoded(s: &str) -> Result<String, String> {
         rest = after;
     }
     out.push_str(rest);
-    Ok(out)
+    Ok(out.into())
 }
 
 // ---- both forms
@@ -337,7 +349,7 @@ impl File {
     fn new_form(&mut self, root: &Element) -> Result<(), String> {
         // The upper half goes up when older programs cannot read it any more.
         let version = root.number("version").unwrap_or(0x10001);
-        if version >> 16 != 1 {
+        if version >> 16 > 1 {
             return Err("This version of ReClass is not known".into());
         }
         self.wide = match root.get("type") {
@@ -432,7 +444,7 @@ impl File {
     }
 
     /// That of the tools before it, which only have numbers for their types. Between two versions they changed.
-    fn old_form(&mut self, root: &Element, comments: &[String]) -> Result<(), String> {
+    fn old_form(&mut self, root: &Element, comments: &[&str]) -> Result<(), String> {
         let classes: Vec<&Element> = root.all("Class").collect();
         // A pointer says how wide the program is.
         let fits = |table: &'static [Old]| {
@@ -528,7 +540,8 @@ enum State {
     New,
     /// Its fields are being counted, so it cannot be one of them.
     Busy,
-    Done(u32),
+    /// How long it is, and whether that is all of it. Else something in it has a length that nobody knows.
+    Done(u32, bool),
 }
 
 struct Layout<'a> {
@@ -542,12 +555,16 @@ struct Layout<'a> {
     state: Vec<State>,
     lib: TypeLib,
     notes: HashMap<(Arc<str>, u32), Vec<String>>,
+    /// Classes that do not come along, of which nothing has to be said.
+    quiet: HashSet<Arc<str>>,
     left_out: Vec<String>,
 }
 
 /// What comes of a node.
 enum Put {
     Field(Type, u32),
+    /// The same, but it is only the beginning: nobody knows how long all of it is, and why.
+    Last(Type, u32, String),
     /// It has no bytes.
     Nothing,
     /// Nobody knows how long it is, and why.
@@ -587,7 +604,8 @@ impl File {
         for (name, signed) in [("intptr_t", true), ("uintptr_t", false)] {
             lib.insert(Def { name: name.into(), kind: Kind::Alias(Type::Prim(Prim::Int(ptr, signed))), size: ptr as u32, align: ptr as u32 });
         }
-        let mut l = Layout { file: self, known, ptr, state: vec![State::New; names.len()], ways, names, classes, enums, lib, notes: HashMap::new(), left_out: self.left_out.clone() };
+        let quiet = names.iter().zip(&ways).filter(|(_, w)| **w == Way::LeaveOut).map(|(n, _)| n.clone()).collect();
+        let mut l = Layout { file: self, known, ptr, state: vec![State::New; names.len()], ways, names, classes, enums, lib, notes: HashMap::new(), quiet, left_out: self.left_out.clone() };
         for i in 0..self.entries.len() {
             l.enumeration(i);
         }
@@ -642,47 +660,66 @@ impl Layout<'_> {
         self.lib.insert(Def { name: self.names[i].clone(), kind, size: *size as u32, align: *size as u32 });
     }
 
-    /// The size of a class, if all of it can be counted from where this is asked.
-    fn class(&mut self, i: usize, depth: usize) -> Option<u32> {
+    /// Say what is not as it is in the file, unless the class stays there as a whole.
+    fn say(&mut self, class: &str, name: &str, at: u32, what: String) {
+        if !self.quiet.contains(class) {
+            self.left_out.push(format!("{class}.{}: {what}", if name.is_empty() { format!("+{at:X}") } else { emit::line(name) }));
+        }
+    }
+
+    /// The size of a class and whether that is all of it, if it can be counted from where this is asked.
+    fn class(&mut self, i: usize, depth: usize) -> Option<(u32, bool)> {
         let file = self.file;
         let Body::Class(nodes) = &file.entries[i].what else { return None };
         match self.state[i] {
-            State::Done(size) => return Some(size),
+            State::Done(size, sure) => return Some((size, sure)),
             State::Busy => return None,
             State::New if depth > DEPTH => return None,
             State::New => self.state[i] = State::Busy,
         }
         let name = self.names[i].clone();
-        let keep = self.ways[i] != Way::LeaveOut;
-        let before = self.left_out.len();
-        let (fields, size) = self.row(nodes, &name, 0, false, depth);
-        self.state[i] = State::Done(size);
-        if keep {
+        let (fields, size, sure) = self.row(nodes, &name, 0, false, depth);
+        self.state[i] = State::Done(size, sure);
+        if self.ways[i] != Way::LeaveOut {
             // Something may point to it, so it has to be there even with nothing in it.
             self.lib.insert(Def { name, kind: Kind::Struct(fields), size: size.max(1), align: 0 });
-        } else {
-            self.left_out.truncate(before);
         }
-        Some(size)
+        Some((size, sure))
     }
 
-    /// Nodes behind each other, or in a union all at the same place.
-    fn row(&mut self, nodes: &[Node], class: &Arc<str>, from: u32, union: bool, depth: usize) -> (Vec<Field>, u32) {
-        let (mut fields, mut at, mut size) = (vec![], 0u32, 0u32);
+    /// Nodes behind each other, or in a union all at the same place. With their length, and whether that is all.
+    fn row(&mut self, nodes: &[Node], class: &Arc<str>, from: u32, union: bool, depth: usize) -> (Vec<Field>, u32, bool) {
+        let (mut fields, mut at, mut size, mut sure) = (vec![], 0u32, 0u32, true);
+        let ends = |why: String| if union { why } else { why + ", so its class ends there" };
         for n in nodes {
+            // Behind that nobody knows where anything lies. In a union all begin at one place, so the others stay.
+            if !sure && !union {
+                break;
+            }
             let place = from + at;
             let (ty, len) = match self.node(n, class, place, depth) {
                 Put::Field(ty, len) => (ty, len),
-                Put::Nothing => continue,
+                Put::Last(ty, len, why) => {
+                    self.say(class, &n.name, place, ends(why));
+                    sure = false;
+                    (ty, len)
+                }
+                Put::Nothing => {
+                    if !n.name.is_empty() || !n.note.trim().is_empty() {
+                        self.say(class, &n.name, place, "It has no bytes, so it is left out".into());
+                    }
+                    continue;
+                }
                 Put::End(why) => {
-                    let what = if n.name.is_empty() { format!("+{place:X}") } else { emit::line(&n.name) };
-                    self.left_out.push(format!("{class}.{what}: {why}{}", if union { "" } else { ", so its class ends there" }));
-                    if union { continue } else { break }
+                    self.say(class, &n.name, place, ends(why));
+                    sure = false;
+                    continue;
                 }
             };
             if from as u64 + at as u64 + len as u64 > LARGEST {
-                self.left_out.push(format!("{class}: It is too large, so it ends at +{place:X}"));
-                break;
+                self.say(class, &n.name, place, ends("It is too large".into()));
+                sure = false;
+                continue;
             }
             // Bytes that nobody has said anything about stay unknown.
             let silent = n.name.is_empty() && n.note.trim().is_empty() && matches!(n.is, Is::Hex(_) | Is::Bytes(_));
@@ -719,11 +756,11 @@ impl Layout<'_> {
                 at += len;
             }
         }
-        (fields, size)
+        (fields, size, sure)
     }
 
     fn bytes(&mut self, class: &str, name: &str, at: u32, len: u32, why: String) -> Put {
-        self.left_out.push(format!("{class}.{}: {why}, so its bytes are there", if name.is_empty() { format!("+{at:X}") } else { emit::line(name) }));
+        self.say(class, name, at, why + ", so its bytes are there");
         Put::Field(Type::Array(Box::new(Type::Prim(Prim::Hex(1))), len), len)
     }
 
@@ -751,10 +788,17 @@ impl Layout<'_> {
             Is::Class(id) => {
                 let Some(&i) = self.classes.get(id.as_str()) else { return Put::End("Its class is not in the file".into()) };
                 match self.class(i, depth + 1) {
-                    None => Put::End(format!("{} cannot be in itself", self.names[i])),
-                    Some(0) => Put::Nothing,
-                    Some(len) if self.ways[i] == Way::LeaveOut => self.there(i, len, class, &n.name, at),
-                    Some(len) => Put::Field(Type::Named(self.names[i].clone()), len),
+                    None if matches!(self.state[i], State::Busy) => Put::End(format!("{} cannot be in itself", self.names[i])),
+                    None => Put::End("It is nested too deeply".into()),
+                    Some((len, false)) => {
+                        let there = self.ways[i] == Way::LeaveOut;
+                        let why = format!("Nobody knows how long {} is{}", self.names[i], if there { " in the file" } else { "" });
+                        let len = if there { self.known.get(&self.names[i]).map_or(0, |d| d.size) } else { len };
+                        if len == 0 { Put::End(why) } else { Put::Last(Type::Named(self.names[i].clone()), len, why) }
+                    }
+                    Some((0, _)) => Put::Nothing,
+                    Some((len, _)) if self.ways[i] == Way::LeaveOut => self.there(i, len, class, &n.name, at),
+                    Some((len, _)) => Put::Field(Type::Named(self.names[i].clone()), len),
                 }
             }
             Is::Enum(id) => {
@@ -766,17 +810,19 @@ impl Layout<'_> {
             Is::Array(count, of) => match self.node(of, class, at, depth + 1) {
                 Put::Field(_, len) if len as u64 * *count as u64 > LARGEST => Put::End("It is too large".into()),
                 Put::Field(ty, len) => Put::Field(Type::Array(Box::new(ty), *count), len * count),
+                Put::Last(ty, len, why) if *count > 1 => Put::Last(ty, len, format!("{why}. Only the first of {count} is there")),
                 put => put,
             },
             Is::Union(all) => {
-                let (fields, size) = self.row(all, class, at, true, depth + 1);
+                let (fields, size, sure) = self.row(all, class, at, true, depth + 1);
+                let why = "Nobody knows how long this union is";
                 if size == 0 {
-                    return Put::Nothing;
+                    return if sure { Put::Nothing } else { Put::End(why.into()) };
                 }
                 // The name says that it is spelled out where it is.
                 let name: Arc<str> = format!("{class}::union{}", self.lib.defs.len()).as_str().into();
                 self.lib.insert(Def { name: name.clone(), kind: Kind::Union(fields), size, align: 0 });
-                Put::Field(Type::Named(name), size)
+                if sure { Put::Field(Type::Named(name), size) } else { Put::Last(Type::Named(name), size, why.into()) }
             }
             Is::Code => Put::End("It is code and no pointer to some".into()),
             Is::Unknown(what, Some(len)) if *len as u64 <= LARGEST => self.bytes(class, &n.name, at, *len, format!("{} is not known here", emit::line(what))),

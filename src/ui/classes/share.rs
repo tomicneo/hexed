@@ -11,6 +11,7 @@ use super::{
 use crate::{
     core::jobs::{self, Job},
     re::{
+        know::Object,
         source::amend::{self, Yours},
         types::{
             Def, Kind, TypeLib, Types,
@@ -43,6 +44,8 @@ const ROW: f32 = 28.0;
 const LINE: f32 = 17.0;
 /// The most objects that can be open, as `commit` has it.
 const TABS: usize = 64;
+/// How many places are looked at before it is clear that most of them lead nowhere.
+const ASKED: usize = 1000;
 
 pub enum Dialog {
     Import(Box<Import>),
@@ -75,6 +78,8 @@ pub struct Import {
     ways: HashMap<String, Way>,
     planning: Option<(Basis, Job<Plan>)>,
     plan: Option<(Basis, Plan)>,
+    /// What becomes of the places in the plan, with the objects that were open then.
+    places: Option<(Vec<Object>, Places)>,
     /// The program is of another width, and the user wants them all the same.
     anyway: bool,
     /// Go on as soon as that is possible.
@@ -104,6 +109,20 @@ struct Plan {
     source: Result<String, String>,
     /// What else comes of it.
     also: Vec<String>,
+}
+
+/// The places in memory that a file names.
+#[derive(Default)]
+struct Places {
+    touched: Vec<(Home, Touched)>,
+    /// How many are opened.
+    new: usize,
+    /// The first of them, which is shown afterwards.
+    first: Option<String>,
+    /// Objects that are open already and get another class.
+    also: Vec<String>,
+    /// Which are not opened, and why.
+    left_out: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -158,6 +177,7 @@ pub(super) fn import(app: &mut App, ctx: &Context, path: &Path) {
         ways: HashMap::new(),
         planning: None,
         plan: None,
+        places: None,
         anyway: false,
         waiting: false,
     })));
@@ -269,6 +289,14 @@ fn told(ui: &mut Ui, text: &str, color: Color32) {
     }
 }
 
+/// The first of many lines, and how many more there are.
+fn lines(ui: &mut Ui, all: &[&String]) {
+    all.iter().take(500).for_each(|l| told(ui, l, DIM()));
+    if all.len() > 500 {
+        told(ui, &format!("and {} more", commas(all.len() as u64 - 500)), FAINT());
+    }
+}
+
 /// Text that is in the way of nothing, such as the head of a list.
 fn small(ui: &mut Ui, text: &str) {
     ui.add_space(14.0);
@@ -326,6 +354,10 @@ impl Import {
         let ready = !d.describing();
         let (id, wide) = (d.id, d.know.types.ptr() == 8);
         self.think(ui.ctx(), &file, &project.source, &d.know.types, ready);
+        // The program goes on meanwhile, but only another tab makes a difference here.
+        if let Some((_, p)) = &self.plan && self.places.as_ref().is_none_or(|(open, _)| *open != project.objects) {
+            self.places = Some((project.objects.clone(), places(app, id, &p.imported.objects, &project.objects)));
+        }
         let current = ready && self.plan.as_ref().is_some_and(|(b, _)| b.is(&project.source, &d.know.types, &self.ways));
 
         // What is in it.
@@ -334,9 +366,8 @@ impl Import {
         if enums > 0 {
             counts.push(plural(enums as u64, "enum", "enums"));
         }
-        let places = self.plan.as_ref().map_or(0, |p| p.1.imported.objects.len());
-        if places > 0 {
-            counts.push(plural(places as u64, "place in memory", "places in memory"));
+        if let Some((_, p)) = self.places.as_ref().filter(|p| p.1.new > 0) {
+            counts.push(plural(p.new as u64, "place in memory", "places in memory"));
         }
         paragraph(ui, &listed(&counts), TEXT());
         let foreign = file.wide.is_some_and(|w| w != wide);
@@ -346,7 +377,7 @@ impl Import {
             switch(ui, "Import them all the same", &mut self.anyway);
         }
         let mut problem = None;
-        if let Some((_, p)) = &self.plan {
+        if let (Some((_, p)), Some((_, at))) = (&self.plan, &self.places) {
             let room = (ui.ctx().content_rect().height() - if foreign { 330.0 } else { 270.0 }).clamp(80.0, 380.0);
             let ways = &mut self.ways;
             ScrollArea::vertical().id_salt("classes-import").max_height(room).show(ui, |ui| {
@@ -371,17 +402,15 @@ impl Import {
                     }
                     ui.add_space((p.clashes.len() - last) as f32 * step);
                 }
-                if !p.also.is_empty() {
+                let also: Vec<&String> = p.also.iter().chain(&at.also).collect();
+                if !also.is_empty() {
                     small(ui, "What else changes");
-                    p.also.iter().for_each(|l| told(ui, l, DIM()));
+                    lines(ui, &also);
                 }
-                let left = &p.imported.left_out;
+                let left: Vec<&String> = p.imported.left_out.iter().chain(&at.left_out).collect();
                 if !left.is_empty() {
                     small(ui, "What is not taken over as it is");
-                    left.iter().take(500).for_each(|l| told(ui, l, DIM()));
-                    if left.len() > 500 {
-                        told(ui, &format!("and {} more", commas(left.len() as u64 - 500)), FAINT());
-                    }
+                    lines(ui, &left);
                 }
             });
             problem = p.source.as_ref().err().cloned();
@@ -394,7 +423,7 @@ impl Import {
             ui.add_space(10.0);
             paragraph(ui, if ready { "Reading…" } else { "The types of the program are still being read. It goes on after that" }, DIM());
         }
-        let nothing = self.plan.as_ref().is_some_and(|(_, p)| p.many == (0, 0) && p.imported.objects.is_empty());
+        let nothing = self.plan.as_ref().is_some_and(|(_, p)| p.many == (0, 0)) && self.places.as_ref().is_some_and(|(_, p)| p.touched.is_empty());
         let no = if foreign && !self.anyway {
             Some("Say first that you want them all the same")
         } else if problem.is_some() {
@@ -415,9 +444,11 @@ impl Import {
         }
         self.waiting = false;
         let was = project.source.clone();
-        drop(project);
         let Some((_, plan)) = &self.plan else { return Outcome::Stay };
-        match take(app, ui.ctx(), id, home, was, plan) {
+        // The program may have moved something since they were looked at.
+        let at = places(app, id, &plan.imported.objects, &project.objects);
+        drop(project);
+        match take(app, ui.ctx(), home, was, plan, at) {
             Ok(()) => {
                 actions.push(Action::Reveal(View::Classes));
                 Outcome::Done
@@ -436,6 +467,7 @@ impl Import {
                 jobs::Poll::Pending => return,
                 jobs::Poll::Ready(p) => {
                     self.plan = Some((basis.clone(), p));
+                    self.places = None;
                     self.planning = None;
                 }
                 jobs::Poll::Failed => return self.wrong = Some("This file cannot be read".into()),
@@ -495,40 +527,73 @@ fn clash(ui: &mut Ui, name: &str, more: &str, now: Option<Way>, own: bool, say: 
     text_at(ui, pos2(x + 8.0, r.center().y), more, theme::ui(12.0), FAINT(), (left - x - 16.0).max(0.0));
 }
 
+/// What becomes of the places that a file names, while `open` are the objects that are open. Each is said by its
+/// class, so that somebody can look for it in ReClass.
+fn places(app: &App, doc: u64, all: &[Object], open: &[Object]) -> Places {
+    let mut out = Places::default();
+    // Who has a place already, as the file writes it and as it is kept here.
+    let mut whose: HashMap<String, &str> = HashMap::new();
+    for (i, o) in all.iter().enumerate() {
+        let mut leave = |why: String| out.left_out.push(format!("{}: {why}, so no tab is opened for it", o.ty));
+        if let Some(other) = whose.get(&o.at) {
+            leave(format!("{other} is at the same place"));
+            continue;
+        }
+        if i >= ASKED {
+            leave("There are too many places".into());
+            continue;
+        }
+        let mut touched = match commit::planned(app, doc, &Act::Open { at: o.at.clone(), ty: o.ty.clone() }) {
+            Ok(p) => p.touched,
+            Err(_) if open.len() >= TABS => {
+                leave(format!("{TABS} are open already"));
+                continue;
+            }
+            Err(why) => {
+                leave(format!("{} cannot be found. {why}", o.at));
+                continue;
+            }
+        };
+        let Some((_, Touched::Object(was, Some(now)))) = touched.first() else {
+            // It is open, as one of the same class.
+            whose.insert(o.at.clone(), &o.ty);
+            continue;
+        };
+        if let Some(other) = whose.get(&now.at) {
+            leave(format!("{other} is at the same place"));
+            continue;
+        }
+        match was {
+            None if open.len() + out.new >= TABS => {
+                leave(format!("Only {TABS} can be open"));
+                continue;
+            }
+            None => out.new += 1,
+            Some(was) if was.ty.is_empty() || was.ty == now.ty => {}
+            Some(was) => out.also.push(format!("{} is open as {} and becomes {}", now.at, was.ty, now.ty)),
+        }
+        whose.extend([(o.at.clone(), &*o.ty), (now.at.clone(), &*o.ty)]);
+        out.first.get_or_insert_with(|| now.at.clone());
+        out.touched.append(&mut touched);
+    }
+    out
+}
+
 /// Take it over, as one step.
-fn take(app: &mut App, ctx: &Context, doc: u64, home: Home, was: String, plan: &Plan) -> Result<(), String> {
+fn take(app: &mut App, ctx: &Context, home: Home, was: String, plan: &Plan, places: Places) -> Result<(), String> {
     let source = plan.source.clone()?;
     let mut touched = vec![];
     if source != was {
         touched.push((home.clone(), Touched::Source(was, source)));
     }
-    let open = app.project_at(&home).map_or(0, |p| p.objects.len());
-    let (mut new, mut lost, mut first) = (0, 0, None);
-    for o in &plan.imported.objects {
-        match commit::planned(app, doc, &Act::Open { at: o.at.clone(), ty: o.ty.clone() }) {
-            Ok(p) if open + new + p.touched.len() <= TABS => {
-                for t in p.touched {
-                    if let Touched::Object(was, Some(o)) = &t.1 {
-                        first.get_or_insert_with(|| o.at.clone());
-                        // Two classes can be said to be at one place. The first one has it.
-                        if touched.iter().any(|(_, t)| matches!(t, Touched::Object(_, Some(x)) if x.at == o.at)) {
-                            continue;
-                        }
-                        new += was.is_none() as usize;
-                    }
-                    touched.push(t);
-                }
-            }
-            _ => lost += 1,
-        }
-    }
+    touched.extend(places.touched);
     if !app.edit_classes(ctx, &touched, false) {
         return Err(amend::Refusal::Stale.to_string());
     }
     if !touched.is_empty() {
         app.classes.history.record(Step::Said(touched));
     }
-    let tab = first.and_then(|at| app.project_at(&home)?.objects.iter().position(|o| o.at == at));
+    let tab = places.first.and_then(|at| app.project_at(&home)?.objects.iter().position(|o| o.at == at));
     if let Some(n) = tab {
         app.classes.pane.tab.insert(home, n);
     }
@@ -540,13 +605,10 @@ fn take(app: &mut App, ctx: &Context, doc: u64, home: Home, was: String, plan: &
     if enums > 0 {
         all.push(plural(enums as u64, "enum", "enums"));
     }
-    if new > 0 {
-        all.push(plural(new as u64, "place in memory", "places in memory"));
+    if places.new > 0 {
+        all.push(plural(places.new as u64, "place in memory", "places in memory"));
     }
-    let mut said = if all.is_empty() { "Everything was there already".into() } else { format!("Imported {}", listed(&all)) };
-    if lost > 0 {
-        said += &format!(". {} could not be opened", plural(lost, "place", "places"));
-    }
+    let said = if all.is_empty() { "Everything was there already".into() } else { format!("Imported {}", listed(&all)) };
     app.say(ctx, said, false);
     Ok(())
 }
@@ -806,14 +868,8 @@ impl Export {
         let job = Job::spawn(Doc::wake(ctx), move |_| {
             // From the text itself: what is known of it may still be on its way.
             let y = Yours::read(&source, &amend::others(&types), types.ptr());
-            let mut notes: HashMap<(String, u32), String> = HashMap::new();
-            for name in &roots {
-                for p in y.class(name).map(|c| c.pieces.clone()).unwrap_or_default().into_iter().filter(|p| !p.comment.is_empty()) {
-                    notes.entry((name.clone(), p.offset)).or_insert(p.comment);
-                }
-            }
             let roots: Vec<&str> = roots.iter().map(|r| &**r).collect();
-            let out = emit::emit(y.types(), &roots, lang, &|c, at| notes.get(&(c.into(), at)).cloned());
+            let out = emit::own(&y, &roots, lang);
             let lines = std::iter::once(0).chain(out.text.match_indices('\n').map(|m| m.0 + 1)).filter(|&i| i < out.text.len()).collect();
             Written { out, lines }
         });

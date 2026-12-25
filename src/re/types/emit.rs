@@ -4,7 +4,7 @@
 //! bits, unions for what shares its bytes, and all bytes that nothing speaks of. After that a language only
 //! has to spell what is there. How it packs and aligns is worked out here and not left to luck.
 use super::*;
-use crate::re::source::amend::c_name;
+use crate::re::source::amend::{Piece, Yours, c_name};
 use std::fmt::Write;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -34,7 +34,8 @@ impl Declared {
     }
 }
 
-/// `notes` gives the comment on a field, by class and offset.
+/// `notes` gives the comment on a field, by class and offset. Several fields can begin at one place, so it is asked
+/// for `Player.pos.x` first, and for `Player.` where a field has no name.
 pub fn emit(types: &Types, roots: &[&str], lang: Lang, notes: &dyn Fn(&str, u32) -> Option<String>) -> Emitted {
     let to = match lang {
         Lang::C => To::C,
@@ -48,7 +49,31 @@ pub fn emit(types: &Types, roots: &[&str], lang: Lang, notes: &dyn Fn(&str, u32)
     Emitted { text, left_out: w.left_out }
 }
 
-/// The same for the types of a file, in the C that hexed reads. `stays` tells of names that mean the same there
+/// Classes that the user has written, with the comments behind their fields.
+pub fn own(y: &Yours, roots: &[&str], lang: Lang) -> Emitted {
+    fn go(pieces: &[Piece], path: &str, base: u32, out: &mut HashMap<(String, u32), String>) {
+        for p in pieces {
+            let key = format!("{path}.{}", p.name);
+            if !p.comment.is_empty() {
+                let all = out.entry((key.clone(), p.offset - base)).or_default();
+                *all = joined([std::mem::take(all), p.comment.clone()]);
+            }
+            match element(&p.ty).0 {
+                // One with a name of its own is written as a class of its own.
+                Type::Named(n) if !p.inner.is_empty() && !spelled_out(n, &p.name) => go(&p.inner, n, p.offset, out),
+                _ => go(&p.inner, if p.name.is_empty() { path } else { &key }, base, out),
+            }
+        }
+    }
+    let mut notes = HashMap::new();
+    // Also of those that only come along because another holds them.
+    for c in y.names().filter_map(|n| y.class(n).ok()) {
+        go(&c.pieces, &c.name, 0, &mut notes);
+    }
+    emit(y.types(), roots, lang, &|class, at| notes.get(&(class.into(), at)).cloned())
+}
+
+/// The same as `emit` for the types of a file, in the C that hexed reads. `stays` tells of names that mean the same there
 /// already, so that they are only spoken of, and `used` of those that mean something else. With `all_bytes` even
 /// bytes that are there because of alignment are written down.
 pub fn declarations(types: &Types, roots: &[&str], notes: &dyn Fn(&str, u32) -> Option<String>, stays: &dyn Fn(&str) -> bool, used: &dyn Fn(&str) -> bool, all_bytes: bool) -> Declared {
@@ -113,7 +138,14 @@ struct Shape {
 
 enum Form {
     Record(Body),
-    Enum { flags: bool, signed: bool, values: Vec<(String, u64)> },
+    Enum { flags: bool, signed: bool, values: Vec<Constant> },
+}
+
+struct Constant {
+    name: String,
+    value: u64,
+    /// What it was called, if that was something else.
+    was: String,
 }
 
 struct Body {
@@ -132,8 +164,9 @@ struct How {
     align: Option<u32>,
     /// What comes of it.
     got: u32,
-    /// Something in it asks for an alignment, so that Rust allows it nowhere where bytes are packed.
-    firm: bool,
+    /// The alignment that it or anything in it asks for, which no packing around it lowers. 1 if nothing does.
+    /// Rust allows such a thing nowhere where bytes are packed.
+    firm: u32,
 }
 
 struct Part {
@@ -163,6 +196,7 @@ struct Bit {
     name: String,
     first: u8,
     width: u8,
+    note: String,
 }
 
 struct Writer<'a> {
@@ -190,10 +224,10 @@ struct Writer<'a> {
 }
 
 const RUST: &str = " Self abstract as async await become box crate dyn fn final gen impl in let loop macro match mod move mut override priv pub ref self super trait type typeof unsafe unsized use where yield str u8 u16 u32 u64 i8 i16 i32 i64 usize isize f32 f64 ";
-const CSHARP: &str = " abstract as base byte checked decimal delegate event finally fixed foreach implicit in interface internal is lock nint nuint null object out override params readonly ref sbyte sealed stackalloc string typeof uint ulong unchecked unsafe ushort var ";
-const C: &str = " NULL assert offsetof typeof restrict near far interface small ";
+const CSHARP: &str = " abstract as base byte checked decimal delegate event finally fixed foreach implicit in interface internal is lock nint nuint null object out override params readonly ref sbyte sealed stackalloc string typeof uint ulong unchecked unsafe ushort value__ var ";
+const C: &str = " NULL assert errno offsetof typeof restrict near far interface small ";
 /// What the text itself says of types, so that no class may be called the same.
-const SPOKEN: &str = " int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t wchar_t char16_t char32_t GUID size_t c_void Option Guid Flags StructLayout FieldOffset MarshalAs LayoutKind UnmanagedType CharSet System ";
+const SPOKEN: &str = " int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t wchar_t char16_t char32_t GUID _GUID size_t size_of std c_void Option Guid Flags StructLayout FieldOffset MarshalAs LayoutKind UnmanagedType CharSet System ";
 
 fn listed(words: &str, name: &str) -> bool {
     words.contains(&format!(" {name} "))
@@ -207,6 +241,11 @@ pub fn line(text: &str) -> String {
     let flat: String = text.chars().map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c }).collect();
     // A backslash at the end would take the next line with it.
     flat.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['\\', ' ']).into()
+}
+
+/// A comment as it stands behind something.
+fn behind(note: &str) -> String {
+    if note.is_empty() { String::new() } else { format!(" // {note}") }
 }
 
 /// Notes behind each other, each once.
@@ -280,18 +319,23 @@ fn clean(to: To, name: &str) -> String {
     if let Some((end, _)) = out.char_indices().nth(LONGEST) {
         out.truncate(end);
     }
+    // Some words say nothing to the parser, such as `IN`. The headers of Windows define them as nothing.
+    let silent = |out: &str| {
+        let read = parse::c("", &format!("struct hexed_probe {{ int {out}; }};"), 8, &Types::default());
+        !read.is_ok_and(|l| matches!(l.get("hexed_probe").map(|d| &d.kind), Some(Kind::Struct(f)) if f.len() == 1 && *f[0].name == *out))
+    };
     let taken = match to {
-        To::C | To::Cpp => listed(C, &out),
+        To::C | To::Cpp => listed(C, &out) || silent(&out),
         To::Rust => listed(RUST, &out),
         To::CSharp => listed(CSHARP, &out),
-        // Some words say nothing to the parser, such as `IN`.
-        To::Yours => {
-            let read = parse::c("", &format!("struct hexed_probe {{ int {out}; }};"), 8, &Types::default());
-            !read.is_ok_and(|l| matches!(l.get("hexed_probe").map(|d| &d.kind), Some(Kind::Struct(f)) if f.len() == 1 && *f[0].name == *out))
-        }
+        To::Yours => silent(&out),
     };
     if taken {
         out.push('_');
+        // Others say nothing by how they begin, such as `__field0`.
+        if matches!(to, To::C | To::Cpp | To::Yours) && silent(&out) {
+            out.insert(0, '_');
+        }
     }
     out
 }
@@ -339,6 +383,31 @@ impl Writer<'_> {
         for n in &all {
             self.visit(n, 0);
         }
+        if self.to == To::C {
+            self.one_room();
+        }
+    }
+
+    /// The constants of all enums and the types share their names in C, so a constant gets its own when all types have theirs.
+    fn one_room(&mut self) {
+        for s in &mut self.shapes {
+            let Form::Enum { values, .. } = &mut s.what else { continue };
+            for c in values {
+                let types = &self.names.used;
+                let taken = |n: &str| types.contains(n) || listed(SPOKEN, n);
+                let name = if taken(&c.name) || self.constants.used.contains(&c.name) { format!("{}_{}", s.name, c.name) } else { c.name.clone() };
+                let name = self.constants.take(name, &taken);
+                if name != c.name && c.was.is_empty() {
+                    c.was = std::mem::take(&mut c.name);
+                }
+                c.name = name;
+            }
+        }
+    }
+
+    /// The names of members in a class. What the text calls types itself would be hidden behind them in C++.
+    fn room(&self) -> Names {
+        Names { used: if self.to == To::Cpp { SPOKEN.split_whitespace().map(String::from).collect() } else { HashSet::new() }, ..Default::default() }
     }
 
     fn fields(&self, name: &str) -> Vec<Field> {
@@ -373,6 +442,8 @@ impl Writer<'_> {
         let yours = self.to == To::Yours;
         let deeper = |t: &Type| Box::new(self.plain(t, depth + 1));
         match self.types.strip(ty) {
+            // The text has that one already.
+            Type::Named(n) if !yours && matches!(&**n, "GUID" | "_GUID") && self.is_record(n) && self.types.get(n).is_some_and(|d| d.size == 16) => Type::Prim(Prim::Guid),
             Type::Named(n) => Type::Named(self.types.get(n).map_or(n, |d| &d.name).clone()),
             Type::Pointer(t) => match self.plain(t, depth + 1) {
                 // What it leads to has to be known in full for a row of it.
@@ -435,16 +506,16 @@ impl Writer<'_> {
         }
         let given = self.name_of(name);
         let what = match &def.kind {
-            Kind::Enum { flags, values } => self.enumeration(&def, &given, *flags, values),
+            Kind::Enum { flags, values } => self.enumeration(&def, *flags, values),
             _ => {
                 self.near(&def, depth);
-                let mut scope = Names::default();
+                let mut scope = self.room();
                 // A member called like its class is none in these.
                 if matches!(self.to, To::Cpp | To::CSharp) {
                     scope.used.insert(given.clone());
                 }
                 let mut told = HashSet::new();
-                let mut body = self.body(&def, (&def.name, &given), 0, &mut scope, &mut told, 0);
+                let mut body = self.body(&def, (&def.name, &given), &def.name, 0, &mut scope, &mut told, 0);
                 self.settle(&mut body, &given, def.align);
                 pads(&mut body, &mut scope, if self.to == To::Yours { "unknown" } else { "padding" });
                 Form::Record(body)
@@ -497,22 +568,15 @@ impl Writer<'_> {
         }
     }
 
-    fn enumeration(&mut self, def: &Def, given: &str, flags: bool, values: &[(Arc<str>, u64)]) -> Form {
+    fn enumeration(&mut self, def: &Def, flags: bool, values: &[(Arc<str>, u64)]) -> Form {
         let mut own = Names::default();
-        let one_room = self.to == To::C;
-        let mut out = vec![];
-        for (n, v) in values {
+        let values = values.iter().map(|(n, value)| {
             let clean = Some(self.clean(n)).filter(|n| !n.is_empty()).unwrap_or_else(|| "value".into());
-            let name = if one_room {
-                let clash = self.constants.used.contains(&clean) || self.names.used.contains(&clean);
-                let types = &self.names.used;
-                self.constants.take(if clash { format!("{given}_{clean}") } else { clean }, &|n| types.contains(n))
-            } else {
-                own.take(clean, &|_| false)
-            };
-            out.push((name, *v));
-        }
-        Form::Enum { flags, signed: self.types.signed(&def.name), values: out }
+            let name = own.take(clean, &|_| false);
+            Constant { was: if name == **n { String::new() } else { line(n) }, name, value: *value }
+        });
+        let values = values.collect();
+        Form::Enum { flags, signed: self.types.signed(&def.name), values }
     }
 
     // ---- taking apart
@@ -532,7 +596,7 @@ impl Writer<'_> {
                 (size.saturating_mul(*n as u64), align, firm)
             }
             Type::Named(n) => match self.index.get(n).map(|&i| &self.shapes[i]) {
-                Some(Shape { what: Form::Record(b), size, .. }) => (*size as u64, b.how.got, b.how.align.unwrap_or(1)),
+                Some(Shape { what: Form::Record(b), size, .. }) => (*size as u64, b.how.got, b.how.firm),
                 Some(s) => (s.size as u64, s.size, 1),
                 None => match self.types.strip(ty) {
                     Type::Named(_) => self.types.get(n).map_or((0, 1, 1), |d| (d.size as u64, d.align.max(1), if d.align > 8 { d.align } else { 1 })),
@@ -554,8 +618,10 @@ impl Writer<'_> {
         }
     }
 
-    /// `class` is the type as it was called and as it is called here. `told` has the places whose comment has been said.
-    fn body(&mut self, def: &Def, class: (&str, &str), base: u32, scope: &mut Names, told: &mut HashSet<u32>, depth: u32) -> Body {
+    /// `class` is the type as it was called and as it is called here, and `path` leads from there to what is spelled
+    /// out in it. `told` has the comments that have been said.
+    #[allow(clippy::too_many_arguments)]
+    fn body(&mut self, def: &Def, class: (&str, &str), path: &str, base: u32, scope: &mut Names, told: &mut HashSet<(String, u32)>, depth: u32) -> Body {
         let fields = self.fields(&def.name);
         let union = matches!(def.kind, Kind::Union(_));
         let end = base as u64 + def.size as u64;
@@ -574,7 +640,9 @@ impl Writer<'_> {
                 continue;
             }
             let size = size as u32;
-            let said = if told.insert(offset) { (self.notes)(class.0, offset) } else { None };
+            let own = format!("{path}.{}", f.name);
+            let mut ask = |of: &str| if told.insert((of.into(), offset)) { (self.notes)(of, offset) } else { None };
+            let said = ask(&own).or_else(|| ask(class.0));
             let other = (!known.is_empty() && known != *f.name || known.is_empty() && !f.name.is_empty()).then(|| f.name.to_string());
             let mut note = joined(said.into_iter().chain(other).chain(self.lost(&f.ty)));
             if let Some((first, width)) = f.bits {
@@ -589,13 +657,10 @@ impl Writer<'_> {
                     continue;
                 }
                 let name = scope.take(if known.is_empty() { format!("bits_{offset:X}") } else { known }, &|_| false);
-                let bit = Bit { name, first, width };
+                let bit = Bit { name, first, width, note };
                 match parts.last_mut() {
-                    Some(Part { offset: o, size: s, note: all, what: Is::Bits { bits, .. }, .. }) if (*o, *s) == (offset, size) && !union && bits.last().is_some_and(|b| b.first + b.width <= first) => {
-                        *all = joined([std::mem::take(all), note]);
-                        bits.push(bit);
-                    }
-                    _ => parts.push(Part { offset, size, name: String::new(), note, what: Is::Bits { ty, bits: vec![bit] } }),
+                    Some(Part { offset: o, size: s, what: Is::Bits { bits, .. }, .. }) if (*o, *s) == (offset, size) && !union && bits.last().is_some_and(|b| b.first + b.width <= first) => bits.push(bit),
+                    _ => parts.push(Part { offset, size, name: String::new(), note: String::new(), what: Is::Bits { ty, bits: vec![bit] } }),
                 }
                 continue;
             }
@@ -605,16 +670,15 @@ impl Writer<'_> {
                 front = false;
                 let far = !known.is_empty() || !dims.is_empty();
                 // Members of something without a name are in the room of the class.
-                let mut own = Names::default();
+                let mut own_room = self.room();
                 let name = if far { scope.take(if known.is_empty() { format!("part_{offset:X}") } else { known }, &|_| false) } else { String::new() };
-                let body = self.body(&d, class, offset, if far { &mut own } else { scope }, told, depth + 1);
+                let body = self.body(&d, class, if f.name.is_empty() { path } else { &own }, offset, if far { &mut own_room } else { scope }, told, depth + 1);
                 parts.push(Part { offset, size, name, note, what: Is::Group { body, dims } });
                 continue;
             }
             let short = |n: &str| self.clean(n.rsplit("::").next().unwrap_or(n));
             let is_base = front && f.name.is_empty() && matches!(&ty, Type::Named(n) if self.sayable(&ty) && matches!(self.types.get(n).map(|d| &d.kind), Some(Kind::Struct(_))))
-                // The compiler of Microsoft fills the end of an aligned base with what comes next.
-                && (self.to == To::Yours || self.measure(&ty).2 == 1) && parts.last().is_none_or(|p| p.offset + p.size == offset);
+                && !self.unended(&ty) && parts.last().is_none_or(|p| p.offset + p.size == offset);
             front &= is_base;
             let bare = match &ty {
                 _ if !known.is_empty() => known,
@@ -728,7 +792,7 @@ impl Writer<'_> {
                 Is::Bits { .. } => (p.size as u64, lowered(p.size, 1)),
                 Is::Pad | Is::Raw => (p.size as u64, 1),
                 Is::Group { body, .. } if self.to == To::Rust => {
-                    if pack.is_some() && body.how.firm {
+                    if pack.is_some() && body.how.firm > 1 {
                         return None;
                     }
                     (p.size as u64, lowered(body.how.got, 1))
@@ -747,7 +811,23 @@ impl Writer<'_> {
     }
 
     fn firm(&self, ty: &Type) -> bool {
-        matches!(element(ty).0, Type::Named(n) if matches!(self.index.get(n).map(|&i| &self.shapes[i].what), Some(Form::Record(b)) if b.how.firm))
+        self.measure(ty).2 > 1
+    }
+
+    /// Whether the compiler of Microsoft fills the end of a base with what comes next. It does where the size of that
+    /// comes from an alignment written on it, or from one that its own packing does not lower.
+    fn unended(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Named(n) if matches!(self.index.get(n).map(|&i| &self.shapes[i].what), Some(Form::Record(b)) if b.how.align.is_some() || b.how.pack.is_some_and(|p| p < b.how.firm)))
+    }
+
+    /// The alignment that anything in here asks for.
+    fn asked(&self, body: &Body) -> u32 {
+        let of = |p: &Part| match &p.what {
+            Is::Field(t) | Is::Base(t) => self.measure(t).2,
+            Is::Group { body, .. } => self.asked(body).max(body.how.firm),
+            _ => 1,
+        };
+        body.parts.iter().map(of).max().unwrap_or(1)
     }
 
     /// The least that has to be asked for. `want` is the alignment it should have, 0 if nobody cares.
@@ -755,17 +835,13 @@ impl Writer<'_> {
         if self.to == To::CSharp {
             return Some(TIGHT);
         }
-        let inside = body.parts.iter().any(|p| match &p.what {
-            Is::Field(t) | Is::Base(t) => self.firm(t),
-            Is::Group { body, .. } => body.how.firm,
-            _ => false,
-        });
+        let inside = self.asked(body);
         let want = if want.is_power_of_two() && body.size.is_multiple_of(want) { want } else { 0 };
         [None, Some(4), Some(2), Some(1)].into_iter().find_map(|pack| {
             let (_, got) = self.lay(body, pack).filter(|l| l.0 == body.size as u64 && (want == 0 || l.1 <= want))?;
             // Rust has either the one or the other.
             let align = Some(want).filter(|w| *w > got && !(self.to == To::Rust && pack.is_some()));
-            Some(How { pack, align, got: align.unwrap_or(got), firm: inside || align.is_some() })
+            Some(How { pack, align, got: align.unwrap_or(got), firm: inside.max(align.unwrap_or(1)) })
         })
     }
 
@@ -793,8 +869,8 @@ impl Writer<'_> {
     fn loosen(&self, body: &mut Body, all: &mut Vec<String>) {
         for p in &mut body.parts {
             let stiff = match &mut p.what {
-                Is::Field(t) => if self.to == To::Rust { self.firm(t) } else { self.measure(t).2 > 1 },
-                Is::Group { body, .. } if self.to == To::Rust => body.how.firm,
+                Is::Field(t) => self.firm(t),
+                Is::Group { body, .. } if self.to == To::Rust => body.how.firm > 1,
                 Is::Group { body, .. } => {
                     self.loosen(body, all);
                     false
@@ -893,7 +969,6 @@ impl Writer<'_> {
     fn members(&self, body: &Body, room: usize, scope: &HashSet<String>, out: &mut String) {
         let tab = "    ".repeat(room);
         let byte = if self.to == To::Yours { "BYTE" } else { "uint8_t" };
-        let behind = |note: &str| if note.is_empty() { String::new() } else { format!(" // {note}") };
         let mut before = 0;
         for p in &body.parts {
             let unit = std::mem::take(&mut before);
@@ -909,11 +984,11 @@ impl Writer<'_> {
                         _ = writeln!(out, "{tab}{ty} : 0;");
                     }
                     let mut at = 0;
-                    for (i, b) in bits.iter().enumerate() {
+                    for b in bits {
                         if b.first > at {
                             _ = writeln!(out, "{tab}{ty} : {};", b.first - at);
                         }
-                        _ = writeln!(out, "{tab}{ty} {} : {};{}", b.name, b.width, if i == 0 { note.as_str() } else { "" });
+                        _ = writeln!(out, "{tab}{ty} {} : {};{}", b.name, b.width, behind(&b.note));
                         at = b.first + b.width;
                     }
                     before = p.size;
@@ -921,8 +996,9 @@ impl Writer<'_> {
                 }
                 Is::Group { body, dims } => {
                     _ = writeln!(out, "{tab}{} {{", if body.union { "union" } else { "struct" });
-                    let own = named(body);
-                    self.members(body, room + 1, if p.name.is_empty() { scope } else { &own }, out);
+                    // Those of what is around it hide a type in here as well.
+                    let all = if p.name.is_empty() { None } else { Some(scope.union(&named(body)).cloned().collect()) };
+                    self.members(body, room + 1, all.as_ref().unwrap_or(scope), out);
                     let dims: String = dims.iter().map(|n| format!("[{n}]")).collect();
                     writeln!(out, "{tab}}}{}{}{dims};{note}", if p.name.is_empty() { "" } else { " " }, p.name)
                 }
@@ -962,7 +1038,7 @@ impl Writer<'_> {
         }
     }
 
-    fn c_enum(&self, s: &Shape, flags: bool, signed: bool, values: &[(String, u64)], out: &mut String) {
+    fn c_enum(&self, s: &Shape, flags: bool, signed: bool, values: &[Constant], out: &mut String) {
         let bits = s.size * 8;
         let under = format!("{}int{bits}_t", if signed { "" } else { "u" });
         // A number of C is an `int`.
@@ -979,7 +1055,8 @@ impl Writer<'_> {
             To::C => {
                 _ = writeln!(out, "typedef {under} {};", s.name);
                 if !fits {
-                    values.iter().for_each(|(n, v)| _ = writeln!(out, "#define {n} {}", value(*v)));
+                    // It has no enums of this size, and a `#define` would mean every member of that name too.
+                    values.iter().for_each(|c| _ = writeln!(out, "static const {under} {} = {};{}", c.name, value(c.value), behind(&c.was)));
                 }
                 if !fits || values.is_empty() {
                     return;
@@ -989,7 +1066,7 @@ impl Writer<'_> {
             To::Cpp => _ = writeln!(out, "enum class {} : {under} {{", s.name),
             _ => _ = writeln!(out, "enum {}{} : {under} {{", if flags { "__bitmask " } else { "" }, s.name),
         }
-        values.iter().for_each(|(n, v)| _ = writeln!(out, "    {n} = {},", value(*v)));
+        values.iter().for_each(|c| _ = writeln!(out, "    {} = {},{}", c.name, value(c.value), behind(&c.was)));
         _ = if self.to == To::C && s.size == 4 { writeln!(out, "}} {};", s.name) } else { writeln!(out, "}};") };
     }
 
@@ -1093,10 +1170,10 @@ impl Writer<'_> {
                 Prim::Int(n, true) | Prim::UnixTime(n) | Prim::Bool(n @ 2..) => format!("i{}", n as u32 * 8),
                 Prim::Float(n) => format!("f{}", n as u32 * 8),
                 Prim::Guid => "GUID".into(),
-                Prim::Void => "core::ffi::c_void".into(),
+                Prim::Void => "::core::ffi::c_void".into(),
                 p => format!("u{}", p.size() as u32 * 8),
             },
-            _ => "core::ffi::c_void".into(),
+            _ => "::core::ffi::c_void".into(),
         }
     }
 
@@ -1121,10 +1198,10 @@ impl Writer<'_> {
                 Form::Enum { signed, values, .. } => {
                     let under = format!("{}{}", if *signed { "i" } else { "u" }, s.size * 8);
                     _ = writeln!(out, "#[repr(transparent)]\n#[derive(Clone, Copy, PartialEq, Eq)]\npub struct {}(pub {under});\n\nimpl {0} {{", s.name);
-                    for (n, v) in values {
+                    for c in values {
                         let wide = 64 - s.size * 8;
-                        let v = if *signed { (((v << wide) as i64) >> wide).to_string() } else { number(*v) };
-                        _ = writeln!(out, "    pub const {n}: Self = Self({v});");
+                        let v = if *signed { (((c.value << wide) as i64) >> wide).to_string() } else { number(c.value) };
+                        _ = writeln!(out, "    pub const {}: Self = Self({v});{}", c.name, behind(&c.was));
                     }
                     out.push_str("}\n\n");
                     _ = writeln!(checks, "const _: () = assert!(size_of::<{}>() == {});", s.name, s.size);
@@ -1167,9 +1244,9 @@ impl Writer<'_> {
                     dims.iter().rev().fold(title, |t, n| format!("[{t}; {n}]"))
                 }
             };
-            _ = writeln!(text, "    pub {called}: {ty},{}", if note.is_empty() { String::new() } else { format!(" // {note}") });
+            _ = writeln!(text, "    pub {called}: {ty},{}", behind(&note));
             if !matches!(p.what, Is::Pad) {
-                _ = writeln!(checks, "const _: () = assert!(core::mem::offset_of!({name}, {called}) == {});", number((p.offset - body.offset) as u64));
+                _ = writeln!(checks, "const _: () = assert!(::core::mem::offset_of!({name}, {called}) == {});", number((p.offset - body.offset) as u64));
             }
         }
         out.push_str(&text);
@@ -1182,7 +1259,8 @@ impl Writer<'_> {
         let all = bits.iter().map(|b| if b.width == 1 { format!("{} is bit {}", b.name, b.first) } else { format!("{} is bits {} to {}", b.name, b.first, b.first + b.width - 1) });
         let all = all.collect::<Vec<_>>().join(", ");
         self.left_out.push(format!("{class}.{name}: There are no fields of bits here. {all}"));
-        *note = joined([all, std::mem::take(note)]);
+        let notes = bits.iter().filter(|b| !b.note.is_empty()).map(|b| if bits.len() > 1 { format!("{}: {}", b.name, b.note) } else { b.note.clone() });
+        *note = joined([all, std::mem::take(note)].into_iter().chain(notes));
         name
     }
 
@@ -1198,8 +1276,8 @@ impl Writer<'_> {
                 Form::Enum { flags, signed, values } => {
                     let wide = 64 - s.size * 8;
                     _ = writeln!(out, "{}public enum {} : {}\n{{", if *flags { "[Flags]\n" } else { "" }, s.name, whole(s.size as u8, *signed));
-                    for (n, v) in values {
-                        _ = writeln!(out, "    {n} = {},", if *signed { (((v << wide) as i64) >> wide).to_string() } else { number(*v) });
+                    for c in values {
+                        _ = writeln!(out, "    {} = {},{}", c.name, if *signed { (((c.value << wide) as i64) >> wide).to_string() } else { number(c.value) }, behind(&c.was));
                     }
                     out.push_str("}\n\n");
                 }
@@ -1258,6 +1336,9 @@ impl Writer<'_> {
                 Is::Pad => continue,
                 // Members may share their bytes, so they can be in the class itself.
                 Is::Group { body, dims } if name.is_empty() && dims.is_empty() => {
+                    if !note.is_empty() {
+                        _ = writeln!(text, "    // {note}");
+                    }
                     self.csharp_fields(class, body, base, own, out, text);
                     continue;
                 }
@@ -1304,7 +1385,7 @@ impl Writer<'_> {
                 }
             };
             let (before, field) = field.split_once("] ").filter(|_| field.starts_with('[')).map_or((String::new(), field.as_str()), |(a, f)| (format!("{a}] "), f));
-            _ = writeln!(text, "    [FieldOffset({})] {before}public {field};{}", number((p.offset - base) as u64), if note.is_empty() { String::new() } else { format!(" // {note}") });
+            _ = writeln!(text, "    [FieldOffset({})] {before}public {field};{}", number((p.offset - base) as u64), behind(&note));
         }
     }
 
@@ -1317,8 +1398,8 @@ impl Writer<'_> {
     }
 }
 
-const LOOSE: How = How { pack: None, align: None, got: 1, firm: false };
-const TIGHT: How = How { pack: Some(1), align: None, got: 1, firm: false };
+const LOOSE: How = How { pack: None, align: None, got: 1, firm: 1 };
+const TIGHT: How = How { pack: Some(1), align: None, got: 1, firm: 1 };
 
 /// A number of C#.
 fn whole(size: u8, signed: bool) -> &'static str {

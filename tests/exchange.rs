@@ -191,7 +191,8 @@ fn all_of(what: &str, types: &Types, roots: &[&str]) {
         }
         if matches!(lang, Lang::C | Lang::Cpp) {
             let (_, problems) = parse::lenient("Again", &text, ptr, &Types::default());
-            assert!(problems.is_empty(), "{what} {lang:?}: {:?}", &problems[..problems.len().min(9)]);
+            let line = |p: &String| text.lines().nth(p.split([' ', ':']).nth(1)?.parse::<usize>().ok()? - 1).map(|l| format!("{p}: {l}"));
+            assert!(problems.is_empty(), "{what} {lang:?}: {:#?}", problems.iter().take(9).map(line).collect::<Vec<_>>());
         }
     }
     for all_bytes in [true, false] {
@@ -292,6 +293,86 @@ fn no_name_breaks_the_text() {
     }
 }
 
+/// Every comment comes along with its own field, in classes that nobody asked for as well.
+#[test]
+fn comments_stay_with_their_fields() {
+    let source = "typedef struct Held {
+    int seven; // seven
+} Held;
+struct Player {
+    struct {
+        int x; // two
+        int y; // three
+    } pos; // four
+    union {
+        int u; // five
+        float f; // six
+    };
+    struct {
+        short low; // ten
+        short high;
+    }; // eleven
+    struct Tagged {
+        int z; // twelve
+    } tagged;
+    struct {
+        char c; // thirteen
+    } list[4];
+    Held held;
+    int a : 3; // eight
+    int b : 4; // nine
+    BYTE unknown_24[8]; // who knows
+};
+";
+    let y = Yours::read(source, &Types { libs: vec![win32::lib(8)] }, 8);
+    assert!(y.problems().is_empty(), "{:?}", y.problems());
+    for lang in [Lang::C, Lang::Cpp, Lang::Rust, Lang::CSharp] {
+        let out = emit::own(&y, &["Player"], lang);
+        println!("{}", out.text);
+        for (name, note) in [("x", "two"), ("y", "three"), ("pos", "four"), ("u", "five"), ("f", "six"), ("low", "ten"), ("", "eleven"), ("z", "twelve"), ("c", "thirteen"), ("seven", "seven"), ("a", "eight"), ("b", "nine"), ("unknown_24", "who knows")] {
+            let all: Vec<&str> = out.text.lines().filter(|l| l.contains("//") && l.split("//").nth(1).unwrap().split([';', ':']).any(|w| w.trim() == note)).collect();
+            assert_eq!(all.len(), 1, "{lang:?} {note}: {all:?}\n{}", out.text);
+            let bits = matches!(name, "a" | "b") && !matches!(lang, Lang::C | Lang::Cpp);
+            assert!(name.is_empty() || bits || all[0].contains(&format!(" {name};")) || all[0].contains(&format!(" {name}:")) || all[0].contains(&format!(" {name}[")) || all[0].contains(&format!(" {name} :")), "{lang:?} {name}: {}", all[0]);
+        }
+        compiled("comments", &out.text, lang, 8);
+    }
+}
+
+/// What one of them is called means nothing else at the place where it is said.
+#[test]
+fn names_stay_out_of_each_others_way() {
+    let source = "
+struct Pos { int q; };
+struct Thing;
+enum Big : uint64_t { health = 5, Least = 0x8000000000000000 };
+enum K { Thing = 1, GUID = 2, Pos = 3 };
+struct S { Big a; int health; K k; struct Thing *t; };
+struct Outer { int Pos; struct { struct Pos x; struct { struct Pos y; } deep; } in; };
+struct Same { struct Pos Pos; struct { struct Pos x; } in; };
+struct Words { int errno; int GUID; int uint8_t; unsigned char c; };";
+    let mut lib = (*library(source, 8).libs[0]).clone();
+    let guid = |n: &str| Def { name: n.into(), kind: Kind::Struct(vec![field("Data1", int(), 0), field("Data2", Type::Array(Box::new(int()), 3), 4)]), size: 16, align: 4 };
+    lib.insert(guid("_GUID"));
+    lib.insert(class("core", 4, vec![field("core", int(), 0)]));
+    lib.insert(class("std", 4, vec![field("std", int(), 0)]));
+    lib.insert(Def { name: "size_of".into(), kind: Kind::Enum { flags: false, values: vec![("value__".into(), 1)] }, size: 4, align: 4 });
+    lib.insert(class("Ids", 44, vec![field("a", Type::Prim(Prim::Guid), 0), field("b", Type::Named("_GUID".into()), 16), field("c", Type::Named("size_of".into()), 32), field("d", Type::Named("core".into()), 36), field("e", Type::Named("std".into()), 40)]));
+    let types = Types { libs: vec![Arc::new(lib)] };
+    // Alone, and with the class that a PDB has for it.
+    for roots in [&["Ids"][..], &["_GUID", "Ids"], &["S", "K", "Big"], &["Outer", "Same", "Words"], &["core", "Ids", "S", "Outer", "Same", "Words", "_GUID"]] {
+        for lang in [Lang::C, Lang::Cpp, Lang::Rust, Lang::CSharp] {
+            let out = emit::emit(&types, roots, lang, &silent);
+            assert_eq!(out.left_out, Vec::<String>::new(), "{lang:?}");
+            compiled("apart", &out.text, lang, 8);
+            if matches!(lang, Lang::C | Lang::Cpp) {
+                let (_, problems) = parse::lenient("Again", &out.text, 8, &Types::default());
+                assert!(problems.is_empty(), "{problems:?}\n{}", out.text);
+            }
+        }
+    }
+}
+
 #[test]
 fn what_cannot_be_written_is_said() {
     let types = library("typedef int Number; struct Head { int a; char tail[]; }; struct Holds { struct Head h; int b; };", 8);
@@ -323,6 +404,23 @@ fn a_class_of_somebody_else_can_be_copied() {
     }
 }
 
+/// Sizes, alignments and places as hexed has them, put before the compiler.
+fn agreed(what: &str, source: &str, names: &[&str], ptr: u8) -> Types {
+    let types = library(source, ptr);
+    let mut text = String::from("#include <stddef.h>\n");
+    text += source;
+    for name in names {
+        let d = types.get(name).unwrap();
+        text += &format!("static_assert(sizeof({name}) == {}, \"size of {name}\");\nstatic_assert(alignof({name}) == {}, \"alignment of {name}\");\n", d.size, d.align);
+        let (Kind::Struct(all) | Kind::Union(all)) = &d.kind else { panic!() };
+        for f in all.iter().filter(|f| !f.name.is_empty() && !f.name.starts_with("__")) {
+            text += &format!("static_assert(offsetof({name}, {}) == {}, \"{name}.{0}\");\n", f.name, f.offset);
+        }
+    }
+    compiled(what, &text, Lang::Cpp, ptr);
+    types
+}
+
 /// The compiler lowers bases and the table of a packed class as it lowers any field.
 #[test]
 fn a_packed_class_has_its_base_where_the_compiler_has_it() {
@@ -341,22 +439,84 @@ struct Both : Table, Plain { virtual void g(); double c; };
 struct After { char c; Based b; Table t; Both both; };
 #pragma pack(pop)
 struct Holder { char c; Based b; Table t; Both both; };";
-    let mut n = 0;
     for ptr in [8, 4] {
-        let types = library(source, ptr);
-        let mut text = String::from("#include <stddef.h>\n");
-        text += source;
-        for name in ["Table", "Plain", "Based", "Both", "After", "Holder"] {
-            let d = types.get(name).unwrap();
-            text += &format!("static_assert(sizeof({name}) == {}, \"size of {name}\");\nstatic_assert(alignof({name}) == {}, \"alignment of {name}\");\n", d.size, d.align);
-            let Kind::Struct(all) = &d.kind else { panic!() };
-            for f in all.iter().filter(|f| !f.name.is_empty() && !f.name.starts_with("__")) {
-                text += &format!("static_assert(offsetof({name}, {}) == {}, \"{name}.{0}\");\n", f.name, f.offset);
+        agreed("packed", source, &["Table", "Plain", "Based", "Both", "After", "Holder"], ptr);
+    }
+}
+
+/// An alignment that something asks for holds for all that has it in its bytes, however deep, and no packing lowers it.
+#[test]
+fn an_alignment_reaches_all_around_it() {
+    let classes = "
+struct Kid : Holds { char d; };
+struct Tail : Own { char d; };
+struct Later : Two, Holds { char e; };
+struct Deep : Later { char f; };
+struct Field { char a; Holds h; };
+struct Rows { char a; Holds h[2]; };
+struct Under { char a; Field f; };
+struct Alias { char a; Named n; };
+struct Member { char a; __declspec(align(16)) int m; };
+struct Grand : Member { char g; };
+struct Spelled { char a; struct { char b; Wide w; } in; };
+union Either { char a; Holds h; };
+struct Union { char c; Either e; };
+struct Smaller { char a; Low l; };
+struct Small : Two, Smaller { char z; };
+struct Bit : Two, Eight1 { char z; };
+struct Filled : Thin { char c; };
+struct Again : Filled { char d; };
+struct Second : Thin, Two { short s; };
+struct Table : Virtual { char d; };
+struct Over : Table { virtual void g(); char e; };
+struct Holder { char c; Again a; };";
+    let before = "
+struct __declspec(align(16)) Wide { int x[4]; };
+struct Holds { Wide w; };
+struct Own { Wide w; char z; };
+struct Two { char a; };
+struct __declspec(align(16)) Thin { int x; };
+struct __declspec(align(16)) Virtual { virtual void f(); char c; };
+struct __declspec(align(4)) Low { double d; char c; };
+struct __declspec(align(8)) Eight { char c; };
+struct Eight1 { Eight e; };
+typedef __declspec(align(32)) int Named;";
+    let names = ["Kid", "Tail", "Later", "Deep", "Field", "Rows", "Under", "Alias", "Member", "Grand", "Spelled", "Either", "Union", "Smaller", "Small", "Bit", "Filled", "Again", "Second", "Table", "Over", "Holder"];
+    for ptr in [8, 4] {
+        for pack in [0, 1, 4] {
+            let source = if pack == 0 { format!("{before}{classes}\n") } else { format!("{before}\n#pragma pack(push, {pack}){classes}\n#pragma pack(pop)\n") };
+            let types = agreed("aligned", &source, &names, ptr);
+            assert!(pack != 0 || (types.get("Kid").unwrap().size, types.get("Later").unwrap().size) == (32, 48));
+            // Written out again it is the same, and all of it can be said.
+            for lang in [Lang::C, Lang::Cpp, Lang::Rust, Lang::CSharp] {
+                let out = emit::emit(&types, &names, lang, &silent);
+                if matches!(lang, Lang::C | Lang::Cpp) {
+                    assert_eq!(out.left_out, Vec::<String>::new(), "{lang:?} {pack}\n{}", out.text);
+                }
+                if lang != Lang::Rust || ptr == 8 {
+                    compiled("aligned_out", &out.text, lang, ptr);
+                }
+            }
+            let own = emit::declarations(&types, &names, &silent, &|_| false, &|_| false, false);
+            let again = library(&own.text(), ptr);
+            for (was, name, text) in &own.all {
+                let (a, b) = (types.get(was).unwrap(), again.get(name).unwrap());
+                assert_eq!((a.size, a.align, bytes_of(&types, a)), (b.size, b.align, bytes_of(&again, b)), "{was} {pack}\n{text}");
             }
         }
-        n += compiled("packed", &text, Lang::Cpp, ptr) as u32;
     }
-    println!("{n} compiled");
+}
+
+/// Such a class is shown as the compiler has it. `amend` cannot say a field in the bytes of a base, so it
+/// leaves the text as it is.
+#[test]
+fn a_class_in_the_end_of_its_base_is_changed_in_the_text() {
+    use amend::{At, Expect, Op};
+    let y = Yours::read("struct __declspec(align(16)) Thin { int x; };\nstruct Filled : Thin {\n    char c;\n    int d;\n};\n", &Types::default(), 8);
+    let c = y.class("Filled").unwrap();
+    assert_eq!((c.size, places(&y, "Filled")), (16, vec!["0 16 ".into(), "4 1 c".into(), "8 4 d".into()]));
+    let op = Op::Rename { at: At { offset: 8, len: 4, name: "d".into() }, name: "e".into() };
+    assert!(amend::amend(&y, "Filled", &[op], &Expect::default()).is_err());
 }
 
 // ---- files of ReClass
@@ -505,6 +665,70 @@ fn what_is_not_known_is_said() {
     assert_eq!((&*i.objects[0].at, &i.left_out[..]), ("[\"x y.dll\"+0x10]+0x8", &["A: Its address is one of another run".to_string()][..]));
 }
 
+/// Behind something of unknown length nobody knows where anything lies, also in what holds it.
+#[test]
+fn an_unknown_length_ends_all_that_hold_it() {
+    let inner = r#"<class uuid="i" name="Inner"><node type="Int64Node" name="a"/><node type="HoloNode" name="b"/><node type="Int64Node" name="c"/></class><class uuid="z" name="Void"><node type="FunctionNode" name="f"/></class>"#;
+    let of = |nodes: &str| read(&net(&format!(r#"<classes><class uuid="t" name="Top"><node type="ClassInstanceNode" name="outer" reference="o"/><node type="Int8Node" name="last"/></class><class uuid="o" name="Outer"><node type="Int32Node" name="id"/>{nodes}<node type="Int32Node" name="hp"/></class>{inner}</classes>"#)));
+    let instance = |id: &str| format!(r#"<node type="ClassInstanceNode" name="in" reference="{id}"/>"#);
+    let array = |id: &str| format!(r#"<node type="ArrayNode" name="in" count="3">{}</node>"#, instance(id));
+    let union = |inside: &str| format!(r#"<node type="UnionNode" name="in"><node type="Int32Node" name="n"/>{inside}</node>"#);
+    let pointer = format!(r#"<node type="PointerNode" name="in">{}</node>"#, instance("i"));
+    let ends = "so its class ends there";
+    for (nodes, places_in, line) in [
+        (instance("i"), "0 4 id\n4 8 in", format!("Outer.in: Nobody knows how long Inner is, {ends}")),
+        (instance("z"), "0 4 id", format!("Outer.in: Nobody knows how long Void is, {ends}")),
+        (array("i"), "0 4 id\n4 8 in", format!("Outer.in: Nobody knows how long Inner is. Only the first of 3 is there, {ends}")),
+        (array("z"), "0 4 id", format!("Outer.in: Nobody knows how long Void is, {ends}")),
+        (union(r#"<node type="HoloNode" name="b"/>"#), "0 4 id\n4 4 in", format!("Outer.in: Nobody knows how long this union is, {ends}")),
+        (union(&instance("i")), "0 4 id\n4 8 in", format!("Outer.in: Nobody knows how long this union is, {ends}")),
+    ] {
+        let i = of(&nodes);
+        let y = taken_in(&i, 8);
+        assert_eq!(places(&y, "Outer").join("\n"), places_in, "{nodes}\n{}", i.source);
+        assert!(i.left_out.contains(&line), "{line}\n{:#?}", i.left_out);
+        // And so on, one further out.
+        assert_eq!(places(&y, "Top").len(), 1, "{}", i.source);
+        assert!(i.left_out.contains(&format!("Top.outer: Nobody knows how long Outer is, {ends}")), "{:#?}", i.left_out);
+    }
+    // For something that leads there nobody has to know.
+    let i = of(&pointer);
+    assert_eq!(places(&taken_in(&i, 8), "Top").join("\n"), "0 16 outer\n10 1 last", "{}", i.source);
+    // What is there already is meant as it is there, and nothing is said of the one that is left out.
+    let known = Types { libs: vec![Arc::new(library("struct Inner { int a, b, c; };", 8).libs[0].as_ref().clone())] };
+    let text = net(&format!(r#"<classes><class uuid="o" name="Outer">{}<node type="Int32Node" name="hp"/></class>{inner}</classes>"#, instance("i")));
+    let (i, _) = reclass::open(text.as_bytes()).unwrap().written(&known, &|e| if e.name == "Inner" { reclass::Way::LeaveOut } else { reclass::Way::Rename }, &|_| false);
+    assert!(i.source.contains("Inner in;") && !i.source.contains("hp"), "{}", i.source);
+    assert_eq!(i.left_out, [format!("Outer.in: Nobody knows how long Inner is in the file, {ends}"), format!("Void.f: It is code and no pointer to some, {ends}")]);
+}
+
+/// Of a class that is left out nothing is said, but of those it holds.
+#[test]
+fn what_is_left_out_takes_no_other_line_with_it() {
+    let known = library("struct Outer { int a; };", 8);
+    let text = net(r#"<classes><class uuid="o" name="Outer"><node type="HoloNode" name="x"/></class><class uuid="p" name="Outside"><node type="ClassInstanceNode" name="q" reference="i"/></class><class uuid="i" name="Inner"><node type="HoloNode" name="b"/></class></classes>"#).replace(r#"<node type="HoloNode" name="x"/>"#, r#"<node type="ClassInstanceNode" name="q" reference="i"/>"#);
+    let (i, _) = reclass::open(text.as_bytes()).unwrap().written(&known, &|e| if e.name == "Outer" { reclass::Way::LeaveOut } else { reclass::Way::Rename }, &|_| false);
+    assert!(i.left_out[0].starts_with("Inner.b: ") && i.left_out[1].starts_with("Outside.q: ") && i.left_out.len() == 2, "{:?}", i.left_out);
+}
+
+/// Something without bytes cannot be there, but it may have been called something.
+#[test]
+fn what_has_no_bytes_is_said() {
+    let i = read(&one(r#"<node type="ClassInstanceNode" name="none" reference="e"/><node type="ArrayNode" name="never" count="0"><node type="Int32Node"/></node><node type="Utf8TextNode" name="N00000001" comment="a word" length="0"/><node type="Utf8TextNode" name="N00000002" length="0"/><node type="UnionNode" name="void"/><node type="Int32Node" name="hp"/>"#).replace("<classes>", r#"<classes><class uuid="e" name="Empty"/>"#));
+    let line = |n: &str| format!("Player.{n}: It has no bytes, so it is left out");
+    assert_eq!(i.left_out, [line("none"), line("never"), line("+0"), line("void")]);
+    assert_eq!(places(&taken_in(&i, 8), "Player"), ["0 4 hp"]);
+}
+
+/// Only a larger upper half says that a file cannot be read by those who came before it.
+#[test]
+fn files_of_the_first_version_are_read() {
+    let nodes = r#"<node type="VTableNode" name="N00000001"/><node type="UTF8TextNode" name="word" length="8"/><node type="ClassPtrNode" name="next" reference="p"/><node type="UTF16TextPtrNode" name="motd"/><node type="ClassInstanceArrayNode" name="all" count="2" reference="v"/>"#;
+    let i = read(&one(nodes).replace("65537", "1"));
+    assert_eq!(places(&taken_in(&i, 8), "Player").join("\n"), "0 8 vtable\n8 8 word\n10 8 next\n18 8 motd\n20 24 all", "{}", i.source);
+    assert!(i.source.contains("Player *next;"), "{}", i.source);
+}
+
 #[test]
 fn names_that_are_taken_get_another() {
     let i = reclass::read(one("<node type=\"PointerNode\" name=\"next\"><node type=\"ClassInstanceNode\" reference=\"p\"/></node><node type=\"ClassInstanceNode\" name=\"v\" reference=\"v\"/>").as_bytes(), 8, &|n| matches!(n, "Player" | "Player_2")).unwrap();
@@ -536,6 +760,11 @@ fn hostile_files_are_refused_quickly() {
     assert_eq!(no(&vec![b' '; (16 << 20) + 1]), "The file is larger than 16 MB");
     assert_eq!(no(net(&"<a>".repeat(100_000)).as_bytes()), "The file is nested too deeply");
     assert_eq!(no(net(&"<a/>".repeat(200_001)).as_bytes()), "There are more than 200000 things in the file");
+    // They are counted for themselves, wherever they are.
+    let crowd = zip("Data.xml", net(&format!("<a {}/>", "a=\"\" ".repeat(9 << 20))).as_bytes(), true);
+    assert!(crowd.len() < 200_000);
+    assert_eq!(no(&crowd), "There are more than 2000000 things in the file");
+    assert_eq!(no(net(&format!("<a {}/>", "a=\"\"".repeat(12)).repeat(190_000)).as_bytes()), "There are more than 2000000 things in the file");
     let own = "The file declares things of its own, which is not read here";
     assert_eq!(no(b"<!DOCTYPE x [<!ENTITY a \"aaaa\">]><reclass/>"), own);
     assert_eq!(no(net("<classes><class name=\"&a;\"/></classes>").as_bytes()), own);

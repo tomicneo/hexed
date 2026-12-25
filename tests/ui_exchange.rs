@@ -9,7 +9,7 @@ use hexed::{
 use std::path::{Path, PathBuf};
 use window::{game::*, *};
 
-const MINE: &str = "struct Vec {\n    float x, y, z;\n};\n\nstruct Player {\n    int64_t table;\n    int id; // who it is\n    Vec pos;\n};\n\nstruct Boss {\n    Player self;\n    int rage;\n};\n";
+const MINE: &str = "struct Vec {\n    float x, y, z;\n};\n\nstruct Player {\n    int64_t table;\n    int id; // who it is\n    Vec pos;\n    struct {\n        int x; // two\n        int y; // three\n        int z;\n    } last; // four\n};\n\nstruct Boss {\n    Player self;\n    int rage;\n};\n";
 
 fn kept(h: &H) -> Project {
     h.state().settings.projects.get(Path::new("C:/samples/game.exe")).cloned().unwrap_or_default()
@@ -173,6 +173,48 @@ fn classes_of_another_width_have_to_be_wanted() {
     click(&mut h, "Import");
     until(&mut h, "it closes", |h| !open(h));
     assert!(kept(&h).source.contains("Player"));
+}
+
+/// Every place that is not opened is named before anything is done, and only the others are counted.
+#[test]
+fn places_that_are_not_opened_are_named() {
+    let (mut h, _) = program();
+    let class = |name: &str, at: &str| format!(r#"<class uuid="{name}" name="{name}" address="{at}"><node type="Int32Node" name="x"/></class>"#);
+    let at = |n: usize| format!("&lt;game.exe&gt;+{:X}", 0x3010 + n * 8);
+    // One is open already, as something else.
+    act(&mut h, Act::Append { doc: None, text: "struct Mine {\n    int a;\n};".into() });
+    act(&mut h, Act::Open { at: "\"game.exe\"+0x3010".into(), ty: "Mine".into() });
+    settle(&mut h, 5);
+    let few = [class("First", &at(0)), class("Second", &at(1)), class("Twin", &at(1)), class("Far", "[&lt;game.exe&gt;+10"), class("Heap", "1F4A0")].concat();
+    let file = made("places", true, &format!("<classes>{few}</classes>"));
+    drop_in(&mut h, &file.0);
+    until(&mut h, "what is in it", |h| shown(h, "5 classes and 1 place in memory"));
+    settle(&mut h, 20);
+    for line in ["\"game.exe\"+0x3010 is open as Mine and becomes First", "Twin: Second is at the same place, so no tab is opened for it", "Far: [\"game.exe\"+0x10 cannot be found. ", "Heap: Its address is one of another run"] {
+        assert!(shown(&h, line), "{line}");
+    }
+    shot(&mut h, "exchange-places");
+    press(&mut h, Key::Enter);
+    until(&mut h, "it closes", |h| !open(h));
+    let objects = |h: &H| kept(h).objects.iter().map(|o| (o.ty.clone(), o.at.clone())).collect::<Vec<_>>();
+    assert_eq!(objects(&h), [("First".into(), "\"game.exe\"+0x3010".into()), ("Second".to_string(), "\"game.exe\"+0x3018".to_string())]);
+    assert!(h.state().messages().contains(&"Imported 5 classes and 1 place in memory"), "{:?}", h.state().messages());
+    // More than there can be tabs.
+    settle(&mut h, 5);
+    let many: String = (2..72).map(|n| class(&format!("C{n}"), &at(n))).collect();
+    let file = made("many", true, &format!("<classes>{many}</classes>"));
+    drop_in(&mut h, &file.0);
+    until(&mut h, "what is in it", |h| shown(h, "70 classes and 62 places in memory"));
+    settle(&mut h, 20);
+    for n in 64..72 {
+        assert!(shown(&h, &format!("C{n}: Only 64 can be open, so no tab is opened for it")), "{n}");
+    }
+    assert!(!shown(&h, "C63: "));
+    shot(&mut h, "exchange-places-many");
+    press(&mut h, Key::Enter);
+    until(&mut h, "it closes", |h| !open(h));
+    assert_eq!(objects(&h).len(), 64);
+    assert!(h.state().messages().contains(&"Imported 70 classes and 62 places in memory"), "{:?}", h.state().messages());
 }
 
 #[test]
