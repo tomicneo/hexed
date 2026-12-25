@@ -8,6 +8,7 @@ use super::{
     menu,
     model::{Act, Cell, Key, Pane, Part, Pinned},
     rows::{Row, Shown},
+    subject,
 };
 use crate::{
     dbg::moment::When,
@@ -51,6 +52,10 @@ pub struct Editing {
 #[derive(Clone, Default)]
 struct Field {
     cell: Option<Cell>,
+    /// The text it was opened with. As long as that is still there, nobody has said anything.
+    from: Option<String>,
+    /// The document and the object that it was opened in.
+    place: Option<(u64, Option<String>)>,
     /// Only the number of an array is selected, since that is what was asked for.
     count: bool,
     /// What was typed, and why it cannot be that.
@@ -68,6 +73,8 @@ struct Typed {
     row: Row,
     cell: Cell,
     text: String,
+    /// It is what was there when the field was opened.
+    same: bool,
     bytes: Vec<u8>,
     /// Tab goes on to the cell beside it, forward or back.
     on: Option<bool>,
@@ -173,10 +180,16 @@ pub(super) fn beside(app: &mut App, ctx: &Context, row: &Row, from: Option<Part>
 
 fn begin(app: &mut App, ctx: &Context, e: Editing, count: bool) {
     app.classes.pane.choice = None;
+    let f = Field { from: Some(e.text.clone()), place: place(app), count, drawn: ctx.cumulative_pass_nr(), ..Default::default() };
     app.classes.pane.editing = Some(e);
-    let f = Field { count, drawn: ctx.cumulative_pass_nr(), ..Default::default() };
     ctx.data_mut(|d| d.insert_temp(field_id(), f));
     ctx.request_repaint();
+}
+
+/// What the rows are of now.
+fn place(app: &App) -> Option<(u64, Option<String>)> {
+    let doc = subject(app)?;
+    Some((doc, commit::shown(app, doc).map(|o| o.at)))
 }
 
 fn unknown(row: &Row) -> bool {
@@ -296,7 +309,8 @@ pub fn cell(ui: &mut Ui, rect: Rect, row: &Row, s: &mut Pane, types: &Types, act
         if let Some((text, why)) = &f.wrong && *text == e.text {
             return Some(why.clone());
         }
-        if e.text.trim().is_empty() {
+        // Not all that is shown can be typed, such as the name of a type that is only declared.
+        if e.text.trim().is_empty() || f.same(&e.text) {
             return None;
         }
         match part {
@@ -364,10 +378,11 @@ pub fn cell(ui: &mut Ui, rect: Rect, row: &Row, s: &mut Pane, types: &Types, act
     if enter || on.is_some() {
         // Until it is known whether it can be that, and if it cannot, one goes on typing.
         resp.request_focus();
-        let bytes = if part == Part::Value { value(types, row, &e) } else { Ok(vec![]) };
+        let same = f.same(&e.text);
+        let bytes = if part == Part::Value && !same { value(types, row, &e) } else { Ok(vec![]) };
         let fine = wrong(&e, &f).is_none() && !(e.text.trim().is_empty() && matches!(part, Part::Size | Part::Address));
         if let (Ok(bytes), true) = (bytes, fine) {
-            ctx.data_mut(|d| d.insert_temp(typed_id(), Some(Typed { row: row.clone(), cell: e.cell.clone(), text: e.text.clone(), bytes, on })));
+            ctx.data_mut(|d| d.insert_temp(typed_id(), Some(Typed { row: row.clone(), cell: e.cell.clone(), text: e.text.clone(), same: same && !f.count, bytes, on })));
             ctx.request_repaint();
         }
     } else if resp.lost_focus() {
@@ -401,9 +416,16 @@ fn select(ctx: &Context, id: Id, text: &str, count: bool) {
     ctx.memory_mut(|m| m.request_focus(id));
 }
 
-/// The offer that Enter takes: the one chosen, or the first if what is typed is no type.
+impl Field {
+    /// Whether the text is the one it was opened with.
+    fn same(&self, text: &str) -> bool {
+        self.from.as_deref() == Some(text)
+    }
+}
+
+/// The offer that Enter takes: the one chosen, or the first if what somebody typed is no type.
 fn picked(f: &Field, text: &str, types: &Types) -> Option<usize> {
-    f.pick.or((!text.trim().is_empty() && f.offers.0 == text && parse::expr(text, types).is_err()).then_some(0)).filter(|i| *i < f.offers.1.len())
+    f.pick.or((!text.trim().is_empty() && !f.same(text) && f.offers.0 == text && parse::expr(text, types).is_err()).then_some(0)).filter(|i| *i < f.offers.1.len())
 }
 
 /// Types that are what bytes are most often, after those of the user.
@@ -434,7 +456,8 @@ fn offers(types: &Types, text: &str) -> Vec<(String, u64)> {
     let defs = || types.libs.iter().flat_map(|l| l.defs.iter()).map(|d| &*d.name).filter(|n| n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b':'));
     let starts = |n: &str| n.len() >= core.len() && n.as_bytes()[..core.len()].eq_ignore_ascii_case(core.as_bytes());
     let class = |n: &str| types.get(n).is_some_and(|d| matches!(d.kind, Kind::Struct(_) | Kind::Union(_)));
-    for n in defs().filter(|n| n.eq_ignore_ascii_case(core) && class(n)) {
+    let own = types.libs.iter().filter(|l| l.name == "Yours").flat_map(|l| l.defs.iter()).map(|d| &*d.name).filter(|n| starts(n));
+    for n in defs().filter(|n| n.eq_ignore_ascii_case(core)).chain(own).filter(|n| class(n)) {
         // One is in another more often by a pointer.
         add(n, tail);
         if tail.is_empty() {
@@ -503,6 +526,12 @@ pub(super) fn tend(app: &mut App, ctx: &Context) {
         // The menu had the keyboard, and it goes back to the row unless something else is shown now.
         let elsewhere = matches!(what, Do::Declaration | Do::Alike | Do::Enter) || app.classes.pane.editing.is_some();
         app.classes.pane.entered |= !elsewhere && ctx.memory(|m| m.focused()).is_none();
+    }
+    // Another file or object has rows of its own, perhaps with the same offsets, and none of them was meant.
+    if app.classes.pane.editing.is_some() && ctx.data(|d| d.get_temp::<Field>(field_id())).and_then(|f| f.place).is_some_and(|p| place(app) != Some(p)) {
+        app.classes.pane.editing = None;
+        ctx.data_mut(|d| d.remove_temp::<Option<Typed>>(typed_id()));
+        shut(ctx);
     }
     let armed = app.debug.view().map_or(vec![], |v| v.breakpoints.iter().filter(|b| !b.spec.quiet && !b.spec.trigger.runs()).filter_map(|b| b.address).collect());
     menu::arm(ctx, armed);
@@ -573,6 +602,9 @@ fn meant(app: &mut App, t: &Typed, e: &Editing) -> Result<Option<Act>, String> {
     let on_row = |s: &Pane, op: Op| keys::change(s, site.object.as_ref().map(|o| &*o.at), std::slice::from_ref(row), vec![op], "").map(Some);
     let s = &app.classes.pane;
     if t.cell.key.0.is_empty() {
+        if t.same {
+            return Ok(None);
+        }
         let class = keys::open_class(app)?;
         if t.cell.what == Part::Name {
             return if text.is_empty() { Err("A class needs a name".into()) } else { Ok((text != class).then(|| Act::RenameClass { old: class, new: text.into() })) };
@@ -580,6 +612,10 @@ fn meant(app: &mut App, t: &Typed, e: &Editing) -> Result<Option<Act>, String> {
         let was = commit::read(app, site.doc).and_then(|y| y.class(&class).ok()).map(|c| c.size).ok_or("There is no such class any more")?;
         let n = size(text)?;
         return Ok((n != was).then(|| Act::Change { class, ops: vec![Op::Resize(n)], expect: Expect { size: Some(was), pieces: vec![] }, say: "" }));
+    }
+    // The bytes and the declaration may be others by now, and nobody said that they should not be.
+    if t.same && ORDER.contains(&t.cell.what) {
+        return Ok(None);
     }
     match t.cell.what {
         Part::Name if text == name(row) => Ok(None),

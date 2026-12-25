@@ -1,5 +1,5 @@
 //! Values that are written: into the program, or into the file that is looked at.
-use super::{Step, address, read};
+use super::{ELSE, Step, address, read};
 use crate::{
     dbg::{Command, SharedMemory, moment::When},
     re::types::{Field, Kind, Prim, Type, Types, parse},
@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 const MOVED: &str = "The object moved. Look again";
 const ENDED: &str = "The program has ended";
+const THEN: &str = "Back to now first";
 /// Seconds until a written value has to be there.
 const THERE: f64 = 0.2;
 
@@ -84,7 +85,7 @@ fn prepared(app: &App, p: &Pinned) -> Result<(Way, Vec<u8>, Vec<u8>), String> {
     } else {
         let (Some(view), Some(memory)) = (app.debug.view().filter(|v| v.alive()), app.debug.memory()) else { return Err(ENDED.into()) };
         if app.debug.past.when != When::Now {
-            return Err("Back to now first".into());
+            return Err(THEN.into());
         }
         if p.pid != Some(view.pid) || !found(app, d, p) {
             return Err(MOVED.into());
@@ -161,31 +162,39 @@ fn put(app: &mut App, ctx: &Context, way: Way, pid: u32, va: u64, was: &[u8], is
     ctx.request_repaint_after_secs(THERE as f32);
 }
 
-/// Put back what was there before a step, as long as nobody else has written there. Without a text in the
-/// refusal somebody has.
-pub(super) fn back(app: &mut App, ctx: &Context, pid: u32, va: u64, from: &[u8], to: &[u8]) -> Result<(), Option<String>> {
-    let (Some(view), Some(memory)) = (app.debug.view().filter(|v| v.alive() && v.pid == pid), app.debug.memory()) else { return Err(Some(ENDED.into())) };
-    drop(view);
-    if app.debug.past.when == When::Now {
-        app.flush_writes();
+/// Why a step was not taken back.
+pub(super) enum No {
+    /// It never can be again.
+    Lost(&'static str),
+    /// Something else comes first, and then it can be.
+    Wait(&'static str),
+}
+
+/// Put back what was there before a step, as long as nobody else has written there.
+pub(super) fn back(app: &mut App, ctx: &Context, pid: u32, va: u64, from: &[u8], to: &[u8]) -> Result<(), No> {
+    let Some(memory) = app.debug.memory().filter(|_| app.debug.view().is_some_and(|v| v.alive() && v.pid == pid)) else { return Err(No::Lost(ENDED)) };
+    // What is shown is a picture of another moment. Written into that, it would only be thrown away.
+    if app.debug.past.when != When::Now {
+        return Err(No::Wait(THEN));
     }
+    app.flush_writes();
     // One that was just written may not have reached the program yet.
     let on_its_way = app.classes.history.written.iter().any(|w| w.pid == pid && w.va == va && w.is == from);
     if !on_its_way && there(&memory, va, from.len()).as_deref() != Some(from) {
-        return Err(None);
+        return Err(No::Lost(ELSE));
     }
     put(app, ctx, way(app, va, to.len()), pid, va, from, to);
     Ok(())
 }
 
 /// Take a step in a file back, or do it again, if nothing else was done to it since.
-pub(super) fn file(app: &mut App, ctx: &Context, doc: u64, generation: u64, redo: bool) -> Result<(), Option<String>> {
-    let Some(d) = app.docs.iter_mut().find(|d| d.id == doc) else { return Err(Some("The file was closed".into())) };
+pub(super) fn file(app: &mut App, ctx: &Context, doc: u64, generation: u64, redo: bool) -> Result<(), No> {
+    let Some(d) = app.docs.iter_mut().find(|d| d.id == doc) else { return Err(No::Lost("The file was closed")) };
     let files = &mut app.classes.history.files;
     let before = files.before.get(&(doc, generation)).copied();
     let (from, to) = if redo { (before, Some(generation)) } else { (Some(generation), before) };
     if from != Some(files.like(doc, d.buffer.generation)) || !d.undo(redo, ctx.input(|i| i.time)) {
-        return Err(None);
+        return Err(No::Lost(ELSE));
     }
     if let Some(to) = to {
         files.like.insert((doc, d.buffer.generation), to);

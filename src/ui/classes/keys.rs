@@ -564,6 +564,7 @@ fn with_row(app: &mut App, ctx: &Context, rows: &dyn Rows, what: Do) -> Result<(
         }
         Do::Declaration => {
             let class = class_of(&site, &row)?;
+            front(app, &site);
             app.act(ctx, Action::Definition(Of::Type(class)));
         }
         // Done above, without a row.
@@ -889,6 +890,15 @@ fn plus(n: u64) -> String {
     if n == 0 { String::new() } else { format!("+0x{n:X}") }
 }
 
+/// Bring the document that the classes are about to the front. What is shown elsewhere is always of the active
+/// one, and that may be the file of a library, which knows nothing of them.
+fn front(app: &mut App, site: &Site) {
+    if let Some(i) = app.docs.iter().position(|d| d.id == site.doc) {
+        app.active = i;
+        app.keep();
+    }
+}
+
 fn code(app: &mut App, ctx: &Context, site: &Site, row: &Row) -> Result<(), String> {
     let to = row.va.and_then(|va| site.pointer(app, va)).ok_or("It points to nothing")?;
     app.act(ctx, Action::GotoAddress(to));
@@ -988,7 +998,10 @@ fn stop(app: &mut App, ctx: &Context, site: &Site, rows: &dyn Rows, row: &Row, w
     // By its path if that finds it in the next run as well.
     let path = way(app, site, rows, row).filter(|w| w.contains('[') && view.is_some());
     let by = |n: u64| path.as_ref().map_or_else(|| None, |w| Some(crate::dbg::Place::Path(format!("{w}{}", plus(n)))));
-    let set = view.as_ref().map(|v| v.breakpoints.iter().filter(|b| !b.spec.quiet && (b.spec.place == place || by(0).is_some_and(|p| b.spec.place == p) || b.address == Some(va)) && !b.spec.trigger.runs()).map(|b| b.id).collect::<Vec<_>>()).unwrap_or_default();
+    // One that does not fit a register is watched in several pieces, which go together.
+    let parts = session::pieces(va, len).unwrap_or_else(|| vec![(0, 0)]);
+    let here = |v: &State, b: &Breakpoint, at: Option<u64>| b.place == place || parts.iter().any(|(o, _)| at.or(v.address(&b.place)) == Some(va + o) || by(*o).is_some_and(|p| b.place == p));
+    let set = view.as_ref().map(|v| v.breakpoints.iter().filter(|b| !b.spec.quiet && !b.spec.trigger.runs() && here(v, &b.spec, b.address)).map(|b| b.id).collect::<Vec<_>>()).unwrap_or_default();
     if !set.is_empty() || session::unset(app, &place, trigger) {
         set.into_iter().for_each(|id| app.send(Command::RemoveBreakpoint(id)));
         app.say(ctx, format!("No longer stops at {name}"), false);
@@ -1033,6 +1046,7 @@ fn alike(app: &mut App, ctx: &Context) -> Result<(), String> {
     let d = app.docs.iter_mut().find(|d| d.id == site.doc).ok_or("The file was closed")?;
     (d.search.mode, d.search.query) = (Mode::Value, format!("0x{table:X}"));
     d.start_search(ctx);
+    front(app, &site);
     app.act(ctx, Action::Reveal(View::Search));
     Ok(())
 }

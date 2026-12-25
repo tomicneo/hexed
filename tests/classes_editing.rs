@@ -1,8 +1,9 @@
 //! Changing classes and values: what each key does to a row, what goes with it, and how it is taken back.
 //! The rows are made by hand here, as the pane would show them. PNGs go to `shots/know-editing-*.png`.
+mod dll;
 mod window;
 use hexed::{
-    dbg::{Armed, Breakpoint, Command, Place, Status, Then, Trigger, View as State},
+    dbg::{Armed, Batch, Breakpoint, Command, Module, Past, Place, Reason, Status, Then, Trigger, View as State, moment::When},
     re::{
         know::{Object, Project},
         source::amend::{self, At, Op, What, Yours},
@@ -17,6 +18,7 @@ use hexed::{
             rows::{Plan, Row, Shown},
         },
         commands::{set_hands, shortcut_for},
+        debug::StandIn,
     },
 };
 use eframe::egui::{Order, Sense};
@@ -224,6 +226,40 @@ fn many_rows_are_one_step() {
     assert_eq!((said(&h).as_str(), steps(&h)), ("These belong to different classes. Choose fields of one", n));
 }
 
+/// Another file may have a class of that name with the same bytes in it, and nobody asked about that one.
+#[test]
+fn a_choice_is_about_the_file_it_was_offered_for() {
+    let mut h = files();
+    let text = "struct Class_1 {\n    int first;\n    BYTE unknown_4[4];\n    int second;\n    BYTE unknown_C[4];\n};";
+    for i in [1, 0] {
+        h.state_mut().active = i;
+        act(&mut h, append(text));
+    }
+    let wide = Act::Change { class: "Class_1".into(), ops: vec![Op::Type { at: At { offset: 4, len: 4, name: String::new() }, ty: "int64_t".into(), over: amend::Over::Refuse }], expect: Default::default(), say: "" };
+    let sources = |h: &H| h.state().docs.iter().map(|d| d.project.source.clone()).collect::<Vec<_>>();
+    let before = sources(&h);
+    act(&mut h, wide.clone());
+    let choice = h.state().classes.pane.choice.clone().expect("a choice");
+    // Even if it was clicked in the very frame in which the other file came up.
+    h.state_mut().active = 1;
+    act(&mut h, choice.ways[0].1.clone());
+    assert_eq!((sources(&h) == before, said(&h).as_str()), (true, "That was about another file. Nothing was changed"));
+    // It goes away with the file.
+    h.state_mut().active = 0;
+    act(&mut h, wide.clone());
+    settle(&mut h, 3);
+    assert!(h.state().classes.pane.choice.is_some(), "nothing has come between");
+    h.state_mut().active = 1;
+    h.step();
+    assert!(h.state().classes.pane.choice.is_none());
+    h.state_mut().active = 0;
+    act(&mut h, wide);
+    let choice = h.state().classes.pane.choice.clone().expect("a choice");
+    act(&mut h, choice.ways[0].1.clone());
+    let now = sources(&h);
+    assert!(!now[0].contains("second") && now[1] == before[1], "{now:?}");
+}
+
 /// Pressed again, a key goes on to the next one of its kind.
 #[test]
 fn a_key_goes_through_its_kinds() {
@@ -280,6 +316,137 @@ fn a_class_is_renamed_wherever_it_is_said() {
     // A name that is taken is refused, with nothing changed.
     act(&mut h, Act::RenameClass { old: "Player".into(), new: "Team".into() });
     assert_eq!((said(&h).as_str(), source(&h) == before.source), ("There is a Team already", true));
+}
+
+/// Two files that have nothing to do with each other.
+fn files() -> H {
+    let mut h = blank([900.0, 600.0]);
+    for name in ["a.exe", "b.exe"] {
+        h.state_mut().add(Buffer::from_vec(vec![7; 64]));
+        h.state_mut().docs.last_mut().unwrap().name = name.into();
+    }
+    settle(&mut h, 5);
+    h
+}
+
+/// Breakpoints are read with the types of the program, or of the file they are in.
+#[test]
+fn a_breakpoint_about_another_class_of_that_name_is_left_alone() {
+    let rename = || Act::RenameClass { old: "Player".into(), new: "Hero".into() };
+    let point = |place| Breakpoint { condition: "[rcx]:Player.health > 3".into(), ..Breakpoint::at(place) };
+    let (mut h, _) = player();
+    change(&mut h, |v| v.breakpoints = vec![Armed { id: 1, spec: point(Place::Module("game.exe".into(), 0x1000)), address: None, hits: 0, error: String::new() }]);
+    h.state_mut().add(Buffer::from_vec(vec![7; 64]));
+    settle(&mut h, 5);
+    assert_eq!(h.state().active, 1, "a file that is no part of the program");
+    act(&mut h, append(PLAYER));
+    h.state_mut().program.sent.clear();
+    act(&mut h, rename());
+    assert!(h.state().docs[1].project.source.contains("struct Hero") && source(&h).contains("struct Player"));
+    assert!(h.state().program.sent.is_empty(), "{:?}", h.state().program.sent);
+    h.state_mut().active = 0;
+    act(&mut h, rename());
+    assert!(matches!(&h.state().program.sent[..], [Command::ChangeBreakpoint(1, b)] if b.condition.contains("Hero")), "{:?}", h.state().program.sent);
+
+    // Without a program all files share one list.
+    let mut h = files();
+    let path = Place::Path("[b.exe+10]:Player.next".into());
+    h.state_mut().debug.breakpoints = vec![point(Place::Module("a.exe".into(), 0x10)), point(Place::Module("b.exe".into(), 0x10)), point(path.clone())];
+    // This one came with its file, and nobody has started that yet.
+    h.state_mut().docs[1].project.breakpoints = vec![point(path)];
+    let conditions = |h: &H| h.state().debug.breakpoints.iter().map(|b| b.condition.contains("Hero")).collect::<Vec<_>>();
+    h.state_mut().active = 0;
+    act(&mut h, append(PLAYER));
+    act(&mut h, rename());
+    assert_eq!(conditions(&h), [true, false, false], "{}", said(&h));
+    act(&mut h, Act::Undo);
+    assert_eq!(conditions(&h), [false; 3], "{}", said(&h));
+    h.state_mut().active = 1;
+    act(&mut h, append(PLAYER));
+    act(&mut h, rename());
+    assert_eq!(conditions(&h), [false, true, true]);
+}
+
+/// What a library says of a name in its own text is what its marks mean, whatever kind of type that is.
+#[test]
+fn a_library_that_has_a_name_itself_keeps_it() {
+    let path = Path::new("C:/samples/engine.dll");
+    for (text, follows) in [
+        ("enum Player { NONE, SOME };", false),
+        ("typedef int Player;", false),
+        ("struct Player { int other; };", false),
+        ("struct Team {\n    struct Player *lead;\n};", true),
+        ("typedef struct Player Player;", true),
+        ("// each Player", true),
+    ] {
+        let (mut h, _) = player();
+        change(&mut h, |v| v.modules = v.modules.iter().cloned().chain([Module { name: "engine.dll".into(), path: path.into(), base: 0x7FF0_0000_0000, size: 0x5000, build: None }]).collect());
+        h.state_mut().settings.projects.insert(path.into(), Project { source: text.into(), types: [(0x400, ("Player".to_string(), "who".to_string()))].into(), ..Default::default() });
+        settle(&mut h, 3);
+        act(&mut h, Act::RenameClass { old: "Player".into(), new: "Hero".into() });
+        assert!(source(&h).contains("struct Hero {"), "{}", said(&h));
+        let p = &h.state().settings.projects[path];
+        assert_eq!((p.types[&0x400].0.as_str(), p.source.as_str()), (if follows { "Hero" } else { "Player" }, text));
+    }
+}
+
+/// Closing a tab is no step, so nothing would ever bring it back. It must not hold up all that came before.
+#[test]
+fn a_closed_tab_does_not_hold_up_the_others() {
+    let (mut h, _) = player();
+    let close = |h: &mut H| {
+        let was = kept(h).objects[0].clone();
+        act(h, Act::Object { n: 0, was, now: None });
+        assert!(kept(h).objects.is_empty());
+    };
+    let rename = |h: &mut H| act(h, Act::RenameClass { old: "Player".into(), new: "Hero".into() });
+    let (before, n) = (source(&h), steps(&h));
+    let ctx = h.ctx.clone();
+    h.state_mut().act(&ctx, Action::Keep("[game.exe+3010]:Player.health".into()));
+    rename(&mut h);
+    let after = source(&h);
+    close(&mut h);
+    act(&mut h, Act::Undo);
+    assert_eq!((source(&h) == before, steps(&h), kept(&h).objects.len()), (true, n, 0), "{}", said(&h));
+    act(&mut h, Act::Redo);
+    assert_eq!((source(&h) == after, steps(&h), kept(&h).objects.len()), (true, n + 1, 0), "{}", said(&h));
+    act(&mut h, Act::Undo);
+    act(&mut h, Act::Undo);
+    assert!(!source(&h).contains("Player"), "and what came before as well: {}", said(&h));
+    act(&mut h, Act::Redo);
+
+    // An object of another run is the same one, with what is known of this run.
+    act(&mut h, Act::Open { at: "rcx".into(), ty: "Player".into() });
+    rename(&mut h);
+    change(&mut h, |v| v.pid = 5000);
+    h.step();
+    act(&mut h, Act::Open { at: "rcx".into(), ty: String::new() });
+    act(&mut h, Act::Undo);
+    let o = |ty: &str| vec![Object { ty: ty.into(), at: "rcx".into(), pid: Some(5000), ..Default::default() }];
+    assert_eq!((source(&h) == before, kept(&h).objects), (true, o("Player")), "{}", said(&h));
+    act(&mut h, Act::Redo);
+    assert_eq!((source(&h) == after, kept(&h).objects), (true, o("Hero")), "{}", said(&h));
+
+    // One that only said something of a tab leaves nothing to take back, so the step before it is next.
+    let was = kept(&h).objects[0].clone();
+    act(&mut h, Act::Object { n: 0, was: was.clone(), now: Some(Object { name: "me".into(), ..was }) });
+    assert_eq!(steps(&h), n + 2);
+    close(&mut h);
+    act(&mut h, Act::Undo);
+    assert_eq!((source(&h) == before, steps(&h)), (true, n), "{}", said(&h));
+
+    // Nor does a breakpoint that was taken away.
+    let point = Breakpoint { condition: "[rcx]:Player.health > 3".into(), ..Breakpoint::at(Place::Module("game.exe".into(), 0x1000)) };
+    change(&mut h, |v| v.breakpoints = vec![Armed { id: 1, spec: point, address: None, hits: 0, error: String::new() }]);
+    settle(&mut h, 3);
+    rename(&mut h);
+    // The program has not answered yet, so the one there is still the old one. That is no reason to forget it.
+    act(&mut h, Act::Undo);
+    assert_eq!((source(&h) == after, said(&h).as_str()), (true, "It was changed elsewhere since"));
+    change(&mut h, |v| v.breakpoints.clear());
+    settle(&mut h, 3);
+    act(&mut h, Act::Undo);
+    assert!(source(&h) == before, "{}", said(&h));
 }
 
 #[test]
@@ -355,6 +522,79 @@ fn values_go_into_the_program() {
     }
     assert_eq!(said(&h), "The program changed it again at once");
     assert_eq!(steps(&h), n, "and there is nothing to take back");
+}
+
+/// An earlier moment is only a picture. Nothing can be written there, and nothing is forgotten for having tried.
+#[test]
+fn a_value_is_taken_back_only_now() {
+    let (mut h, memory) = player();
+    let p = pinned(&mut h, "18", &50u32.to_le_bytes());
+    act(&mut h, Act::Write(p));
+    memory.put(FIRST + 0x18, &50u32.to_le_bytes());
+    settle(&mut h, 20);
+    let v = h.state().debug.view().unwrap();
+    let past = Past { stop: 1, thread: 1, reason: Reason::Step, registers: v.registers.clone().into(), frames: v.frames.clone().into(), stack: (0x7_F000, [0; 64].into()), modules: v.modules.clone(), regions: v.regions.clone() };
+    h.state_mut().debug.state.stand_in.as_mut().unwrap().batch = Batch { stops: [past].into(), modules: v.modules.clone(), ..Default::default() };
+    change(&mut h, |v| v.stop = 2);
+    settle(&mut h, 10);
+    assert!(h.state_mut().debug.look_at(When::Stop(1)));
+    settle(&mut h, 5);
+    let (n, sent) = (steps(&h), writes(&h).len());
+    act(&mut h, Act::Undo);
+    settle(&mut h, 5);
+    assert_eq!((said(&h).as_str(), steps(&h), writes(&h).len()), ("Back to now first", n, sent));
+    assert_eq!(h.state().debug.past.when, When::Stop(1), "one goes on looking");
+    h.state_mut().debug.look_at(When::Now);
+    settle(&mut h, 5);
+    act(&mut h, Act::Undo);
+    assert_eq!((steps(&h), carried(&h, FIRST + 0x18, &50u32.to_le_bytes())), (n - 1, 100u32.to_le_bytes().to_vec()), "{}", said(&h));
+    // The same for doing it again.
+    memory.put(FIRST + 0x18, &100u32.to_le_bytes());
+    settle(&mut h, 20);
+    assert!(h.state_mut().debug.look_at(When::Stop(1)));
+    settle(&mut h, 5);
+    act(&mut h, Act::Redo);
+    assert_eq!((said(&h).as_str(), h.state().classes.history.undone.len()), ("Back to now first", 1));
+}
+
+/// These bytes, after all that was sent to the program.
+fn carried(h: &H, at: u64, was: &[u8]) -> Vec<u8> {
+    let mut out = was.to_vec();
+    for (va, b) in writes(h) {
+        for (i, b) in b.iter().enumerate() {
+            if let Some(o) = (va + i as u64).checked_sub(at).and_then(|n| out.get_mut(n as usize)) {
+                *o = *b;
+            }
+        }
+    }
+    out
+}
+
+/// Bits share their number with others, and those are what they are by then, not what they were.
+#[test]
+fn the_neighbours_of_bits_stay_as_they_are() {
+    let at = HEAP + 0x200;
+    let unit = |low: u32, high: u32, rest: u32| (low | high << 3 | rest << 8).to_le_bytes();
+    for running in [false, true] {
+        let (mut h, memory) = program();
+        memory.put(at, &unit(1, 2, 0x123));
+        act(&mut h, append("struct Bits {\n    unsigned low : 3;\n    unsigned high : 5;\n    unsigned rest : 24;\n};"));
+        act(&mut h, Act::Open { at: format!("{at:X}"), ty: "Bits".into() });
+        if running {
+            change(&mut h, |v| v.status = Status::Running);
+        }
+        settle(&mut h, 5);
+        let mut all = rows(&h, "Bits", at);
+        all.iter_mut().for_each(|r| r.key = Way(format!("0:{}", r.name).into()));
+        h.state_mut().program.sent.clear();
+        on(&mut h, &all, "0:high", Do::Value);
+        let e = h.state_mut().classes.pane.editing.take().unwrap_or_else(|| panic!("{}", said(&h)));
+        assert_eq!((e.text.as_str(), e.pinned.as_ref().unwrap().bits), ("2", Some((3, 5))));
+        memory.put(at, &unit(6, 2, 0x456));
+        act(&mut h, Act::Write(Pinned { is: unit(0, 21, 0).to_vec(), ..e.pinned.unwrap() }));
+        assert_eq!(carried(&h, at, &unit(6, 2, 0x456)), unit(6, 21, 0x456), "{} {:?}", said(&h), writes(&h));
+        assert_eq!(steps(&h), 2);
+    }
 }
 
 /// Somebody else has written there since.
@@ -462,6 +702,56 @@ fn a_field_stops_the_program() {
     h.state_mut().program.sent.clear();
     on(&mut h, &all, "18", Do::StopOnUse);
     assert!(matches!(&h.state().program.sent[..], [Command::AddBreakpoint(b)] if b.trigger == Trigger::ReadWrite(4)), "{:?} {}", h.state().program.sent, said(&h));
+}
+
+/// It takes several registers to watch a long one, and all of them are given back.
+#[test]
+fn a_long_field_stops_the_program_and_no_longer() {
+    let (mut h, _) = program();
+    act(&mut h, append("struct Player {\n    int64_t table;\n    char title[16];\n};"));
+    act(&mut h, Act::Open { at: "[game.exe+3010]".into(), ty: "Player".into() });
+    settle(&mut h, 5);
+    let all = rows(&h, "Player", FIRST);
+    h.state_mut().program.sent.clear();
+    on(&mut h, &all, "8", Do::Stop);
+    let set: Vec<_> = h.state().program.sent.iter().map(|c| if let Command::AddBreakpoint(b) = c { b.clone() } else { panic!("{c:?}") }).collect();
+    assert_eq!(set.iter().map(|b| b.trigger).collect::<Vec<_>>(), [Trigger::Write(8); 2], "{set:?}");
+    // With addresses, and before the program has worked them out.
+    for known in [true, false] {
+        let armed = |(i, b): (usize, &Breakpoint)| Armed { id: i as u32 + 1, spec: b.clone(), address: known.then_some(FIRST + 8 + 8 * i as u64), hits: 0, error: String::new() };
+        let other = Armed { id: 9, spec: Breakpoint { trigger: Trigger::Write(4), ..Breakpoint::at(Place::Address(FIRST + 0x18)) }, address: Some(FIRST + 0x18), hits: 0, error: String::new() };
+        change(&mut h, |v| v.breakpoints = set.iter().enumerate().map(armed).chain([other]).collect());
+        settle(&mut h, 3);
+        h.state_mut().program.sent.clear();
+        on(&mut h, &all, "8", Do::Stop);
+        assert!(matches!(h.state().program.sent[..], [Command::RemoveBreakpoint(1), Command::RemoveBreakpoint(2)]), "{:?}", h.state().program.sent);
+        assert_eq!(said(&h), "No longer stops at title");
+    }
+}
+
+/// The file of a library is in front, but the classes are about the program, and so is all they lead to.
+#[test]
+fn what_is_shown_elsewhere_is_of_the_program() {
+    let (mut h, _) = player();
+    let library = dll::Dll::new("own.dll", 2, 0x7FF0_0000_0000);
+    let folder = std::env::temp_dir().join(format!("hexed-editing-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("own.dll");
+    std::fs::write(&path, &library.file).unwrap();
+    change(&mut h, |v| v.modules = v.modules.iter().cloned().chain([Module { path: path.clone(), ..library.module() }]).collect());
+    h.state_mut().add(Buffer::open(&path).unwrap());
+    settle(&mut h, 10);
+    let all = rows(&h, "Player", FIRST);
+    for what in [Do::Declaration, Do::Alike] {
+        h.state_mut().active = 1;
+        on(&mut h, &all, "18", what);
+        assert_eq!(h.state().active, 0, "{what:?} {}", said(&h));
+        settle(&mut h, 5);
+        assert_eq!(h.state().active, 0);
+    }
+    assert_eq!((doc(&h).search.query.clone(), h.state().docs[1].search.query.as_str()), (format!("0x{:X}", DATA + 0x100), ""));
+    drop(h);
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 #[test]
@@ -818,7 +1108,8 @@ fn types_are_offered_while_one_types() {
     h.key_press(Key::ArrowDown);
     h.step();
     enter(&mut h, Key::Enter);
-    assert!(text(&h).is_none() && has(&h, "Player *field_10") || has(&h, "Player *"), "{:?} {}", text(&h), h.state().app.docs[0].project.source);
+    let at_10 = h.state().app.docs[0].project.source.lines().nth(4).unwrap_or_default().trim().to_string();
+    assert_eq!((text(&h), at_10.as_str()), (None, "Player *pointer_10;"), "{}", h.state().app.docs[0].project.source);
     refresh(&mut h, va);
     // Only the number is selected.
     ask(&mut h, "28", Do::Array);
@@ -839,6 +1130,135 @@ fn types_are_offered_while_one_types() {
     letters(&mut h, "Hero");
     enter(&mut h, Key::Enter);
     assert!(text(&h).is_none() && has(&h, "struct Hero {"), "{:?}", h.state().app.messages());
+}
+
+/// What the file or the program has at an address now.
+fn there(h: &Harness<'static, Over>, va: u64, n: u64) -> Vec<u8> {
+    let d = &h.state().app.docs[0];
+    let at = d.image.as_ref().unwrap().va_to_offset(va).unwrap();
+    d.buffer.view().slice(at..at + n).into_owned()
+}
+
+/// Tab goes through all cells of a row, and one that nobody typed into is as good as passed over. That its text
+/// would make other bytes says nothing: there are many that read as `true`, and as many that are no number.
+#[test]
+fn a_value_nobody_changed_is_not_written() {
+    let (mut h, va) = over();
+    let ctx = h.ctx.clone();
+    h.state_mut().app.act(&ctx, Action::SetSource(PLAYER.replace("BYTE unknown_10[8];", "bool alive; BYTE unknown_11[7];")));
+    let d = &mut h.state_mut().app.docs[0];
+    let at = d.image.as_ref().unwrap().va_to_offset(va).unwrap();
+    d.write(at + 0xC, &0x7FC0_0001u32.to_le_bytes(), false, 0.0);
+    d.write(at + 0x10, &[2], false, 0.0);
+    refresh(&mut h, va);
+    let state = |h: &Harness<'static, Over>| (h.state().app.docs[0].buffer.generation, h.state().app.classes.history.done.len(), there(h, va, 0x30));
+    let before = state(&h);
+    for (key, shown) in [("C", "NaN"), ("10", "true"), ("18", ""), ("28", "")] {
+        for k in [Key::Tab, Key::Enter] {
+            ask(&mut h, key, Do::Value);
+            let t = text(&h).unwrap_or_else(|| panic!("{key}: {:?}", h.state().app.messages()));
+            assert!(t.0 == Part::Value && (shown.is_empty() || t.1 == shown), "{t:?}");
+            enter(&mut h, k);
+            assert_eq!(text(&h).map(|t| t.0), (k == Key::Tab).then_some(Part::Type), "{:?}", h.state().app.messages());
+            assert!(state(&h) == before, "{key} by {k:?}");
+        }
+    }
+    enter(&mut h, Key::Escape);
+    // Typed, it is meant.
+    ask(&mut h, "10", Do::Value);
+    letters(&mut h, "false");
+    enter(&mut h, Key::Enter);
+    assert_eq!((there(&h, va + 0x10, 1), state(&h).1), (vec![0], before.1 + 1));
+}
+
+/// The program went on writing there while the field was open, and what it wrote is not turned back.
+#[test]
+fn a_value_that_moves_is_not_turned_back() {
+    let (first, memory) = program();
+    let view = first.state().debug.view().unwrap();
+    drop(first);
+    let mut h: Harness<'static, Over> = Harness::builder().with_size(vec2(900.0, 640.0)).with_step_dt(1.0 / 60.0).with_max_steps(400).allow_missing_glyphs().build_eframe(|cc| Over { app: App::new(cc), rows: vec![], class: None });
+    h.state_mut().app.debug.state.stand_in = Some(StandIn::new((*view).clone(), Some(memory.clone())));
+    (0..20).for_each(|_| h.step());
+    let ctx = h.ctx.clone();
+    for a in [append(PLAYER), Act::Open { at: "[game.exe+3010]".into(), ty: "Player".into() }] {
+        h.state_mut().app.act(&ctx, Action::Class(a));
+    }
+    h.state_mut().app.debug.state.stand_in = Some(StandIn::new(State { status: Status::Running, revision: 5, ..(*view).clone() }, Some(memory.clone())));
+    refresh(&mut h, FIRST);
+    let sent = |h: &Harness<'static, Over>| h.state().app.program.sent.iter().filter(|c| matches!(c, Command::Write(..))).count();
+    let n = h.state().app.classes.history.done.len();
+    ask(&mut h, "18", Do::Value);
+    assert_eq!(text(&h), Some((Part::Value, "100".into())), "{:?}", h.state().app.messages());
+    memory.put(FIRST + 0x18, &95u32.to_le_bytes());
+    enter(&mut h, Key::Tab);
+    assert_eq!((text(&h).map(|t| t.0), sent(&h), h.state().app.classes.history.done.len()), (Some(Part::Type), 0, n));
+    ask(&mut h, "18", Do::Value);
+    letters(&mut h, "50");
+    enter(&mut h, Key::Tab);
+    assert_eq!((sent(&h), h.state().app.classes.history.done.len()), (1, n + 1), "{:?}", h.state().app.messages());
+}
+
+/// Some types cannot be typed again, such as a pointer to a class that is gone. Nobody asked for another one.
+#[test]
+fn a_type_nobody_changed_stays() {
+    let (mut h, va) = over();
+    let ctx = h.ctx.clone();
+    let source = |h: &Harness<'static, Over>| h.state().app.docs[0].project.source.clone();
+    let check = |h: &mut Harness<'static, Over>, shown: &str| {
+        refresh(h, va);
+        let before = (source(h), h.state().app.classes.history.done.len());
+        for k in [Key::Tab, Key::Enter] {
+            ask(h, "10", Do::Type);
+            assert_eq!(text(h), Some((Part::Type, shown.into())));
+            enter(h, k);
+            assert_eq!(text(h).map(|t| t.0), (k == Key::Tab).then_some(Part::Comment), "{:?}", h.state().app.messages());
+            assert_eq!((source(h), h.state().app.classes.history.done.len()), before);
+        }
+        // Typed away and back again it is still the same.
+        ask(h, "10", Do::Type);
+        h.key_press(Key::End);
+        h.step();
+        letters(h, "*");
+        h.key_press(Key::Backspace);
+        h.step();
+        h.step();
+        assert_eq!(text(h), Some((Part::Type, shown.into())));
+        enter(h, Key::Enter);
+        assert_eq!((text(h), source(h)), (None, before.0));
+    };
+    let first = format!("struct Able {{\n    int x;\n}};\n{}", PLAYER.replace("BYTE unknown_10[8];", "struct Gone *far_;"));
+    h.state_mut().app.act(&ctx, Action::SetSource(first.clone()));
+    check(&mut h, "Gone *");
+    // The same for one that was removed.
+    h.state_mut().app.act(&ctx, Action::SetSource(first.replace("struct Gone *far_;", "Foe *far_;") + "\nstruct Foe {\n    int y;\n};"));
+    (0..3).for_each(|_| h.step());
+    h.state_mut().app.act(&ctx, Action::Class(Act::RemoveClass("Foe".into())));
+    assert!(!source(&h).contains("struct Foe {"), "{:?}", h.state().app.messages());
+    check(&mut h, "Foe *");
+    // One of the list is taken when it is chosen.
+    ask(&mut h, "10", Do::Type);
+    h.key_press(Key::ArrowDown);
+    h.step();
+    enter(&mut h, Key::Enter);
+    assert!(text(&h).is_none() || h.state().app.classes.pane.choice.is_some());
+    assert!(!source(&h).contains("Foe *far_"), "{}", source(&h));
+}
+
+/// A field belongs to the object it was opened in.
+#[test]
+fn a_field_does_not_go_along_to_another_file() {
+    let (mut h, va) = over();
+    h.state_mut().app.add(Buffer::from_vec(vec![7; 64]));
+    h.state_mut().app.active = 0;
+    (0..5).for_each(|_| h.step());
+    refresh(&mut h, va);
+    ask(&mut h, "18", Do::Name);
+    letters(&mut h, "life");
+    assert!(text(&h).is_some());
+    h.state_mut().app.active = 1;
+    enter(&mut h, Key::Enter);
+    assert!(text(&h).is_none() && h.state().app.docs.iter().all(|d| !d.project.source.contains("life")));
 }
 
 #[test]

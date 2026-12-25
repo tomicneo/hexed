@@ -15,14 +15,14 @@ use crate::{
         know::{Loose, LooseKind, Object, Project},
         source::amend::{self, Amended, Expect, Op, Over, Refusal, Yours},
         sym::derive::live_rtti,
-        types::{Kind, Types, parse},
+        types::{Kind, Type, Types, parse},
     },
     ui::{
         app::App,
         chrome::Offer,
         doc::{Action, Doc},
         panes::View,
-        session::Asking,
+        session::{self, Asking},
         source::Of,
     },
 };
@@ -30,6 +30,7 @@ use eframe::egui::Context;
 use std::{collections::VecDeque, ops::Range, sync::Arc};
 
 mod value;
+use value::No;
 
 /// From so many bytes of text on, for a class of so many parts and for so many operations at once, a change is
 /// worked out in the background. Everything smaller is there in the frame it was asked for.
@@ -46,6 +47,7 @@ const STEPS: usize = 200;
 const ROOM: usize = 16 << 20;
 /// Seconds without a letter until typing goes on as another step.
 const LETTERS: f64 = 1.0;
+const ELSE: &str = "It was changed elsewhere since";
 
 /// One thing the user said, before and after. Nothing else is remembered or compared.
 #[derive(Clone, PartialEq, Debug)]
@@ -103,8 +105,17 @@ pub struct History {
     /// Values that nobody has seen to be there yet.
     written: Vec<value::Written>,
     files: value::Files,
+    /// The question in the foot, which says itself only what to do.
+    asked: Option<Asked>,
     /// Process, stop and objects that `Live::place` knows of.
     placed: Option<(u32, u64, Vec<Object>)>,
+}
+
+/// What `Pane::choice` offers, and where. Another file may have a class of the same name with the same bytes.
+struct Asked {
+    doc: u64,
+    home: Home,
+    ways: Vec<Act>,
 }
 
 struct Waiting {
@@ -180,12 +191,16 @@ fn about(act: &Act) -> Option<&str> {
 /// the active document, so nobody else can say which one is meant.
 pub fn act(app: &mut App, ctx: &Context, act: Act) {
     app.classes.pane.choice = None;
+    let asked = app.classes.history.asked.take();
     let doc = match &act {
         Act::Append { doc: Some(id), .. } => Some(*id),
         Act::Write(p) => Some(p.doc),
         _ => subject(app),
     };
     let Some(doc) = doc else { return app.say(ctx, "Open a file or start a program first", true) };
+    if asked.is_some_and(|a| a.ways.contains(&act) && (a.doc != doc || home(app, doc) != Some(a.home))) {
+        return app.say(ctx, "That was about another file. Nothing was changed", true);
+    }
     // One after the other, as they were asked for.
     if app.classes.history.busy() || heavy(app, doc, &act) {
         app.classes.history.waiting.push_back(Waiting { doc, act, tries: 0 });
@@ -287,7 +302,7 @@ fn finish(app: &mut App, ctx: &Context, doc: u64, act: &Act, made: Result<Made, 
     let made = made.and_then(|m| Ok((whole(app, doc, act, &m)?, m)));
     match made {
         Ok((p, m)) => carry(app, ctx, doc, act, p, Some(m.yours)),
-        Err(no) => refused(app, ctx, act, &no),
+        Err(no) => refused(app, ctx, doc, act, &no),
     }
 }
 
@@ -344,16 +359,20 @@ pub(super) fn shown(app: &App, doc: u64) -> Option<Object> {
 }
 
 /// Say why not, with what can be done about it.
-fn refused(app: &mut App, ctx: &Context, act: &Act, no: &Refusal) {
+fn refused(app: &mut App, ctx: &Context, doc: u64, act: &Act, no: &Refusal) {
     let text = no.to_string();
-    if let (Refusal::Covers { .. }, Act::Change { class, ops, expect, say }) = (no, act)
+    // It may have taken a while, and the foot is that of another file by now.
+    let home = home(app, doc).filter(|_| subject(app) == Some(doc));
+    if let (Refusal::Covers { .. }, Act::Change { class, ops, expect, say }, Some(home)) = (no, act, home)
         && ops.iter().any(|o| matches!(o, Op::Type { over: Over::Refuse, .. }))
     {
         let with = |to: Over| {
             let ops = ops.iter().map(|o| if let Op::Type { at, ty, over: Over::Refuse } = o { Op::Type { at: at.clone(), ty: ty.clone(), over: to } } else { o.clone() }).collect();
             Act::Change { class: class.clone(), ops, expect: expect.clone(), say }
         };
-        app.classes.pane.choice = Some(Choice { text, ways: vec![("Cover it", with(Over::Cover)), ("Move the rest", with(Over::Shift))] });
+        let ways = vec![("Cover it", with(Over::Cover)), ("Move the rest", with(Over::Shift))];
+        app.classes.history.asked = Some(Asked { doc, home, ways: ways.iter().map(|w| w.1.clone()).collect() });
+        app.classes.pane.choice = Some(Choice { text, ways });
         return ctx.request_repaint();
     }
     if !by_hand(no) {
@@ -429,7 +448,7 @@ pub fn planned(app: &App, doc: u64, act: &Act) -> Result<Planned, String> {
         Act::Undo | Act::Redo => {
             let h = &app.classes.history;
             match if *act == Act::Undo { h.done.back() } else { h.undone.last() } {
-                Some(Step::Said(all)) => Ok(Planned { touched: all.clone(), said: String::new() }),
+                Some(Step::Said(all)) => Ok(Planned { touched: left(app, all, *act == Act::Redo), said: String::new() }),
                 Some(_) => Ok(Planned { touched: vec![], said: String::new() }),
                 None => Err(nothing(*act == Act::Redo).into()),
             }
@@ -545,7 +564,7 @@ fn whole(app: &App, doc: u64, act: &Act, m: &Made) -> Result<Planned, Refusal> {
             for (at, p) in everywhere(app, d, &home, old) {
                 touched.extend(renamed(&p, old, new.trim()).into_iter().map(|t| (at.clone(), t)));
             }
-            touched.extend(points(app).into_iter().filter_map(|b| {
+            touched.extend(points(app, d).into_iter().filter_map(|b| {
                 let now = in_point(&b, old, new.trim());
                 (now != b).then(|| (home.clone(), Touched::Point(b, now)))
             }));
@@ -575,7 +594,8 @@ fn everywhere(app: &App, d: &Doc, home: &Home, class: &str) -> Vec<(Home, Projec
     for m in view.modules.iter().filter(|m| m.path != *main && !m.path.as_os_str().is_empty()) {
         let Some(p) = app.project_of(&m.path).filter(|p| !p.is_empty()) else { continue };
         let types = &d.know.types;
-        let declares = p.source.contains(class) && Yours::read(&p.source, &amend::others(types), types.ptr()).names().any(|n| n == class);
+        // As an enum or by a `typedef` it is another type as well. One that is only mentioned is ours.
+        let declares = p.source.contains(class) && Yours::read(&p.source, &amend::others(types), types.ptr()).types().libs[0].get(class).is_some_and(|d| !matches!(&d.kind, Kind::Alias(Type::Named(n)) if *n == d.name));
         if !declares {
             out.push((Home::File(m.path.clone()), p.clone()));
         }
@@ -638,12 +658,18 @@ fn in_proto(proto: &str, old: &str, new: &str) -> String {
     out + &rest[from..]
 }
 
-/// The user's breakpoints in the list that counts.
-fn points(app: &App) -> Vec<Breakpoint> {
-    match app.debug.view().filter(|v| v.alive()) {
-        Some(v) => v.breakpoints.iter().map(|b| b.spec.clone()).filter(|b| !b.quiet).collect(),
-        None => app.debug.breakpoints.iter().filter(|b| !b.quiet).cloned().collect(),
+/// The user's breakpoints that speak of the classes of this document, in the list that counts. Those of a program
+/// are read with its types, and a file that is no part of it has others. Without one all files share a list.
+fn points(app: &App, d: &Doc) -> Vec<Breakpoint> {
+    if let Some(v) = app.debug.view().filter(|v| v.alive()) {
+        return v.breakpoints.iter().map(|b| b.spec.clone()).filter(|b| d.live.is_some() && !b.quiet).collect();
     }
+    let mut out = app.breakpoints_of(d);
+    // A path says nothing of a file until that was started, but it came with this one.
+    let others = app.debug.breakpoints.iter().filter(|b| !b.quiet && matches!(b.place, Place::Path(_)) && d.project.breakpoints.iter().any(|x| x.place == b.place));
+    let more: Vec<_> = others.filter(|b| !out.contains(b)).cloned().collect();
+    out.extend(more);
+    out
 }
 
 fn in_point(b: &Breakpoint, old: &str, new: &str) -> Breakpoint {
@@ -801,38 +827,84 @@ fn nothing(redo: bool) -> &'static str {
     if redo { "Nothing to redo here" } else { "Nothing to undo here" }
 }
 
+/// What of a step can still be taken back, or be done again. Closing a tab is no step, nor is taking away a
+/// breakpoint or something kept, so nothing would ever bring them back, and they cannot be a reason to hold up
+/// all that came before. An object that was opened again in another run is the same one.
+fn left(app: &App, all: &[(Home, Touched)], redo: bool) -> Vec<(Home, Touched)> {
+    let fits = |(home, t): &(Home, Touched)| {
+        let t = match t {
+            Touched::Object(was, is) => {
+                let (from, to) = if redo { (was, is) } else { (is, was) };
+                let p = app.project_at(home)?;
+                let ends = |from, to| if redo { Touched::Object(from, to) } else { Touched::Object(to, from) };
+                match from {
+                    Some(o) if !p.objects.contains(o) => {
+                        let now = p.objects.iter().find(|x| Object { pid: o.pid, ..(*x).clone() } == *o)?;
+                        let to = to.as_ref().map(|t| Object { pid: if t.pid == o.pid { now.pid } else { t.pid }, ..t.clone() });
+                        ends(Some(now.clone()), to)
+                    }
+                    // Somebody has opened it meanwhile, and one tab is enough.
+                    None if to.as_ref().is_some_and(|t| p.objects.iter().any(|x| x.at == t.at)) => return None,
+                    _ => t.clone(),
+                }
+            }
+            Touched::Kept(was, is) => {
+                let p = app.project_at(home)?;
+                p.kept.contains(if redo { was } else { is }).then(|| t.clone())?
+            }
+            Touched::Point(was, is) => {
+                // While the program has not answered yet the old one is still there. That one is not gone.
+                let there = |b: &Breakpoint| session::would_replace(app, b).is_some();
+                (there(was) || there(is)).then(|| t.clone())?
+            }
+            _ => t.clone(),
+        };
+        Some((home.clone(), t))
+    };
+    // Where the text itself is gone nothing is left out, and that is what is said.
+    if all.iter().any(|(h, _)| app.project_at(h).is_none()) { all.to_vec() } else { all.iter().filter_map(fits).collect() }
+}
+
 /// Undo the last step, or do the one again that was undone last.
 fn turn(app: &mut App, ctx: &Context, redo: bool) {
-    const ELSE: &str = "It was changed elsewhere since";
-    let h = &app.classes.history;
-    let Some(step) = (if redo { h.undone.last() } else { h.done.back() }).cloned() else { return app.say(ctx, nothing(redo), true) };
-    // `true`: nothing can ever come of it again.
-    let done = match &step {
-        Step::Said(all) if app.edit_classes(ctx, all, !redo) => Ok(()),
-        Step::Said(all) => {
-            let lost = all.iter().any(|(h, _)| app.project_at(h).is_none());
-            Err(if lost { (gone().to_string(), true) } else { (ELSE.into(), false) })
+    app.classes.history.typed = None;
+    loop {
+        let h = &mut app.classes.history;
+        let Some(mut step) = (if redo { h.undone.pop() } else { h.done.pop_back() }) else { return app.say(ctx, nothing(redo), true) };
+        let done = match &mut step {
+            Step::Said(all) => {
+                let now = left(app, all, redo);
+                if now.is_empty() {
+                    continue;
+                }
+                if app.edit_classes(ctx, &now, !redo) {
+                    // Only that much of it is there to be turned the other way.
+                    *all = now;
+                    Ok(())
+                } else if all.iter().any(|(h, _)| app.project_at(h).is_none()) {
+                    Err(No::Lost("The file was closed"))
+                } else {
+                    // It may be possible again once that is taken back as well.
+                    Err(No::Wait(ELSE))
+                }
+            }
+            Step::Bytes { pid, va, was, is } => {
+                let (from, to) = if redo { (was, is) } else { (is, was) };
+                value::back(app, ctx, *pid, *va, from, to)
+            }
+            Step::File { doc, generation } => value::file(app, ctx, *doc, *generation, redo),
+        };
+        let h = &mut app.classes.history;
+        match &done {
+            Err(No::Lost(_)) => {}
+            // To the other side if it was turned, and else back to where it was.
+            _ if redo == done.is_ok() => h.done.push_back(step),
+            _ => h.undone.push(step),
         }
-        Step::Bytes { pid, va, was, is } => {
-            let (from, to) = if redo { (was, is) } else { (is, was) };
-            value::back(app, ctx, *pid, *va, from, to).map_err(|e| (e.unwrap_or_else(|| ELSE.into()), true))
+        if let Err(No::Lost(why) | No::Wait(why)) = done {
+            app.say(ctx, why, true);
         }
-        Step::File { doc, generation } => value::file(app, ctx, *doc, *generation, redo).map_err(|e| (e.unwrap_or_else(|| ELSE.into()), true)),
-    };
-    let h = &mut app.classes.history;
-    h.typed = None;
-    let keep = !matches!(done, Err((_, true)));
-    let step = if redo { h.undone.pop() } else { h.done.pop_back() };
-    match (step, &done) {
-        (Some(s), Ok(())) if redo => h.done.push_back(s),
-        (Some(s), Ok(())) => h.undone.push(s),
-        // It may be possible again once that is taken back as well.
-        (Some(s), _) if keep && redo => h.undone.push(s),
-        (Some(s), _) if keep => h.done.push_back(s),
-        _ => {}
-    }
-    if let Err((why, _)) = done {
-        app.say(ctx, why, true);
+        return;
     }
 }
 
@@ -848,6 +920,9 @@ pub fn typed(app: &mut App, ctx: &Context, doc: usize, source: String) {
 /// Once a frame.
 pub(super) fn tend(app: &mut App, ctx: &Context) {
     go_on(app, ctx);
+    if app.classes.history.asked.as_ref().is_some_and(|a| subject(app) != Some(a.doc) || home(app, a.doc).as_ref() != Some(&a.home)) {
+        app.classes.pane.choice = None;
+    }
     value::tend(app, ctx);
     place(app, ctx);
 }
