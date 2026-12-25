@@ -1,14 +1,25 @@
 //! The objects that are open, and how each is found again.
+use super::{keys, memory::Pages};
 use crate::{
-    core::ask::Value,
+    core::ask::{Ask, Func, Mistake, Scope, Value},
+    dbg::{Memory, moment::When},
     re::{know::Object, types::{Kind, Type}},
     ui::{
         app::App,
         doc::Doc,
+        look::{Look, Phase},
         session::{self, Asking},
     },
 };
 use eframe::egui::Context;
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ops::Range,
+};
+
+/// Seconds between two places of an object while the program runs.
+const MOVES: f64 = 0.25;
 
 /// An object as it is kept: written so that it is found again in the next run if that is possible, and
 /// else with the process that it is in.
@@ -43,5 +54,146 @@ pub(super) fn here(app: &App, doc: &Doc, at: u64) -> Option<(String, String)> {
     Some((format!("0x{:X}", doc.va(start)?.wrapping_add(app.debug.look().on(doc).slide)), ty))
 }
 
-/// Once a frame.
-pub(super) fn tend(_app: &mut App, _ctx: &Context) {}
+/// What the classes of a document are looked at with. Those of a file are about its own bytes, whatever
+/// has become of a program that had it.
+pub(super) fn look<'a>(app: &'a App, doc: &Doc) -> Look<'a> {
+    let look = app.debug.look();
+    if doc.live.is_some() { look } else { Look { moment: None, now: None, ..look } }
+}
+
+/// Why there is no address, or what is to be said of the one there is.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) enum Why {
+    Mistake(Mistake),
+    /// It takes the registers of a stop.
+    Stands,
+    /// It was an address of another run, which means nothing in this one.
+    Earlier,
+    Ended,
+    Starting,
+}
+
+/// What a question was understood as, and what that depends on.
+type Read = (u64, u64, u32, When, u64, usize);
+
+struct Asked {
+    read: Read,
+    ask: Result<Ask, Mistake>,
+    va: Option<u64>,
+    /// When it came to be there.
+    at: f64,
+}
+
+/// Where the objects are. Each question is understood once, and worked out from the pages that were read.
+#[derive(Default)]
+pub(super) struct Finder {
+    /// By the question, of one process.
+    asked: HashMap<String, Asked>,
+    whose: (u64, u32),
+    /// What was read on the way to the last one.
+    pub links: Vec<Range<u64>>,
+}
+
+/// Reads through the pages, and remembers what was needed.
+struct Through<'a> {
+    here: &'a dyn Scope,
+    pages: &'a Pages,
+    links: RefCell<Vec<Range<u64>>>,
+    /// Something was asked for that only a stop can tell.
+    stands: Cell<bool>,
+    waits: Cell<bool>,
+}
+
+impl Scope for Through<'_> {
+    fn name(&self, name: &str) -> Option<Value> {
+        // Only modules have a dot in their name.
+        self.stands.set(self.stands.get() || !name.contains('.'));
+        self.here.name(name)
+    }
+    fn read(&self, va: u64, out: &mut [u8]) -> usize {
+        let r = va..va.saturating_add(out.len() as u64);
+        self.waits.set(self.waits.get() || !self.pages.there(&r));
+        self.links.borrow_mut().push(r);
+        Memory::read(self.pages, va, out)
+    }
+    fn call(&self, what: &Func, x: &Value) -> Option<Value> {
+        self.stands.set(true);
+        self.here.call(what, x)
+    }
+}
+
+impl Finder {
+    /// Where an object is now. Without a reason and without an address it is about to be known. `ended` is the
+    /// process that was looked at last, if that is over.
+    pub fn find(&mut self, ctx: &Context, doc: &Doc, look: &Look, ended: Option<u32>, o: &Object, pages: &Pages) -> (Option<u64>, Option<Why>) {
+        self.links.clear();
+        let pid = look.now.map_or(0, |v| v.pid);
+        if doc.live.is_none() && o.pid.is_some() {
+            return (None, Some(if ended == o.pid { Why::Ended } else { Why::Earlier }));
+        }
+        if doc.live.is_some() && o.pid.is_some_and(|p| p != pid) {
+            return (None, Some(Why::Earlier));
+        }
+        if doc.live.is_some() && look.moment.is_none() {
+            return (None, Some(if look.phase == Phase::Ended { Why::Ended } else { Why::Starting }));
+        }
+        if self.whose != (doc.id, pid) {
+            (self.asked, self.whose) = (HashMap::new(), (doc.id, pid));
+        }
+        let read = look.moment.map_or((doc.revision, 0, 0, When::Now, 0, 0), |m| (doc.revision, m.view.revision, m.view.thread, m.when, m.view.stop, m.frame));
+        let asking = Asking::new(doc, look);
+        let was = self.asked.get(&o.at);
+        if was.is_none_or(|a| a.read != read) {
+            let new = Asked { read, ask: asking.read(&o.at), va: was.and_then(|a| a.va), at: was.map_or(f64::NEG_INFINITY, |a| a.at) };
+            self.asked.insert(o.at.clone(), new);
+        }
+        let a = self.asked.get_mut(&o.at).unwrap();
+        let ask = match &a.ask {
+            Ok(ask) => ask,
+            Err(e) => return (None, Some(Why::Mistake(e.clone()))),
+        };
+        let here = asking.here();
+        let through = Through { here: &here, pages, links: RefCell::default(), stands: Cell::new(false), waits: Cell::new(false) };
+        let value = ask.value(&through);
+        let running = look.phase == Phase::Running;
+        if running && through.stands.get() {
+            // The registers are those of the last stop, and memory has gone on since.
+            return (a.va, Some(Why::Stands));
+        }
+        self.links = through.links.take();
+        if through.waits.get() {
+            return (a.va, None);
+        }
+        let mistake = |text: String| Some(Why::Mistake(Mistake { at: 0..o.at.len(), text }));
+        match value {
+            Ok(Value::Number { v, .. }) => {
+                let now = ctx.input(|i| i.time);
+                let left = a.at + MOVES - now;
+                // Something that jumps about could not be read, and each time everything below it would be new.
+                if running && a.va.is_some_and(|va| va != v as u64) && left > 0.0 {
+                    ctx.request_repaint_after_secs(left as f32 + 0.01);
+                } else if a.va != Some(v as u64) {
+                    (a.va, a.at) = (Some(v as u64), now);
+                }
+                (a.va, None)
+            }
+            Ok(_) => (None, mistake("Type an address".into())),
+            Err(e) => {
+                a.va = None;
+                (None, mistake(e))
+            }
+        }
+    }
+}
+
+/// Once a frame, before anything is drawn: do what was asked for while the pane was, since the app was only
+/// lent out for reading then.
+pub(super) fn tend(app: &mut App, ctx: &Context) {
+    // Whoever has stopped looking at what is on screen does not look at the rest either.
+    if app.classes.pane.watch.is_none() {
+        app.classes.pane.memory.rest();
+    }
+    for what in std::mem::take(&mut app.classes.pane.rows.todo) {
+        keys::carry_out(app, ctx, what);
+    }
+}
