@@ -677,6 +677,8 @@ struct Raw<'a> {
     pack: u32,
     align: u32,
     line: u32,
+    /// How far it goes as a base, once it has been laid out. 0 if that is all of it.
+    core: u64,
 }
 
 enum State {
@@ -1136,7 +1138,7 @@ impl<'a, 'k> Parser<'a, 'k> {
     }
 
     fn declare(&mut self, name: Arc<str>, kind: RawKind<'a>, align: u32, line: u32) -> usize {
-        let raw = Raw { name: name.clone(), kind, pack: self.pack, align, line };
+        let raw = Raw { name: name.clone(), kind, pack: self.pack, align, line, core: 0 };
         match self.index.get(&name) {
             Some(&i) => {
                 // A forward declaration must not hide the real thing.
@@ -2211,6 +2213,8 @@ impl<'a, 'k> Parser<'a, 'k> {
     fn lay(&mut self, i: usize, line: u32) -> Result<Def, String> {
         let name = self.raw[i].name.clone();
         let (pack, forced) = (self.raw[i].pack, self.raw[i].align);
+        // What it demands of everything around it: that of its own and of all that is in its bytes.
+        let mut demanded = forced;
         let own = if self.raw[i].line == 0 { line } else { self.raw[i].line };
         let mut kind = std::mem::replace(&mut self.raw[i].kind, RawKind::Opaque);
         let (kind, size, align) = match &mut kind {
@@ -2225,6 +2229,7 @@ impl<'a, 'k> Parser<'a, 'k> {
                 self.resolve(&mut ty, own, true)?;
                 self.lengths(&ty, &[], own)?;
                 let (size, align) = if self.opaque(&ty) { (0, 1) } else { self.measure(&ty, own)? };
+                demanded = demanded.max(self.forced(&ty));
                 (Kind::Alias(ty), size, align.max(forced))
             }
             RawKind::Record { union, fields, bases, vtable } => {
@@ -2237,18 +2242,24 @@ impl<'a, 'k> Parser<'a, 'k> {
                 if vtable && !bases.first().is_some_and(|(t, _)| self.polymorphic(t)) {
                     let p = self.ptr as u32;
                     out.push(Field { name: "__vfptr".into(), ty: Type::Pointer(Box::new(Type::Pointer(Box::new(Type::Function)))), offset: 0, bits: None });
-                    (at, align, end) = (p as u64, p, p as u64);
+                    (at, align, end) = (p as u64, p.min(pack), p as u64);
                 }
                 for (mut ty, line) in std::mem::take(bases) {
                     self.resolve(&mut ty, line, false)?;
-                    let (size, a) = self.measure(&ty, line)?;
+                    let (size, natural) = self.measure(&ty, line)?;
+                    // Packing lowers a base like any field.
+                    let firm = self.forced(&ty);
+                    let a = natural.min(pack.max(firm));
+                    demanded = demanded.max(firm);
                     align = align.max(a);
                     if self.empty(&ty) {
                         continue;
                     }
                     at = round(at, a);
+                    // What comes next goes into the bytes that only an alignment put at its end.
+                    let core = if let Type::Named(n) = self.shape(&ty) { self.index.get(&n).map_or(0, |&i| self.raw[i].core) } else { 0 };
                     out.push(Field { name: "".into(), ty, offset: at as u32, bits: None });
-                    at += size;
+                    at += if core > 0 { core } else { size };
                     end = at;
                 }
                 for f in std::mem::take(fields) {
@@ -2258,7 +2269,9 @@ impl<'a, 'k> Parser<'a, 'k> {
                         return Err(format!("line {}: '{}' cannot be void", f.line, f.name));
                     }
                     let (size, natural) = self.measure(&ty, f.line)?;
-                    let a = natural.min(pack.max(self.forced(&ty))).max(f.align);
+                    let firm = self.forced(&ty);
+                    let a = natural.min(pack.max(firm)).max(f.align);
+                    demanded = demanded.max(firm).max(f.align);
                     let start = if union { 0 } else { at };
                     if let Some(width) = f.bits {
                         if !matches!(size, 1 | 2 | 4 | 8) || matches!(ty, Type::Array(..) | Type::Pointer(_)) {
@@ -2304,6 +2317,7 @@ impl<'a, 'k> Parser<'a, 'k> {
                 for f in &out {
                     self.lengths(&f.ty, &out, own)?;
                 }
+                self.raw[i].core = round(end, if pack < 8 { align.min(pack) } else { align });
                 let align = align.max(forced);
                 let size = if out.is_empty() { 1 } else { round(end, align) };
                 (if union { Kind::Union(out) } else { Kind::Struct(out) }, size, align)
@@ -2312,6 +2326,7 @@ impl<'a, 'k> Parser<'a, 'k> {
         if size > MAX_SIZE {
             return Err(format!("line {own}: '{name}' is too large"));
         }
+        self.raw[i].align = demanded;
         Ok(Def { name, kind, size: size as u32, align })
     }
 
@@ -2376,16 +2391,18 @@ impl<'a, 'k> Parser<'a, 'k> {
         ty
     }
 
-    /// Alignment demanded with `__declspec(align)`, which packing does not lower.
+    /// Alignment demanded with `__declspec(align)`, by the type itself or by anything in its bytes, which packing
+    /// does not lower. The type has been laid out.
     fn forced(&self, ty: &Type) -> u32 {
         match ty {
             Type::Array(t, _) => self.forced(t),
-            Type::Named(_) => match self.shape(ty) {
-                Type::Named(n) => match self.index.get(&n) {
-                    Some(&i) => self.raw[i].align,
-                    None => self.known.get(&n).map_or(1, |d| if d.align > 8 { d.align } else { 1 }),
-                },
-                _ => 1,
+            Type::Named(n) => match self.index.get(n) {
+                Some(&i) => self.raw[i].align,
+                // Nobody says it there, but nothing else comes to more than 8.
+                None => {
+                    let below = if let Type::Named(n) = self.known.strip(ty) { self.known.get(n) } else { None };
+                    self.known.get(n).into_iter().chain(below).map(|d| d.align).filter(|a| *a > 8).max().unwrap_or(1)
+                }
             },
             _ => 1,
         }
