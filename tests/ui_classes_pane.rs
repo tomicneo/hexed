@@ -225,6 +225,8 @@ fn at_rest_nothing_is_read() {
     assert!(waited(&mut h, &|h| labels(h).iter().any(|l| l == "health 77")));
     assert_eq!(memory.reads(), reads);
     shot(&mut h, "classes-pane-glow");
+    // What asked for a frame is known in the next one, and this one may have come from elsewhere.
+    h.step();
     assert!(ours(&h), "it goes out over time");
     (0..120).for_each(|_| h.step());
     assert!(!ours(&h), "{:?}", h.ctx.repaint_causes());

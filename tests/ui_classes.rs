@@ -585,9 +585,6 @@ fn goto(h: &mut H, offset: &str) {
     keys(h, "g");
     text(h, offset);
     key(h, Key::Enter);
-    if h.state().classes.pane.editing.is_some() {
-        shot(h, "classes-stuck");
-    }
     assert_eq!(focus(h).trim_end_matches('>'), offset);
 }
 
@@ -1123,6 +1120,14 @@ fn dialogs_keep_all_keys() {
                 h.state_mut().run(&ctx, Cmd::ExportClasses);
             }
             settle(&mut h, 40);
+            for _ in 0..600 {
+                if h.query_by_label_contains("Reading").is_none() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                h.step();
+            }
+            settle(&mut h, 20);
             assert!(h.state().classes.share.is_some(), "{out} {import}");
             shot(&mut h, &format!("classes-dialog-{out}-{import}"));
             let (before, docs) = (kept(&h), h.state().docs.len());
@@ -1158,6 +1163,7 @@ fn pictures() {
     let (mut h, memory) = player();
     // A table of three functions, and names for what is in it.
     (0..3).for_each(|i| memory.put(DATA + 0x100 + i * 8, &(CODE + i * 0x40).to_le_bytes()));
+    memory.put(HEAP + 0x120, &(HEAP + 0x140).to_le_bytes());
     memory.put(HEAP + 0x128, b"Gordon\0\0");
     let ctx = h.ctx.clone();
     for (va, name) in [(CODE, "Player::hurt"), (CODE + 0x40, "Player::turn")] {
@@ -1209,4 +1215,66 @@ fn pictures() {
     h.set_size(vec2(760.0, 600.0));
     settle(&mut h, 60);
     shot(&mut h, "classes-small-light");
+}
+
+/// The same with the mouse, and the keyboard is where one goes on after each of it.
+#[test]
+fn menus_and_fields_give_the_keyboard_back() {
+    let (mut h, _) = opened();
+    menu(&mut h, "18");
+    settle(&mut h, 10);
+    click(&mut h, "Take int 100");
+    assert!(kept(&h).source.contains("int field_18;"), "{} {}", kept(&h).source, said(&h));
+    assert_eq!(focus(&h), "18");
+    // What the bytes may be is taken from the foot.
+    key(&mut h, Key::ArrowDown);
+    click(&mut h, "Read as float: 0");
+    assert!(kept(&h).source.contains("float field_1C;"), "{} {}", kept(&h).source, said(&h));
+    assert_eq!(focus(&h), "1C");
+    // Letters in the filter are no keys of a row, and Escape leads back to it.
+    keys(&mut h, "/");
+    text(&mut h, "field_18");
+    assert_eq!(rows(&h), ["18"]);
+    key(&mut h, Key::Escape);
+    assert!(rows(&h).len() > 10 && focus(&h) == "1C", "{:?}", rows(&h));
+    // Enter goes on with what the filter has left.
+    keys(&mut h, "/");
+    text(&mut h, "field_18");
+    key(&mut h, Key::Enter);
+    assert_eq!((focus(&h).as_str(), rows(&h).len()), ("18", 1));
+    keys(&mut h, "/");
+    key(&mut h, Key::Escape);
+    assert!(rows(&h).len() > 10 && focus(&h) == "18", "{:?}", rows(&h));
+    // Two keys in one frame are both heard.
+    for c in ["u", ";"] {
+        h.event(Event::Text(c.into()));
+    }
+    settle(&mut h, 6);
+    text(&mut h, "life");
+    key(&mut h, Key::Tab);
+    key(&mut h, Key::Escape);
+    assert!(kept(&h).source.contains("unsigned int field_18; // life") || kept(&h).source.contains("uint32_t field_18; // life"), "{} {}", kept(&h).source, said(&h));
+    assert_eq!(focus(&h), "18");
+    // Escape takes one thing after the other away: the field, the choice of rows, and then nothing.
+    keys_down(&mut h);
+    keys(&mut h, "f");
+    keys_down(&mut h);
+    key(&mut h, Key::Escape);
+    assert!(h.state().classes.pane.selected.is_empty());
+    // The address, and a mistake in it.
+    click(&mut h, "Address: [game.exe+3010]");
+    text(&mut h, "[game.exe+");
+    key(&mut h, Key::Enter);
+    shot(&mut h, "classes-address-wrong");
+    key(&mut h, Key::Escape);
+    focus(&h);
+    // A new class wants to know where one is.
+    click(&mut h, "More about the class");
+    click(&mut h, "New class");
+    settle(&mut h, 10);
+    text(&mut h, "rcx");
+    shot(&mut h, "classes-new");
+    key(&mut h, Key::Enter);
+    assert_eq!(kept(&h).objects.last().map(|o| (&*o.ty, &*o.at)), Some(("Class_2", "rcx")), "{:?} {}", kept(&h).objects, said(&h));
+    assert_eq!(focus(&h), "0");
 }

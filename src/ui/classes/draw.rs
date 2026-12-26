@@ -584,7 +584,7 @@ fn choose(ui: &mut Ui, f: &Seen, st: &mut State, id: &str) -> Option<String> {
             let (r, resp) = row(ui, 24.0, shown == Some(name));
             resp.widget_info(|| WidgetInfo::selected(Role::Button, true, shown == Some(name), format!("Class {name}")));
             let y = r.center().y;
-            let left = text_right(ui, pos2(r.right() - 5.0, y), &format!("{size:X}"), mono(10.5), FAINT());
+            let left = text_right(ui, pos2(r.right() - 5.0, y), &format!("0x{size:X}"), mono(10.5), FAINT());
             let open = f.opened(name);
             let left = if open > 0 { text_right(ui, pos2(left - 7.0, y), &format!("{open} open"), theme::ui(10.5), FAINT()) } else { left };
             text_at(ui, pos2(r.left() + 6.0, y), name, theme::ui(12.0), mix(DIM(), TEXT(), 0.7), left - r.left() - 12.0);
@@ -1162,7 +1162,8 @@ fn tools(ui: &mut Ui, rect: Rect, x: &Looked, s: &mut Pane, st: &mut State, now:
     if submitted(ui, &resp)
         && let Some(k) = s.focus.clone().filter(|k| s.rows.plan.find(k).is_some()).or_else(|| (!s.rows.plan.is_empty()).then(|| s.rows.plan.row(0).key))
     {
-        ui.memory_mut(|m| m.request_focus(row_id(&k)));
+        // Not before the next frame, since the row would take this Enter for its own.
+        st.enters = true;
         s.focus = Some(k);
     }
     let line = Rect::from_min_max(pos2(field.right() + 8.0, y - 11.0), pos2(rect.right() - PAD - 26.0, y + 11.0));
@@ -1663,7 +1664,9 @@ fn one(ui: &mut Ui, r: Rect, all: &Rows, p: &Plan, row: &Row, s: &mut Pane, st: 
             let own = if gone { FAINT() } else { shines.color.unwrap_or(TEXT()) };
             let color = if told.why { FAINT() } else { mix(own, MOVED(), shines.t) };
             let end = draw(ui, l.value, &told.text, if told.why { theme::ui(11.5) } else { mono(11.5) }, color, room - l.value, &mut cut);
-            if !told.more.is_empty() && end + 60.0 < room {
+            let whole = |ui: &Ui| end + 10.0 + galley(ui, &told.more, mono(11.5), FAINT(), f32::INFINITY).size().x <= room;
+            // The first few letters of it would say nothing.
+            if !told.more.is_empty() && (end + 120.0 < room || whole(ui)) {
                 let link = matches!(row.what, Shown::Pointer | Shown::Table);
                 draw(ui, end + 10.0, &told.more, mono(11.5), if link { DIM() } else { FAINT() }, room - end - 10.0, &mut cut);
             }
