@@ -1415,7 +1415,7 @@ fn remarks(f: &Seen, x: &Looked, s: &Pane, st: &State) -> Vec<Remark> {
         say(format!("{what} of your types cannot be read. The rest still works"), true, vec![text("")]);
     }
     if let Some(t) = f.app.classes.history.changing() {
-        say(t, false, vec![]);
+        say(t, false, vec![("Stop", Way::Do(Do::Undo))]);
     }
     out
 }

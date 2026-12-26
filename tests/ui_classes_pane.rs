@@ -589,6 +589,63 @@ fn an_answer_nobody_waits_for_costs_no_frames() {
     }
 }
 
+/// All rows of a large class are changed by one key. Nothing of that holds up the window, neither the change itself
+/// nor finding all of them again, and it can be stopped for as long as it is worked out.
+#[test]
+fn thousands_of_rows_are_changed_at_once() {
+    const N: usize = 8000;
+    let (mut h, _) = pane(&format!("struct Large {{\n    BYTE unknown_0[{}];\n}};", N * 8), &[(&format!("{HEAP:X}"), "Large")]);
+    fill(&mut h);
+    pick(&mut h, "0");
+    let ctx = h.ctx.clone();
+    let key = |h: &mut H, what: keys::Do| {
+        let rows = h.state().classes.pane.rows.plan.clone();
+        keys::perform(h.state_mut(), &ctx, &*rows, what);
+    };
+    let settled = |h: &mut H| {
+        let (start, mut slowest) = (Instant::now(), Duration::ZERO);
+        let mut quiet = 0;
+        while quiet < 5 {
+            assert!(start.elapsed().as_secs() < 60, "it never came to an end");
+            let frame = Instant::now();
+            h.step();
+            slowest = slowest.max(frame.elapsed());
+            quiet = if h.state().classes.history.busy() { 0 } else { quiet + 1 };
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        println!("{:?}, and {slowest:?} for one frame", start.elapsed());
+        slowest
+    };
+    key(&mut h, keys::Do::SelectAll);
+    settled(&mut h);
+    assert_eq!(h.state().classes.pane.selected.len(), N);
+    // Nobody waits for one that is taken back, and nothing is left of it.
+    let before = kept(&h).source;
+    key(&mut h, keys::Do::Int);
+    assert!(h.state().classes.history.busy());
+    h.step();
+    says(&h, "Changing Large");
+    shot(&mut h, "classes-pane-changing");
+    if h.state().classes.history.busy() {
+        key(&mut h, keys::Do::Undo);
+        assert!(!h.state().classes.history.busy());
+        settled(&mut h);
+        assert_eq!(kept(&h).source, before);
+    }
+    for (what, ty, rows) in [(keys::Do::Int, "int field", 2 * N), (keys::Do::Float, "float field", 2 * N), (keys::Do::Hex, "field", N)] {
+        key(&mut h, what);
+        let slowest = settled(&mut h);
+        assert!(slowest < Duration::from_millis(300), "{slowest:?}");
+        assert_eq!((keys(&h).len(), h.state().classes.pane.selected.len()), (rows, N), "{what:?}");
+        assert_eq!(kept(&h).source.matches(ty).count(), if what == keys::Do::Hex { 0 } else { N });
+    }
+    (0..3).for_each(|_| {
+        act(&mut h, Act::Undo);
+        settled(&mut h);
+    });
+    assert_eq!(kept(&h).source, before);
+}
+
 /// Memory ends in the middle of a field. As much of a text as there is is shown, and of the rest why it is not.
 #[test]
 fn a_field_across_the_end_of_memory_says_so() {

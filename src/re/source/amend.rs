@@ -12,7 +12,7 @@ use super::{
 use crate::re::types::{Def, Kind, Prim, Type, TypeLib, Types, parse, read};
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     ops::Range,
     rc::Rc,
     sync::{Arc, OnceLock},
@@ -916,6 +916,9 @@ struct Work<'a> {
     typed: HashMap<String, Typed>,
     /// Fields that lengths of arrays are called after.
     renamed: Vec<(String, String)>,
+    /// `slots` are only those around one place, see `each`.
+    part: bool,
+    go_on: &'a dyn Fn() -> bool,
 }
 
 fn alignment(types: &Types, ty: &Type) -> u32 {
@@ -966,7 +969,7 @@ fn around(types: &Types, ty: &Type, before: String, after: String) -> (String, S
 }
 
 impl<'a> Work<'a> {
-    fn new(y: &'a Yours, read: &'a Read) -> Self {
+    fn new(y: &'a Yours, read: &'a Read, go_on: &'a dyn Fn() -> bool) -> Self {
         fn slots(types: &Types, nodes: &[Node], top: bool) -> Vec<Slot> {
             let (mut n, mut end) = (0, nodes.first().map_or(0, |n| n.piece.offset));
             let mut out = vec![];
@@ -983,7 +986,80 @@ impl<'a> Work<'a> {
             }
             out
         }
-        Self { y, read, slots: slots(&y.types, &read.nodes, true), size: read.class.size, typed: HashMap::new(), renamed: vec![] }
+        Self { y, read, slots: slots(&y.types, &read.nodes, true), size: read.class.size, typed: HashMap::new(), renamed: vec![], part: false, go_on }
+    }
+
+    /// One after the other, with only the slots around each of them at hand. Thousands of rows may be changed
+    /// at once, and going through all slots for each would take minutes. `place` says which bytes one of them is
+    /// about, or nothing if it may be about more than those and what is next to them.
+    fn each<'t, T>(&mut self, all: &'t [T], place: impl Fn(&mut Self, &T) -> Option<Range<u32>>, mut one: impl FnMut(&mut Self, &'t T) -> Result<(), Refusal>) -> Result<(), Refusal> {
+        const FEW: usize = 32;
+        let apart = all.len() > 1 && !self.read.class.union && self.slots.is_sorted_by_key(|s| s.piece.offset) && self.slots.is_sorted_by_key(Slot::end);
+        let (mut before, mut behind) = (vec![], VecDeque::new());
+        let mut n = 0;
+        while n < all.len() {
+            let mut few: Option<Range<u32>> = None;
+            let from = n;
+            while apart && n < all.len() && n - from < FEW && let Some(r) = place(self, &all[n]).filter(|r| r.end <= self.size) {
+                few = Some(few.map_or(r.clone(), |f| f.start.min(r.start)..f.end.max(r.end)));
+                n += 1;
+            }
+            if let Some(r) = &few {
+                behind.extend(std::mem::take(&mut self.slots));
+                while behind.front().is_some_and(|s: &Slot| s.end() < r.start) {
+                    before.extend(behind.pop_front());
+                }
+                while let Some(s) = before.pop_if(|s: &mut Slot| s.end() >= r.start) {
+                    behind.push_front(s);
+                }
+                // Unknown bytes that are left join those behind them, see `knit`.
+                while behind.front().is_some_and(|s| s.piece.offset <= r.end || s.loose() && s.piece.comment.is_empty()) {
+                    self.slots.extend(behind.pop_front());
+                }
+                self.part = true;
+            } else if self.part {
+                self.together(&mut before, &mut behind);
+            }
+            n = n.max(from + 1);
+            for x in &all[from..n] {
+                if !(self.go_on)() {
+                    return Err(Refusal::Stale);
+                }
+                match one(self, x) {
+                    // It may be about one that is not at hand, or has got its name just now.
+                    Err(Refusal::Stale) if self.part => {
+                        self.together(&mut before, &mut behind);
+                        one(self, x)?;
+                    }
+                    done => done?,
+                }
+            }
+            if self.part {
+                before.append(&mut self.slots);
+            }
+        }
+        if self.part {
+            self.together(&mut before, &mut behind);
+        }
+        Ok(())
+    }
+
+    fn together(&mut self, before: &mut Vec<Slot>, behind: &mut VecDeque<Slot>) {
+        before.append(&mut self.slots);
+        before.extend(behind.drain(..));
+        self.slots = std::mem::take(before);
+        self.part = false;
+    }
+
+    /// The bytes that an operation is about, if it is only about those.
+    fn place(&mut self, op: &Op) -> Option<Range<u32>> {
+        let (from, len) = match op {
+            Op::Type { at, ty, over: Over::Refuse | Over::Cover } => (at.offset, at.len.max(self.typed(ty).ok()?.size)),
+            Op::Comment { at, .. } => (at.offset, at.len),
+            Op::Unknown { from, len } => (*from, *len),
+            _ => return None,
+        };
+        Some(from..from.checked_add(len)?)
     }
 
     fn apply(&mut self, op: &Op) -> Result<(), Refusal> {
@@ -1033,6 +1109,7 @@ impl<'a> Work<'a> {
         let path = match named(&self.slots, &at.name) {
             Some(p) => p,
             // It may have got its name from an operation before this one.
+            None if self.part => return Err(Refusal::Stale),
             None => {
                 self.settle_names();
                 named(&self.slots, &at.name).ok_or(Refusal::Stale)?
@@ -1294,18 +1371,18 @@ impl<'a> Work<'a> {
     fn add(&mut self, all: &[New]) -> Result<(), Refusal> {
         let mut names = self.names(&[0]);
         let mut fine: HashSet<&str> = HashSet::new();
-        for new in all {
-            let t = self.typed(&new.ty)?;
+        self.each(all, |w, new| Some(new.offset..new.offset.checked_add(w.typed(&new.ty).ok()?.size)?), |w, new| {
+            let t = w.typed(&new.ty)?;
             let r = new.offset..new.offset.checked_add(t.size).ok_or(Refusal::Said(HUGE.into()))?;
-            if let Some(s) = self.slots.iter().find(|s| !s.loose() && s.covers(&r)) {
+            if let Some(s) = w.slots.iter().find(|s| !s.loose() && s.covers(&r)) {
                 return Err(if s.fixed() { Refusal::Locked(TEXT) } else { Refusal::Covers { name: s.called(), offset: s.piece.offset } });
             }
             if !new.name.is_empty() && fine.insert(&new.name) {
-                check_name(self.y, &new.name)?;
+                check_name(w.y, &new.name)?;
             }
-            let len = r.end.min(self.size).saturating_sub(r.start);
-            self.put(r.start, len, &t, Over::Refuse, None)?;
-            let Some(s) = self.slots.iter_mut().find(|s| !s.loose() && s.piece.offset == r.start && s.piece.size > 0) else { return Err(Refusal::Stale) };
+            let len = r.end.min(w.size).saturating_sub(r.start);
+            w.put(r.start, len, &t, Over::Refuse, None)?;
+            let Some(s) = w.slots.iter_mut().find(|s| !s.loose() && s.piece.offset == r.start && s.piece.size > 0) else { return Err(Refusal::Stale) };
             if !new.name.is_empty() {
                 s.piece.name = unused(&new.name, &names);
                 s.auto = automatic(&s.piece.name, r.start);
@@ -1313,8 +1390,8 @@ impl<'a> Work<'a> {
             }
             let comment = clean(&new.comment);
             s.piece.comment = both(&s.piece.comment, &comment);
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn rename(&mut self, at: &At, name: &str) -> Result<(), Refusal> {
@@ -2323,6 +2400,11 @@ impl Work<'_> {
 
 /// All or nothing.
 pub fn amend(old: &Yours, class: &str, ops: &[Op], expect: &Expect) -> Result<Amended, Refusal> {
+    amend_while(old, class, ops, expect, &|| true)
+}
+
+/// The same for as long as `go_on` says so. What comes out then is of no use to anybody.
+pub fn amend_while(old: &Yours, class: &str, ops: &[Op], expect: &Expect, go_on: &dyn Fn() -> bool) -> Result<Amended, Refusal> {
     let read = old.taken_apart(class)?;
     if let Some(why) = read.class.locked {
         return Err(Refusal::Locked(why));
@@ -2330,10 +2412,9 @@ pub fn amend(old: &Yours, class: &str, ops: &[Op], expect: &Expect) -> Result<Am
     if !as_seen(&read.class, expect) {
         return Err(Refusal::Stale);
     }
-    let mut work = Work::new(old, &read);
-    for op in ops {
-        work.apply(op)?;
-    }
+    let mut work = Work::new(old, &read, go_on);
+    // Fields that came together go one by one themselves.
+    work.each(ops, Work::place, Work::apply)?;
     work.ends_well()?;
     work.settle_names();
     work.finish()
@@ -2681,4 +2762,127 @@ pub fn renamed_ask(question: &str, old: &str, new: &str) -> String {
         &question[r.clone()] == old && (cast || behind.starts_with('.') && !before.ends_with(['.', '!', ':']) && !module())
     };
     exchanged(question, new, said_words(question).into_iter().filter(means))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether many at once are what they are one by one, with all slots at hand. Says how many worked.
+    fn same_as_alone(source: &str, ops: &[Op]) -> bool {
+        let y = Yours::read(source, &Types::default(), 8);
+        let read = y.taken_apart("A").unwrap();
+        let plain: Vec<Op> = ops.iter().flat_map(|o| if let Op::Fields(all) = o { all.iter().map(|n| Op::Fields(vec![n.clone()])).collect() } else { vec![o.clone()] }).collect();
+        let done = |r: Result<(), Refusal>, mut w: Work| r.map(|_| {
+            w.settle_names();
+            (w.size, w.slots.iter().map(|s| (s.piece.what, s.piece.offset, s.piece.size, s.piece.bits, s.piece.name.clone(), s.piece.comment.clone(), s.piece.ty.clone(), s.from, s.was, s.inner.len())).collect::<Vec<_>>())
+        });
+        let (mut one, mut many) = (Work::new(&y, &read, &|| true), Work::new(&y, &read, &|| true));
+        let (a, b) = (plain.iter().try_for_each(|o| one.apply(o)), many.each(ops, Work::place, Work::apply));
+        let (a, b) = (done(a, one), done(b, many));
+        if let (Ok(a), Ok(b)) = (&a, &b) && let Some((a, b)) = a.1.iter().zip(&b.1).find(|(a, b)| a != b) {
+            panic!("{a:?} is {b:?} after {ops:?} in\n{source}");
+        }
+        assert_eq!(a, b, "{ops:?} in\n{source}");
+        a.is_ok()
+    }
+
+    #[test]
+    fn many_at_once_are_the_same_as_one_by_one() {
+        let mut seed = 7u32;
+        let mut any = |n: usize| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as usize % n
+        };
+        let mut worked = 0;
+        for case in 0..3000 {
+            let mut source = String::from("struct A {\n");
+            for i in 0..20 + any(80) {
+                source += &match any(9) {
+                    0..3 => format!("    BYTE unknown_{i}[{}];\n", 1 + any(24)),
+                    3 => format!("    int a{i};\n"),
+                    4 => format!("    char c{i}; // letter {i}\n"),
+                    5 => format!("    int b{i} : 3;\n    int d{i} : 9;\n"),
+                    6 => "    struct { short; int; };\n".replace("short;", &format!("short s{i};")).replace("int;", &format!("int t{i};")),
+                    7 => format!("    void *p{i};\n"),
+                    _ => format!("    short e{i}[3];\n"),
+                };
+            }
+            source += "};\n";
+            let y = Yours::read(&source, &Types::default(), 8);
+            let c = y.class("A").unwrap();
+            // Rows from the first to the last as they are chosen, or here and there, and what was made before.
+            let mut rows: Vec<(u32, u32, String)> = c.pieces.iter().flat_map(|p| match p.what {
+                What::Unknown | What::Gap => (0..p.size).step_by(8).map(|o| (p.offset + o, 8.min(p.size - o), String::new())).collect(),
+                _ => vec![(p.offset, p.size, p.name.clone())],
+            }).collect();
+            rows.retain(|_| any(4) > 0);
+            if case % 3 == 0 {
+                (0..rows.len()).for_each(|i| rows.swap(i, any(i + 1)));
+            }
+            let kind = any(4);
+            let mut covered = 0;
+            let mut ops = vec![];
+            for (offset, len, name) in rows {
+                if kind < 3 && case % 3 != 0 && offset < covered {
+                    continue;
+                }
+                let (ty, size) = [("int", 4), ("char", 1), ("double", 8), ("void *", 8), ("float[3]", 12)][any(5)];
+                let at = At { offset, len, name };
+                ops.push(match (kind, any(12)) {
+                    (_, 0) => Op::Unknown { from: offset, len },
+                    (_, 1) => Op::Comment { at, text: "seen".into() },
+                    (_, 2) => Op::Type { at, ty: ty.into(), over: Over::Shift },
+                    (_, 3) => Op::Type { at: At { len: size, name: format!("field_{offset:X}"), ..at }, ty: ty.into(), over: Over::Cover },
+                    (0, _) => Op::Type { at, ty: if len < 4 { "char".into() } else { "int".into() }, over: Over::Refuse },
+                    (1, _) => Op::Unknown { from: offset, len },
+                    (2, _) if at.name.is_empty() && size <= len => Op::Fields(vec![New { offset, ty: ty.into(), name: ["", "same"][any(2)].into(), comment: String::new() }]),
+                    _ => Op::Type { at, ty: ty.into(), over: Over::Cover },
+                });
+                covered = offset + len.max(size);
+            }
+            // As few as work, so that not all of them end at the first that does not.
+            ops.truncate(1 + any(ops.len().max(1)));
+            worked += same_as_alone(&source, &ops) as usize;
+            let mut fields = vec![];
+            for o in &ops {
+                if let Op::Fields(all) = o {
+                    fields.extend(all.iter().cloned());
+                }
+            }
+            worked += (!fields.is_empty() && same_as_alone(&source, &[Op::Fields(fields)])) as usize;
+        }
+        println!("{worked} worked");
+        assert!(worked > 400);
+    }
+
+    #[test]
+    fn thousands_of_rows_take_no_longer_than_their_number() {
+        let took = |n: u32| {
+            let y = Yours::read(&format!("struct A {{\n    BYTE unknown_0[{}];\n}};\n", n * 8), &Types::default(), 8);
+            let ops: Vec<Op> = (0..n).map(|i| Op::Type { at: At { offset: i * 8, len: 8, name: String::new() }, ty: "int".into(), over: Over::Refuse }).collect();
+            let read = y.taken_apart("A").unwrap();
+            let mut work = Work::new(&y, &read, &|| true);
+            let start = std::time::Instant::now();
+            work.each(&ops, Work::place, Work::apply).unwrap();
+            assert_eq!(work.slots.len(), 2 * n as usize);
+            let worked = start.elapsed();
+            work.settle_names();
+            let new = work.finish();
+            println!("{n} rows: {worked:?}, and all {:?}", start.elapsed());
+            (worked, new)
+        };
+        assert!(took(30_000).0.as_secs() < 5);
+        assert!(took(4000).1.is_ok());
+    }
+
+    #[test]
+    fn a_change_stops_when_nobody_wants_it() {
+        let y = Yours::read("struct A {\n    BYTE unknown_0[800];\n};\n", &Types::default(), 8);
+        let ops: Vec<Op> = (0..100).map(|i| Op::Type { at: At { offset: i * 8, len: 8, name: String::new() }, ty: "int".into(), over: Over::Refuse }).collect();
+        let asked = std::cell::Cell::new(0);
+        let go_on = || asked.replace(asked.get() + 1) < 40;
+        assert_eq!(amend_while(&y, "A", &ops, &Expect::default(), &go_on).map(|_| ()), Err(Refusal::Stale));
+        assert_eq!(asked.get(), 41);
+    }
 }

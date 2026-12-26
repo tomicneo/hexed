@@ -742,7 +742,9 @@ fn room(y: Option<&Yours>, s: &Pane, row: &Row) -> u32 {
     }
     let Some(c) = y.and_then(|y| y.class(&row.class).ok()) else { return row.at.len };
     let mut end = row.at.offset;
-    while let Some(p) = c.pieces.iter().find(|p| matches!(p.what, What::Unknown | What::Gap) && p.offset <= end && p.offset + p.size > end) {
+    // In a union all begin at the same place.
+    let from = if c.union { 0 } else { c.pieces.partition_point(|p| p.offset + p.size <= end) };
+    while let Some(p) = c.pieces[from..].iter().take_while(|p| p.offset <= end).find(|p| matches!(p.what, What::Unknown | What::Gap) && p.offset + p.size > end) {
         end = p.offset + p.size;
     }
     end - row.at.offset

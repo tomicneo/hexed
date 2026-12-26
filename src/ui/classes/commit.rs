@@ -123,7 +123,8 @@ struct Asked {
 
 struct Waiting {
     doc: u64,
-    act: Act,
+    /// Shared with the job, since one of thousands of rows is large.
+    act: Arc<Act>,
     tries: u8,
 }
 
@@ -137,6 +138,19 @@ impl History {
     pub fn changing(&self) -> Option<String> {
         let first = self.waiting.front()?;
         Some(about(&first.act).map_or("Changing your types".into(), |n| format!("Changing {n}")))
+    }
+
+    /// Give up the last thing that waits, or is worked out. Nothing of it is there yet, so that is all it takes
+    /// to undo it. What only opens something was never undone.
+    fn give_up(&mut self) -> bool {
+        let last = self.waiting.iter().rposition(|w| !matches!(*w.act, Act::Open { .. } | Act::Object { .. } | Act::Show(_)));
+        let Some(last) = last.filter(|i| *self.waiting[*i].act != Act::Undo) else { return false };
+        self.waiting.remove(last);
+        if last == 0 {
+            // Which stops the work as well.
+            self.job = None;
+        }
+        true
     }
 
     pub fn record(&mut self, step: Step) {
@@ -207,12 +221,16 @@ pub fn act(app: &mut App, ctx: &Context, act: Act) {
     if let Act::Show(class) = &act {
         return show(app, ctx, doc, class);
     }
-    // One after the other, as they were asked for.
-    if app.classes.history.busy() || heavy(app, doc, &act) {
-        app.classes.history.waiting.push_back(Waiting { doc, act, tries: 0 });
+    if act == Act::Undo && app.classes.history.give_up() {
+        app.say(ctx, "Stopped. Nothing was changed", false);
         return go_on(app, ctx);
     }
-    at_once(app, ctx, doc, act);
+    // One after the other, as they were asked for.
+    if app.classes.history.busy() || heavy(app, doc, &act) {
+        app.classes.history.waiting.push_back(Waiting { doc, act: act.into(), tries: 0 });
+        return go_on(app, ctx);
+    }
+    at_once(app, ctx, doc, &act);
 }
 
 /// Bring the document that the classes are about to the front. What is shown elsewhere is always of the active
@@ -234,21 +252,21 @@ fn show(app: &mut App, ctx: &Context, doc: u64, class: &str) {
     app.act(ctx, Action::Reveal(View::Types));
 }
 
-fn at_once(app: &mut App, ctx: &Context, doc: u64, act: Act) {
-    match &act {
-        Act::Undo | Act::Redo => turn(app, ctx, act == Act::Redo),
+fn at_once(app: &mut App, ctx: &Context, doc: u64, act: &Act) {
+    match act {
+        Act::Undo | Act::Redo => turn(app, ctx, *act == Act::Redo),
         Act::Write(p) => {
             if let Err(why) = value::write(app, ctx, p) {
                 app.say(ctx, why, true);
             }
         }
-        Act::Open { .. } | Act::Object { .. } => match planned(app, doc, &act) {
-            Ok(p) => carry(app, ctx, doc, &act, p, None),
+        Act::Open { .. } | Act::Object { .. } => match planned(app, doc, act) {
+            Ok(p) => carry(app, ctx, doc, act, p, None),
             Err(why) => app.say(ctx, why, true),
         },
         _ => {
-            let made = read(app, doc).ok_or_else(gone).and_then(|y| edited(&y, &act, &called(app, doc, &act)));
-            finish(app, ctx, doc, &act, made);
+            let made = read(app, doc).ok_or_else(gone).and_then(|y| edited(&y, act, &called(app, doc, act), &|| true));
+            finish(app, ctx, doc, act, made);
         }
     }
 }
@@ -294,8 +312,8 @@ fn go_on(app: &mut App, ctx: &Context) {
                     continue;
                 };
                 let (others, ptr, name) = (amend::others(&d.know.types), d.know.types.ptr(), called(app, doc, &act));
-                app.classes.history.job = Some(Job::spawn(Doc::wake(ctx), move |_| {
-                    let made = edited(&Yours::read(&source, &others, ptr), &act, &name);
+                app.classes.history.job = Some(Job::spawn(Doc::wake(ctx), move |t| {
+                    let made = edited(&Yours::read(&source, &others, ptr), &act, &name, &|| !t.cancelled());
                     (source, made)
                 }));
                 return;
@@ -318,7 +336,7 @@ fn go_on(app: &mut App, ctx: &Context) {
         app.classes.history.waiting.pop_front();
         match made {
             Some(made) => finish(app, ctx, doc, &act, made),
-            None => at_once(app, ctx, doc, act),
+            None => at_once(app, ctx, doc, &act),
         }
     }
 }
@@ -444,7 +462,7 @@ fn by_hand(no: &Refusal) -> bool {
 /// says it, with what can be done about it. Nor is anything said of a change that takes longer than a frame.
 pub(super) fn trial(app: &App, act: &Act) -> Result<(), String> {
     let Some(doc) = subject(app).filter(|d| !app.classes.history.busy() && !heavy(app, *d, act)) else { return Ok(()) };
-    let made = read(app, doc).ok_or_else(gone).and_then(|y| edited(&y, act, &called(app, doc, act)));
+    let made = read(app, doc).ok_or_else(gone).and_then(|y| edited(&y, act, &called(app, doc, act), &|| true));
     match made.and_then(|m| whole(app, doc, act, &m)) {
         Err(no) if !by_hand(&no) && !matches!(no, Refusal::Covers { .. } | Refusal::Stale) => Err(no.to_string()),
         _ => Ok(()),
@@ -509,7 +527,7 @@ pub fn planned(app: &App, doc: u64, act: &Act) -> Result<Planned, String> {
         }
         _ => {
             let y = read(app, doc).ok_or_else(|| gone().to_string())?;
-            edited(&y, act, &called(app, doc, act)).and_then(|m| whole(app, doc, act, &m)).map_err(|e| e.to_string())
+            edited(&y, act, &called(app, doc, act), &|| true).and_then(|m| whole(app, doc, act, &m)).map_err(|e| e.to_string())
         }
     }
 }
@@ -517,14 +535,14 @@ pub fn planned(app: &App, doc: u64, act: &Act) -> Result<Planned, String> {
 // ---- In the text
 
 /// Make a change in the text of the user. It asks nobody else, so it can be done anywhere. `called` is how a
-/// class without a name is best called.
-fn edited(y: &Yours, act: &Act, called: &str) -> Result<Made, Refusal> {
+/// class without a name is best called. When `go_on` says no, nobody wants it any more.
+fn edited(y: &Yours, act: &Act, called: &str, go_on: &dyn Fn() -> bool) -> Result<Made, Refusal> {
     let plain = |a: Amended, said: String| Made { yours: a.new, name: String::new(), said };
     match act {
         Act::Append { text, .. } => amend::append(y, text).map(|a| plain(a, String::new())),
         Act::Change { class, ops, expect, say } => {
             let before = y.class(class)?.size;
-            let a = amend::amend(y, class, ops, expect)?;
+            let a = amend::amend_while(y, class, ops, expect, go_on)?;
             let said = if a.size == before { say.to_string() } else { grown(class, before, &a) };
             Ok(plain(a, said))
         }
@@ -532,7 +550,7 @@ fn edited(y: &Yours, act: &Act, called: &str) -> Result<Made, Refusal> {
             let name = if name.trim().is_empty() { amend::free_name(y, if called.is_empty() { "Class_1" } else { called }) } else { name.trim().to_string() };
             let mut a = amend::create(y, &name, *size)?;
             if !then.is_empty() {
-                a = amend::amend(&a.new, &name, then, &Expect::default())?;
+                a = amend::amend_while(&a.new, &name, then, &Expect::default(), go_on)?;
             }
             if let For::Pointer { class, at } = to {
                 a = amend::amend(&a.new, class, &[Op::Type { at: at.clone(), ty: format!("{name} *"), over: Over::Refuse }], &Expect::default())?;

@@ -1049,14 +1049,25 @@ pub(super) fn follow(s: &mut Pane, was: &Yours, is: &Yours, object: Option<&Obje
         segments(y.types(), &c.pieces, c.union, 0, "", &mut out);
         Some(out)
     };
-    let mut known: HashMap<Arc<str>, Option<[Vec<(u32, String, String)>; 2]>> = HashMap::new();
+    // Each class once: which one is meant by a place, a name and what is in the key, and which one is called so by
+    // now, since thousands of rows may be selected.
+    type Parts = (HashMap<(u32, String, String), usize>, HashMap<(u32, String), usize>, Vec<(u32, String, String)>);
+    let mut known: HashMap<Arc<str>, Option<Parts>> = HashMap::new();
     let mut other = |k: &Key, seg: &str| {
         let row = plan.any(plan.whole(k)?);
-        let [was, is] = known.entry(row.class.clone()).or_insert_with(|| Some([list(was, &row.class)?, list(is, &row.class)?])).as_ref()?;
-        let i = was.iter().position(|p| (p.0, &*p.1, &*p.2) == (row.at.offset, &*row.at.name, seg))?;
-        let same = is.iter().find(|p| !p.1.is_empty() && (p.0, &p.1) == (was[i].0, &was[i].1));
+        let (was, names, is) = known.entry(row.class.clone()).or_insert_with(|| {
+            let (was, is) = (list(was, &row.class)?, list(is, &row.class)?);
+            // The first one of those that are alike.
+            let names = is.iter().enumerate().rev().filter(|(_, p)| !p.1.is_empty()).map(|(i, p)| ((p.0, p.1.clone()), i)).collect();
+            // A place that is not there any more, or not the same, is that of none.
+            let many = was.len() == is.len();
+            let was = was.into_iter().enumerate().rev().map(|(i, p)| (p, if many { i } else { usize::MAX })).collect();
+            Some((was, names, is))
+        }).as_ref()?;
+        let i = *was.get(&(row.at.offset, row.at.name.to_string(), seg.to_string()))?;
+        let same = names.get(&(row.at.offset, row.at.name.to_string())).map(|i| &is[*i]);
         // As many as before, so it is the one at the same place among them.
-        same.or_else(|| is.get(i).filter(|p| is.len() == was.len() && p.0 == was[i].0)).map(|p| p.2.clone())
+        same.or_else(|| is.get(i).filter(|p| p.0 == row.at.offset)).map(|p| p.2.clone())
     };
     let mut now = |k: &Key| {
         if !k.0.contains(':') {
