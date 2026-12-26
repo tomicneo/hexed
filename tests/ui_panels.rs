@@ -1021,7 +1021,7 @@ mod values {
         h.get_by_label("For this run. They are gone when the program ends.");
         h.get_by_label("Note: Calls the other one");
         assert!(h.query_by_label_contains("Breakpoint game").is_none());
-        click(&mut h, "In Breakpoints, 2");
+        click(&mut h, "2 in Breakpoints");
         assert!(h.state().panes.is_open(View::Breakpoints));
         click(&mut h, "Note: Calls the other one");
         assert_eq!(doc(&h).view.cursor, here);

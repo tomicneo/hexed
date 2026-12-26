@@ -18,7 +18,7 @@ use super::{
     widgets::*,
 };
 use crate::{
-    dbg::{Command, Session, moment::{Moment, When}},
+    dbg::{Breakpoint, Command, Session, moment::{Moment, When}},
     presence::Presence,
     core::{
         buffer::Buffer,
@@ -183,15 +183,17 @@ impl App {
             return i;
         }
         self.arrange(|p, _| p.rest());
+        self.home_points();
         let mut doc = Doc::new(self.take_id(), buffer, now);
-        let mut points = vec![];
+        let mut points: Vec<Breakpoint> = vec![];
         if let Some(p) = doc.buffer.path.clone() {
             doc.bookmarks = self.settings.bookmarks.get(&p).cloned().unwrap_or_default();
             doc.project = self.settings.projects.get(&p).cloned().unwrap_or_default();
             if !doc.project.template.is_empty() {
                 doc.template.source.clone_from(&doc.project.template);
             }
-            points = doc.project.breakpoints.iter().filter(|b| !self.debug.breakpoints.iter().any(|x| x.place == b.place)).cloned().collect();
+            points = doc.project.breakpoints.iter().filter(|b| !session::shared(self, b, &p)).cloned().collect();
+            points.iter_mut().for_each(|b| b.homes.0 = vec![p.clone()]);
             self.debug.breakpoints.extend(points.iter().cloned());
             self.settings.recent.retain(|r| *r != p);
             self.settings.recent.insert(0, p);
@@ -253,6 +255,7 @@ impl App {
     }
 
     fn remember_bookmarks(&mut self) {
+        self.home_points();
         for i in 0..self.docs.len() {
             self.docs[i].project.breakpoints = self.breakpoints_of(&self.docs[i]);
         }
@@ -383,7 +386,7 @@ impl App {
         let dir = doc.and_then(|d| d.buffer.path.as_ref()).or(self.settings.recent.first()).and_then(|p| p.parent()).map(Path::to_path_buf);
         let name = match &purpose {
             Purpose::SaveAs(id) => self.docs.iter().find(|d| d.id == *id).map(|d| d.name.clone()),
-            Purpose::SaveBytes(_) => doc.map(|d| format!("{}_{:X}.bin", d.name, d.focus().start)),
+            Purpose::SaveBytes(_) => doc.map(|d| format!("{}_{:X}.bin", d.name.trim_end_matches(super::live::RUNNING), d.focus().start)),
             _ => None,
         };
         let saving = name.is_some();
@@ -1091,6 +1094,8 @@ impl eframe::App for App {
         }
         let pane = self.panes.keys_in(0).cloned();
         self.keys(&ctx, pane.as_ref());
+        self.home_points();
+        debug::let_go(self, &ctx);
         let idle = !self.overlay() && !egui::Popup::is_any_open(&ctx) && ctx.memory(|m| m.focused().is_none());
 
         let all = ui.max_rect();
@@ -1145,6 +1150,9 @@ impl eframe::App for App {
         self.carry_out(&ctx);
         if !self.flush_writes() {
             self.say(&ctx, "An earlier stop cannot be changed, so this is now again", true);
+        }
+        if let Some(said) = self.panes.said.take() {
+            self.say(&ctx, said, false);
         }
         if let Some(why) = self.program.refused.take() {
             self.say(&ctx, why, true);
@@ -1347,7 +1355,8 @@ fn on_doc(doc: &mut Doc, ctx: &Context, cmd: Cmd, now: f64) -> Option<(String, b
     None
 }
 
-pub(super) fn context_menu(resp: &egui::Response, doc: &mut Doc, actions: &mut Vec<Action>) {
+/// `runs`: there is a program, which has another tab.
+pub(super) fn context_menu(resp: &egui::Response, doc: &mut Doc, runs: bool, actions: &mut Vec<Action>) {
     let code = doc.image.as_ref().and_then(|i| i.section_at(doc.view.cursor)).is_none_or(|s| s.exec) && doc.arch().0 != Arch::Other;
     let selected = doc.view.selection(doc.len()).is_some();
     zoom::steady(&resp.ctx, || egui::Popup::context_menu(resp).show(|ui| {
@@ -1356,7 +1365,8 @@ pub(super) fn context_menu(resp: &egui::Response, doc: &mut Doc, actions: &mut V
         let table = commands::all();
         let mut item = |ui: &mut Ui, cmd: Cmd| {
             let Some(d) = table.iter().find(|d| d.cmd == cmd) else { return };
-            if menu_item(ui, d.icon, &d.name, &d.keys()) {
+            let name = if cmd == Cmd::SamePlace { commands::same_place(doc.live.is_some()) } else { &d.name };
+            if menu_item(ui, d.icon, name, &d.keys()) {
                 actions.push(Action::Run(cmd));
             }
         };
@@ -1372,6 +1382,9 @@ pub(super) fn context_menu(resp: &egui::Response, doc: &mut Doc, actions: &mut V
         gap(ui);
         for c in [Cmd::Follow, Cmd::Xrefs, Cmd::Bookmark] {
             item(ui, c);
+        }
+        if runs && doc.va(doc.view.cursor).is_some() {
+            item(ui, Cmd::SamePlace);
         }
         item(ui, Cmd::Explain);
         // The last two are about a program's memory.

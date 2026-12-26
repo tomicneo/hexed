@@ -5,7 +5,7 @@ use super::{
     commands::{self, Cmd, keys_for},
     debug,
     doc::{Action, Doc},
-    panes::View,
+    panes::{Choice, Kind, View, zoom},
     source,
     theme::{self, *},
     widgets::*,
@@ -19,6 +19,8 @@ const BUTTON: f32 = 28.0;
 const GAP: f32 = 17.0;
 /// Room that the state of a program needs beside what is always there.
 const ROOMY: f32 = 1150.0;
+/// Between the edge and the buttons beside it.
+const EDGE: f32 = 8.0;
 
 const EMPTY: &str = "This file is empty";
 
@@ -72,7 +74,7 @@ fn no_code(d: &Doc) -> &'static str {
 fn ready(app: &App, cmd: Cmd) -> Result<(), &'static str> {
     use Cmd::*;
     match cmd {
-        ToggleDebugPanel | FocusDebugPanel if !app.debug.shows() => return Err("This panel belongs to the debugger. Start a program first"),
+        ToggleDebugPanel | FocusDebugPanel if !app.debug.shows() => return Err(commands::NO_PROGRAM),
         EndCompare if app.pair().is_none() && app.docs.iter().all(|d| d.differs.is_empty()) => return Err("No files are being compared"),
         _ => {}
     }
@@ -131,13 +133,10 @@ impl App {
         if self.settings.toolbar && !self.docs.is_empty() { HEIGHT } else { 0.0 }
     }
 
-    /// `busy`: the controls of the debugger are in its place, and only a little of it stays at the right.
-    /// Returns where that begins.
+    /// `busy`: the controls of the debugger are in its place, and only its right end stays: as much of it as leaves
+    /// them the room to say why the program stopped. Returns where that begins.
     pub(super) fn toolbar(&mut self, ui: &mut Ui, rect: Rect, busy: bool, actions: &mut Vec<Action>) -> f32 {
         use Cmd::*;
-        if busy && rect.width() < ROOMY {
-            return rect.right();
-        }
         let back = ui.interact(rect, Id::unique("toolbar"), Sense::CLICK);
         ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, LINE()));
         let y = rect.center().y;
@@ -151,25 +150,40 @@ impl App {
         let line = |ui: &Ui, x: f32| ui.painter().vline(x + GAP / 2.0, y - 8.0..=y + 8.0, Stroke::new(1.0, LINE_STRONG()));
 
         let around = [(Back, ph::ARROW_LEFT, "Back"), (Forward, ph::ARROW_RIGHT, "Forward"), (Goto, ph::ARROW_BEND_DOWN_RIGHT, "Go to address"), (Find, ph::MAGNIFYING_GLASS, "Find")];
-        if busy {
-            let left = rect.right() - 8.0 - around.len() as f32 * BUTTON;
-            line(ui, left - GAP);
-            for (i, (cmd, glyph, name)) in around.into_iter().enumerate() {
-                put(ui, left + i as f32 * BUTTON, cmd, glyph, name, false);
-            }
-            return left - GAP;
-        }
 
-        // ---- From the right: what is shown ----
-        let views = [
+        // ---- From the right: what is shown. It is the same with a program and without one ----
+        let mut views = vec![
             (Pseudocode, ph::BRACKETS_CURLY, "Pseudocode", self.panes.is_open(View::Pseudo)),
-            (ToggleStructures, ph::BRACKETS_SQUARE, "Mark structures", self.settings.structures),
-            (ToggleLeft, ph::SIDEBAR_SIMPLE, "Side panel", false),
-            (ToggleRight, ph::SQUARE_SPLIT_HORIZONTAL, "Inspector and code", false),
+            (ToggleLeft, ph::SIDEBAR_SIMPLE, "Side panel", self.is_shown(Kind::Side)),
+            (ToggleDebugPanel, ph::SQUARE_SPLIT_VERTICAL, "Debugger panel", self.is_shown(Kind::Debug)),
+            (ToggleRight, ph::SQUARE_SPLIT_HORIZONTAL, "Inspector and code", self.is_shown(Kind::Detail)),
         ];
-        let right = rect.right() - 8.0 - views.len() as f32 * BUTTON;
-        for (i, (cmd, glyph, name, on)) in views.into_iter().enumerate() {
-            put(ui, right + i as f32 * BUTTON, cmd, glyph, name, on);
+        views.retain(|v| v.0 != ToggleDebugPanel || self.debug.shows());
+        // The one that is always there is outermost, so that it never moves.
+        let mut right = rect.right() - EDGE - BUTTON;
+        let at = Rect::from_min_size(pos2(right, y - BUTTON / 2.0), vec2(BUTTON, BUTTON));
+        let layout = tool(ui, at, Id::unique(("toolbar", "Layout")), ph::LAYOUT, "Layout", None, Ok(()), mix(DIM(), TEXT(), 0.4));
+        let wide = rect.width() >= ROOMY;
+        let (switches, ways) = (views.len() as f32 * BUTTON, around.len() as f32 * BUTTON + GAP);
+        let room = if busy { right - GAP - rect.left() - self.debug.state.wants } else { f32::INFINITY };
+        if !busy || wide && room >= switches {
+            right -= switches;
+            for (i, (cmd, glyph, name, on)) in views.iter().enumerate() {
+                put(ui, right + i as f32 * BUTTON, *cmd, glyph, name, *on);
+            }
+        }
+        if wide && room >= switches + ways {
+            right -= ways;
+            for (i, (cmd, glyph, name)) in around.into_iter().enumerate() {
+                put(ui, right + i as f32 * BUTTON, cmd, glyph, name, false);
+            }
+            line(ui, right + ways - GAP);
+        }
+        let picked = self.layouts(ui, &layout, &views);
+        if busy {
+            actions.extend(picked);
+            line(ui, right - GAP);
+            return right - GAP;
         }
 
         // ---- From the left, where the debugger has its own as well ----
@@ -195,13 +209,15 @@ impl App {
         x = at.right() + 4.0;
         let mut run = r.clicked().then_some(DebugRun);
 
+        // While files are compared the same button ends that.
+        let compare = if self.pair().is_some() { (EndCompare, ph::GIT_DIFF, "Stop comparing") } else { (Compare, ph::GIT_DIFF, "Compare with another file") };
         let groups: [&[(Cmd, &str, &str)]; 4] = [
-            &[(DebugAttach, ph::PLUGS_CONNECTED, "Attach to a running program"), (ToggleBreakpoint, ph::RECORD, "Toggle breakpoint")],
+            &[(DebugAttach, ph::PLUGS_CONNECTED, "Open a running program"), (ToggleBreakpoint, ph::RECORD, "Toggle breakpoint")],
             &[(Save, ph::FLOPPY_DISK, "Save"), (Undo, ph::ARROW_COUNTER_CLOCKWISE, "Undo"), (Redo, ph::ARROW_CLOCKWISE, "Redo")],
-            &around,
-            &[(Xrefs, ph::GIT_BRANCH, "Find references to here"), (InterpretAs, ph::SHAPES, "Read as a type…"), (Bookmark, ph::BOOKMARK_SIMPLE, "Bookmark"), (Compare, ph::GIT_DIFF, "Compare with another file")],
+            if wide { &[] } else { &around },
+            &[(Xrefs, ph::GIT_BRANCH, "Find references to here"), (InterpretAs, ph::SHAPES, "Read as a type…"), (Bookmark, ph::BOOKMARK_SIMPLE, "Bookmark"), compare],
         ];
-        for (n, group) in groups.into_iter().enumerate() {
+        for (n, group) in groups.into_iter().filter(|g| !g.is_empty()).enumerate() {
             // Those that find no room are in the palette, as everything is.
             if x + GAP + group.len() as f32 * BUTTON > right - GAP {
                 break;
@@ -211,7 +227,7 @@ impl App {
                 x += GAP;
             }
             for (cmd, glyph, name) in group {
-                put(ui, x, *cmd, glyph, name, false);
+                put(ui, x, *cmd, glyph, name, *cmd == EndCompare);
                 x += BUTTON;
             }
         }
@@ -221,7 +237,28 @@ impl App {
                 run = Some(ToggleToolbar);
             }
         });
-        actions.extend(run.map(Action::Run));
+        actions.extend(run.map(Action::Run).into_iter().chain(picked));
         rect.right()
+    }
+
+    /// What is shown, and the layouts, below the button for both.
+    fn layouts(&self, ui: &Ui, button: &Response, views: &[(Cmd, &'static str, &'static str, bool)]) -> Option<Action> {
+        // Panels first, then single views.
+        let mut rows: Vec<(Action, &str, String, bool)> = views.iter().map(|v| (Action::Run(v.0), v.2, keys_for(v.0), v.3)).collect();
+        rows.rotate_left(1);
+        let map = self.views.map;
+        rows.push((Action::Shown(View::Map, !map), "File map", String::new(), map));
+        zoom::steady(ui.ctx(), || {
+            let shown = Popup::menu(button).show(|ui| {
+                let switches: Vec<_> = rows.iter().map(|r| (r.1, r.2.as_str(), r.3)).collect();
+                self.panes.choose(ui, &switches)
+            });
+            Some(match shown?.inner? {
+                Choice::Switch(i) => rows[i].0.clone(),
+                Choice::Do(d) => Action::Panes(d),
+                Choice::Saved(name) => Action::Layout(name),
+                Choice::Unsave(name) => Action::Unsave(name),
+            })
+        })
     }
 }

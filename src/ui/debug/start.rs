@@ -1,4 +1,4 @@
-//! The dialogs that start a program or attach to a running one.
+//! The dialogs that start a program or open a running one.
 use super::{Debugger, Origin, Start};
 use crate::{
     core::jobs::{self, Job},
@@ -551,7 +551,7 @@ fn wrong_arch(p: &Process) -> Option<&'static str> {
 
 fn attach(ui: &mut Ui, filter: &mut String, d: &mut Dialog, running: bool) -> Outcome {
     if !dbg::supported() {
-        heading(ui, "Attach to a program");
+        heading(ui, "Open a running program");
         ui.add_space(12.0);
         remark(ui, ph::PROHIBIT, ERROR(), "hexed can only debug programs on 64-bit Windows.", TEXT());
         ui.add_space(20.0);
@@ -569,7 +569,7 @@ fn attach(ui: &mut Ui, filter: &mut String, d: &mut Dialog, running: bool) -> Ou
     let step = steps(ui);
     ui.horizontal(|ui| {
         let w = ui.available_width();
-        ui.allocate_ui(vec2(w - 40.0, 26.0), |ui| heading(ui, "Attach to a program"));
+        ui.allocate_ui(vec2(w - 40.0, 26.0), |ui| heading(ui, "Open a running program"));
         ui.add_space((ui.available_width() - 26.0).max(0.0));
         if d.list_job.is_some() {
             let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
@@ -584,7 +584,7 @@ fn attach(ui: &mut Ui, filter: &mut String, d: &mut Dialog, running: bool) -> Ou
     }
     ui.add_space(8.0);
     let rows = matching(&d.processes, filter);
-    let height = (ui.ctx().content_rect().height() - 330.0).clamp(120.0, 330.0);
+    let height = (ui.ctx().content_rect().height() - 352.0).clamp(120.0, 330.0);
     let height = (height / ROW).floor() * ROW;
     let mut go = None;
     let none = if !d.listed { "Looking for programs" } else if filter.trim().is_empty() { "No programs found" } else { "No program matches" };
@@ -614,7 +614,9 @@ fn attach(ui: &mut Ui, filter: &mut String, d: &mut Dialog, running: bool) -> Ou
     });
 
     ui.add_space(12.0);
-    remark(ui, ph::PAUSE_CIRCLE, FAINT(), "Debugging pauses the program. If hexed closes without detaching, the program may end with it.", DIM());
+    remark(ui, ph::EYE, FAINT(), "Look at it: reads its memory. It keeps running and does not notice a debugger.", DIM());
+    ui.add_space(4.0);
+    remark(ui, ph::PAUSE_CIRCLE, FAINT(), "Debug it: pauses it. If hexed closes without detaching, the program may end with it.", DIM());
     let picked = rows.get(d.picked).map(|&i| &d.processes[i]);
     let no = match picked {
         None => Some("Pick a program first"),

@@ -256,6 +256,12 @@ pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, look: &Look, s: &mut St
             continue;
         }
 
+        let watch = va.checked_sub(sp).map(|d| {
+            // What has a name in its function keeps it.
+            let name = slot.named.as_ref().filter(|n| !n.0.is_empty()).map_or(String::new(), |n| format!(" as {}", n.0));
+            format!("[{}+{d:X}]{name}", if ptr == 8 { "rsp" } else { "esp" })
+        });
+        s.has_keys(ui, id_of(va), || watch.clone());
         let enter = on && takes(ui, id_of(va), Key::Enter);
         let has_keys = ctx.memory(|m| m.has_focus(id_of(va)));
         let mut rename = has_keys && slot.home.is_some() && shortcut_for(Cmd::Rename).is_some_and(|k| ui.input_mut(|i| i.consume_shortcut(&k)));
@@ -365,11 +371,10 @@ pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, look: &Look, s: &mut St
                 begin(ui, s, Target::Stack(va), format!("{value:X}"));
             }
             rename |= slot.home.is_some() && item(ui, ph::TEXT_T, "Name this variable", &keys_for(Cmd::Rename), None);
-            let d = va.wrapping_sub(sp) as i64;
-            if d >= 0 && item(ui, ph::BINOCULARS, "Watch this value", "", None) {
-                // What has a name in its function keeps it.
-                let name = slot.named.as_ref().filter(|n| !n.0.is_empty()).map_or(String::new(), |n| format!(" as {}", n.0));
-                actions.push(Action::Keep(format!("[{}+{d:X}]{name}", if ptr == 8 { "rsp" } else { "esp" })));
+            if let Some(text) = &watch
+                && item(ui, ph::BINOCULARS, "Watch this value", "", None)
+            {
+                actions.push(Action::Keep(text.clone()));
             }
             if item(ui, ph::COPY, "Copy value", "", None) {
                 actions.push(Action::CopyText(format!("{value:X}"), "Value copied"));

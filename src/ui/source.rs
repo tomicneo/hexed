@@ -40,7 +40,7 @@ pub(super) mod values;
 
 pub use known::Known;
 pub use points::is_line;
-pub use start::{begin, first, folder, has_main, press, theirs};
+pub use start::{begin, first, folder, has_main, main_at, press, theirs};
 pub use pseudo::can as has_pseudocode;
 pub(super) use pseudo::{begin as function_at, written};
 

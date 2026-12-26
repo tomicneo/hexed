@@ -206,17 +206,15 @@ pub(super) fn bar(ui: &mut Ui, rect: Rect, look: &Look, own: &mut Controls, eyes
     more_menu(&more, own, &v, exception.map(|e| e.0), look, front, story, attached, when, actions);
     let left = x + 10.0;
 
-    // ---- From the right: the panel's switch, then what can be done about the stop ----
-    let mut right = rect.right() - 8.0 - BUTTON;
-    let r = Rect::from_min_size(pos2(right, y - BUTTON / 2.0), vec2(BUTTON, BUTTON));
-    if v.alive() {
-        if tool(ui, r, ph::SQUARE_SPLIT_VERTICAL, "Toggle debugger panel", Some(Cmd::ToggleDebugPanel), Ok(()), DIM()).clicked() {
-            actions.push(Action::Run(Cmd::ToggleDebugPanel));
+    // ---- From the right: what can be done about the stop ----
+    let mut right = rect.right() - 8.0;
+    if !v.alive() {
+        let r = Rect::from_min_size(pos2(right - BUTTON, y - BUTTON / 2.0), vec2(BUTTON, BUTTON));
+        if tool(ui, r, ph::X, "Close the debugger", None, Ok(()), DIM()).clicked() {
+            actions.push(Action::Run(Cmd::DebugStop));
         }
-    } else if tool(ui, r, ph::X, "Close the debugger", None, Ok(()), DIM()).clicked() {
-        actions.push(Action::Run(Cmd::DebugStop));
+        right = r.left() - 8.0;
     }
-    right -= 8.0;
 
     // ---- State ----
     let (text, mood) = describe(&v, attached);
@@ -322,6 +320,8 @@ pub(super) fn bar(ui: &mut Ui, rect: Rect, look: &Look, own: &mut Controls, eyes
     });
     let origin = story.map_or(&[][..], |s| &s.origin);
     let room = right - x;
+    let whole: f32 = cause.iter().map(|w| galley(ui, &w.text, medium(12.5), TEXT(), f32::INFINITY).size().x).sum();
+    own.state.wants = rect.width() - room + whole + if place.is_some() { 90.0 } else { 12.0 };
     // The cause gets what it needs, and leaves a little for the place where there is any.
     let keep = if room > 300.0 && place.is_some() { 90.0 } else { 0.0 };
     let mut cut = false;
@@ -415,26 +415,24 @@ pub(super) fn bar(ui: &mut Ui, rect: Rect, look: &Look, own: &mut Controls, eyes
 
 /// The same for a program that is only looked at. None of the controls could do anything, so they are not there:
 /// one can stop looking, or begin to debug.
-fn looking(ui: &mut Ui, rect: Rect, v: &View, own: &Controls, actions: &mut Vec<Action>) {
+fn looking(ui: &mut Ui, rect: Rect, v: &View, own: &mut Controls, actions: &mut Vec<Action>) {
     let y = rect.center().y;
     let square = |x: f32| Rect::from_min_size(pos2(x, y - BUTTON / 2.0), vec2(BUTTON, BUTTON));
     let alive = v.alive();
     let mut left = rect.left() + 8.0;
-    let mut right = rect.right() - 8.0 - BUTTON;
+    let mut right = rect.right() - 8.0;
     if alive {
         if tool(ui, square(left), ph::EYE_SLASH, "Stop looking", Some(Cmd::DebugStop), Ok(()), mix(DIM(), TEXT(), 0.4)).clicked() {
             actions.push(Action::Run(Cmd::DebugStop));
         }
         left += BUTTON + 10.0;
-        if tool(ui, square(right), ph::SQUARE_SPLIT_VERTICAL, "Toggle debugger panel", Some(Cmd::ToggleDebugPanel), Ok(()), DIM()).clicked() {
-            actions.push(Action::Run(Cmd::ToggleDebugPanel));
-        }
         if v.status == Status::Running {
             let tip = "Attaches the debugger, which pauses the program. What is open here stays";
-            right = text_button(ui, right - 8.0, y, "Debug it", "Debug it", tip, || actions.push(Action::Attach(v.pid)));
+            right = text_button(ui, right, y, "Debug it", "Debug it", tip, || actions.push(Action::Attach(v.pid)));
         }
     } else {
         left += 6.0;
+        right -= BUTTON;
         if tool(ui, square(right), ph::X, "Close", None, Ok(()), DIM()).clicked() {
             actions.push(Action::Run(Cmd::DebugStop));
         }
@@ -457,6 +455,7 @@ fn looking(ui: &mut Ui, rect: Rect, v: &View, own: &Controls, actions: &mut Vec<
     };
     let c = if mood == Mood::Bad { mix(ERROR(), TEXT(), 0.35) } else { TEXT() };
     let resp = ui.interact(Rect::from_min_max(pos2(x, rect.top()), pos2(right.max(x), rect.bottom())), Id::unique("debug-status"), Sense::hover());
+    own.state.wants = rect.width() - (right - x) + galley(ui, &text, medium(12.5), c, f32::INFINITY).size().x + 12.0;
     let end = text_at(ui, pos2(x, y), &text, medium(12.5), c, right - x) + 12.0;
     if right - end > 60.0 {
         text_at(ui, pos2(end, y), aside, theme::ui(11.5), FAINT(), right - end);
@@ -574,7 +573,7 @@ fn more_menu(resp: &Response, own: &mut Controls, v: &View, exception: Option<u3
         let all = commands::all();
         let mut offer = |ui: &mut Ui, cmds: &[Cmd]| {
             for d in cmds.iter().filter_map(|c| all.iter().find(|d| d.cmd == *c)) {
-                let name = commands::switch(d.cmd, learns, Some(v)).map_or_else(|| capital(d.name.trim_start_matches("Debug: ")), Into::into);
+                let name = commands::switch(d.cmd, learns, Some(v), false).map_or_else(|| capital(d.name.trim_start_matches("Debug: ")), Into::into);
                 if item(ui, d.icon, &name, &d.keys(), allowed(d.cmd, v, attached, when).err()) {
                     actions.push(Action::Run(d.cmd));
                 }

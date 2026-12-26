@@ -31,7 +31,7 @@ use crate::{
     },
 };
 use eframe::egui::Context;
-use std::{borrow::Cow, cell::Cell, collections::{BTreeMap, HashMap}, ops::Range, path::Path, sync::Arc};
+use std::{borrow::Cow, cell::Cell, collections::{BTreeMap, HashMap}, ops::Range, path::{Path, PathBuf}, sync::Arc};
 
 /// What the app remembers about the program being debugged.
 #[derive(Default)]
@@ -44,6 +44,8 @@ pub struct Program {
     joined: bool,
     /// Document to return to when the program ends.
     home: Option<u64>,
+    /// What was loaded while it ran. The program of the end has nothing any more.
+    modules: Arc<[Module]>,
     /// The user has changed the program, and whether that was said already.
     changed: (bool, bool),
     pub edits: change::Edits,
@@ -129,6 +131,11 @@ pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
                 app.say(ctx, say, false);
             }
         }
+        Cmd::SamePlace => same_place(app, ctx),
+        Cmd::StopAtThrow => stop_at(app, ctx, Trigger::Throw(0), "Stops at every exception"),
+        Cmd::StopAtLoad => stop_at(app, ctx, Trigger::Load, "Stops when a module loads"),
+        Cmd::StopAtThread => stop_at(app, ctx, Trigger::Thread, "Stops when a thread starts"),
+        Cmd::StopAtText => stop_at(app, ctx, Trigger::Say, "Stops when the program prints a text"),
         Cmd::LogHere | Cmd::Condition => {
             let Some(d) = app.doc() else { return true };
             let r = d.focus();
@@ -172,6 +179,65 @@ pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
         _ => return false,
     }
     true
+}
+
+/// From a place in a file to where the program has it, or from there to the file.
+fn same_place(app: &mut App, ctx: &Context) {
+    let Some((d, view)) = app.doc().zip(app.debug.view()) else { return };
+    let Some(va) = d.va(d.focus().start) else { return app.say(ctx, "This needs an address inside a program", true) };
+    if d.live.is_none() {
+        let space = Space::of(d, None);
+        let there = space.as_ref().and_then(|s| view.modules.iter().find(|m| s.is(m))).zip(d.image.as_ref()).map(|(m, i)| m.base.wrapping_add(va.wrapping_sub(i.base)));
+        return match there {
+            Some(va) => app.goto_address(ctx, va),
+            None if space.is_some_and(|s| s.replaced(&view)) => app.say(ctx, "The program runs another build of this file", true),
+            None => app.say(ctx, "The program has not loaded this file", true),
+        };
+    }
+    let Some(m) = view.module_at(va) else { return app.say(ctx, "This memory belongs to no file", true) };
+    let is = |d: &Doc| d.buffer.path.is_some() && Space::of(d, app.debug.memory_doc).is_some_and(|s| s.is(m));
+    match app.docs.iter().position(is) {
+        Some(i) => match in_file(&app.docs[i], va, &view.modules) {
+            Some(at) => {
+                app.active = i;
+                app.docs[i].jump(at..at + 1, false, ctx.input(|i| i.time));
+            }
+            None => app.say(ctx, "The file has no bytes for this place. It is only there while the program runs", true),
+        },
+        None => app.offer(ctx, format!("{} is not open", m.name), Some(Offer { label: "Open it", actions: vec![Action::Open(m.path.clone())] })),
+    }
+}
+
+/// Where a file has the bytes that a program has at an address, if one of these modules was loaded from it.
+fn in_file(d: &Doc, va: u64, modules: &[Module]) -> Option<u64> {
+    let space = Space::of(d, None)?;
+    let m = modules.iter().find(|m| space.is(m) && (m.base..m.base + m.size).contains(&va))?;
+    let i = d.image.as_ref()?;
+    i.va_to_offset(i.base.wrapping_add(va - m.base))
+}
+
+/// Stop when something happens, wherever that is. Without a program this is kept for its next start.
+fn stop_at(app: &mut App, ctx: &Context, trigger: Trigger, say: &str) {
+    let b = Breakpoint { trigger, ..Breakpoint::at(Place::Anywhere) };
+    if out_of_reach(app, [&b.place].into_iter()) {
+        return;
+    }
+    let runs = |d: &Doc| d.live.is_none() && d.buffer.path.is_some() && debug::can_run(&d.buffer.view().slice(0..d.len().min(1 << 16))).is_ok();
+    if !app.debug.debugged() && !app.doc().is_some_and(runs) {
+        return app.say(ctx, "Open a program first", true);
+    }
+    // One with a condition or a filter stops at some of them only, so it does not stand for this one.
+    let all = |x: &Breakpoint| x.place == b.place && x.trigger == trigger && x.condition.is_empty() && x.filter.is_empty();
+    match Set::of(app).by.into_values().flatten().find(|x| all(&x.1)) {
+        Some((_, x)) if x.enabled && x.then == Then::Stop && !x.once => {}
+        Some((n, x)) => exchange(app, n, Breakpoint { then: Then::Stop, enabled: true, once: false, ..x }),
+        None => {
+            if let Some(c) = app.debug.add(b) {
+                app.send(c);
+            }
+        }
+    }
+    app.say(ctx, say, false);
 }
 
 pub fn act(app: &mut App, ctx: &Context, action: Action) {
@@ -290,7 +356,7 @@ pub(super) fn place_at(doc: &Doc, look: &Look, at: u64) -> Option<Place> {
 }
 
 /// The value that is selected or that the cursor is on, and what it is called.
-fn extent(doc: &Doc, selected: Range<u64>) -> (Range<u64>, String) {
+pub(super) fn extent(doc: &Doc, selected: Range<u64>) -> (Range<u64>, String) {
     let at = selected.start;
     let several = selected.end > at + 1;
     let call = |at: u64| doc.va(at).map_or(format!("{at:X}"), |va| doc.image.as_ref().and_then(|i| i.locate(va)).unwrap_or(format!("{va:X}")));
@@ -396,12 +462,35 @@ pub(super) fn would_replace(app: &App, b: &Breakpoint) -> Option<(u32, Breakpoin
 }
 
 /// Put another breakpoint in the place of the one with this number.
-pub(super) fn exchange(app: &mut App, n: usize, b: Breakpoint) {
+pub(super) fn exchange(app: &mut App, n: usize, mut b: Breakpoint) {
+    if b.homes.0.is_empty() {
+        let old = match app.debug.view().filter(|v| v.debugged()) {
+            Some(v) => v.breakpoints.iter().find(|x| x.id as usize == n).map(|x| x.spec.homes.clone()),
+            None => app.debug.breakpoints.get(n).map(|x| x.homes.clone()),
+        };
+        b.homes = old.unwrap_or_default();
+    }
     if app.debug.debugged() {
         app.send(Command::ChangeBreakpoint(n as u32, b));
     } else if let Some(x) = app.debug.breakpoints.get_mut(n) {
         *x = b;
     }
+}
+
+/// Whether one that came with a file is there already. It is kept with that file as well then.
+pub(super) fn shared(app: &mut App, b: &Breakpoint, path: &Path) -> bool {
+    let events = |b: &Breakpoint| (b.place == Place::Anywhere).then(|| (b.trigger, b.condition.clone(), b.filter.clone()));
+    let alike = |x: &Breakpoint| x.place == b.place && events(x) == events(b);
+    let found = match app.debug.view().filter(|v| v.debugged()) {
+        Some(v) => v.breakpoints.iter().find(|x| !x.spec.quiet && !x.spec.once && alike(&x.spec)).map(|x| (x.id as usize, x.spec.clone())),
+        None => app.debug.breakpoints.iter().position(alike).map(|n| (n, app.debug.breakpoints[n].clone())),
+    };
+    let Some((n, mut x)) = found else { return false };
+    if !x.homes.0.iter().any(|h| same_path(h, path)) {
+        x.homes.0.push(path.into());
+        exchange(app, n, x);
+    }
+    true
 }
 
 /// Set them all. `false`: protecting pages needs a yes first, or is not possible, or the program is only looked at.
@@ -1031,7 +1120,7 @@ impl App {
     /// Forget the last program before starting another.
     pub(super) fn new_program(&mut self, ctx: &Context) {
         change::leave(self, ctx);
-        self.put_away_memory();
+        self.put_away_memory(ctx.input(|i| i.time));
         self.debug.refused = None;
         self.program = Program { home: self.doc().map(|d| d.id), ..Default::default() };
         self.forget_run();
@@ -1187,7 +1276,12 @@ impl App {
     /// A command as the engine takes it.
     fn meant(&self, c: Command) -> Command {
         match c {
-            Command::AddBreakpoint(b) => Command::AddBreakpoint(self.lowered(vec![b]).remove(0)),
+            Command::AddBreakpoint(mut b) => {
+                if b.homes.0.is_empty() {
+                    b.homes.0.extend(self.home_of_points());
+                }
+                Command::AddBreakpoint(self.lowered(vec![b]).remove(0))
+            }
             Command::ChangeBreakpoint(id, b) => Command::ChangeBreakpoint(id, self.lowered(vec![b]).remove(0)),
             c => c,
         }
@@ -1230,13 +1324,20 @@ impl App {
     }
 
     /// The memory of a program that is gone cannot be read any more, so neither can its tab.
-    fn put_away_memory(&mut self) {
+    fn put_away_memory(&mut self, now: f64) {
         let Some(id) = self.debug.memory_doc.take() else { return };
         if let Some(i) = self.docs.iter().position(|d| d.id == id) {
             let was_active = self.active == i;
+            let (looked, modules) = (self.docs[i].va(self.docs[i].focus().start), self.program.modules.clone());
             self.close(i);
-            if was_active && let Some(home) = self.docs.iter().position(|d| Some(d.id) == self.program.home) {
+            let place = |d: &Doc| in_file(d, looked?, &modules);
+            let home = self.docs.iter().position(|d| Some(d.id) == self.program.home).or_else(|| self.docs.iter().position(|d| place(d).is_some()));
+            if was_active && let Some(home) = home {
                 self.active = home;
+                // Whoever was reading there goes on reading, in the file.
+                if let Some(at) = place(&self.docs[home]) {
+                    self.docs[home].show(at..at + 1, false, now);
+                }
             }
         }
     }
@@ -1266,6 +1367,7 @@ impl App {
         match &view {
             Some(v) if v.alive() => {
                 self.program.edits.modules = v.modules.clone();
+                self.program.modules = v.modules.clone();
                 self.flush_writes();
                 let files: Vec<(std::path::PathBuf, Project)> = self.docs.iter().filter_map(|d| Some((d.buffer.path.clone()?, d.project.clone()))).collect();
                 let saved = &self.settings.projects;
@@ -1293,7 +1395,7 @@ impl App {
             }
             _ => {
                 change::leave(self, ctx);
-                self.put_away_memory();
+                self.put_away_memory(ctx.input(|i| i.time));
             }
         }
         self.mark_stops();
@@ -1554,17 +1656,38 @@ impl App {
         }
     }
 
-    /// Breakpoints to keep with the file `name`. Those in files that are not open go with
-    /// the program that was started.
+    /// The file that a breakpoint set now is for: the program that runs, or else the one that is looked at.
+    fn home_of_points(&self) -> Option<PathBuf> {
+        match self.debug.view().filter(|v| v.debugged()) {
+            Some(v) => self.debug.state.launched().map(Path::to_path_buf).or_else(|| v.main().map(|m| m.path.clone())),
+            None => self.doc().filter(|d| d.live.is_none())?.buffer.path.clone(),
+        }
+    }
+
+    /// Note for new breakpoints which file they are for, while that is still the one in front. They come from
+    /// many places, so this looks at all of them.
+    pub(super) fn home_points(&mut self) {
+        if self.debug.debugged() || self.debug.breakpoints.iter().all(|b| !b.homes.0.is_empty()) {
+            return;
+        }
+        let Some(home) = self.home_of_points() else { return };
+        self.debug.breakpoints.iter_mut().filter(|b| b.homes.0.is_empty()).for_each(|b| b.homes.0.push(home.clone()));
+    }
+
+    /// Breakpoints to keep with a file. Those that are not in a file that is open go with the one they
+    /// were set for, and if that is closed, with the program that was started.
     pub(super) fn breakpoints_of(&self, d: &Doc) -> Vec<Breakpoint> {
-        let started = self.debug.state.launched().zip(d.buffer.path.as_ref()).is_some_and(|(l, p)| same_path(p, l));
+        let is = |path: &Path| d.buffer.path.as_ref().is_some_and(|p| same_path(p, path));
+        let started = self.debug.state.launched().is_some_and(is);
+        let open = |h: &PathBuf| self.docs.iter().any(|d| d.buffer.path.as_ref().is_some_and(|p| same_path(p, h)));
+        let for_it = |b: &Breakpoint| if b.homes.0.iter().any(open) { b.homes.0.iter().any(|h| is(h)) } else { started };
         let elsewhere = |n: &str| !self.docs.iter().any(|d| d.buffer.path.is_some() && d.name.eq_ignore_ascii_case(n));
         let mine = |b: &&Breakpoint| match &b.place {
-            Place::Module(n, _) | Place::Export(n, _) => n.eq_ignore_ascii_case(&d.name) || (started || b.line.is_some()) && elsewhere(n),
+            Place::Module(n, _) | Place::Export(n, _) => n.eq_ignore_ascii_case(&d.name) || elsewhere(n) && (for_it(b) || b.line.is_some()),
             // Means nothing once the program is gone.
             Place::Address(_) => false,
-            Place::Path(_) => started || b.line.is_some(),
-            Place::Anywhere => started,
+            Place::Path(_) => for_it(b) || b.line.is_some(),
+            Place::Anywhere => for_it(b),
         };
         self.debug.breakpoints.iter().filter(|b| !b.quiet).filter(mine).cloned().collect()
     }

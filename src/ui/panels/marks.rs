@@ -184,7 +184,7 @@ fn breakpoints(ui: &mut Ui, doc: &Doc, look: &Look, actions: &mut Vec<Action>) {
     if let Some(v) = look.now.filter(|v| v.debugged()) {
         let n = v.breakpoints.iter().filter(|b| !b.spec.quiet).count();
         part(ui, "Breakpoints", 0, |ui| {
-            if link(ui, &if n == 0 { "In Breakpoints".into() } else { format!("In Breakpoints, {n}") }, false).on_hover_text("Those of the program that is debugged").clicked() {
+            if link(ui, &if n == 0 { "In Breakpoints".into() } else { format!("{n} in Breakpoints") }, false).on_hover_text("Those of the program that is debugged").clicked() {
                 actions.push(Action::Reveal(View::Breakpoints));
             }
         });

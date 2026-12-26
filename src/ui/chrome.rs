@@ -482,7 +482,7 @@ pub fn welcome(ui: &mut Ui, rect: Rect, settings: &Settings, actions: &mut Vec<A
     let col = Rect::from_center_size(pos2(c, top + 150.0 + rect.height() / 2.0), vec2(420.0_f32.min(rect.width() - 40.0), rect.height()));
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(col.left(), top + 116.0), pos2(col.right(), rect.bottom()))).layout(egui::Layout::top_down(egui::Align::Center)));
     ui.set_opacity(a);
-    let ways = [("Open file", Tone::Primary, Cmd::Open), ("Attach to a program", Tone::Quiet, Cmd::DebugAttach)];
+    let ways = [("Open file", Tone::Primary, Cmd::Open), ("Open a running program", Tone::Quiet, Cmd::DebugAttach)];
     // To be in the middle together, the width of both has to be known: that of the text and what `button` puts around it.
     let wide = ways.iter().map(|w| galley(&ui, w.0, medium(12.5), TEXT(), f32::INFINITY).size().x + 26.0).sum::<f32>() + ui.spacing().item_spacing.x;
     ui.allocate_ui_with_layout(vec2(wide, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {

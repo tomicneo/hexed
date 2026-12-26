@@ -704,8 +704,8 @@ fn group(c: Cmd) -> usize {
         Undo | Redo | Copy | CopyAs(_) | CopyOffset | Paste | SelectAll | SaveSelection | Transform | Rewrite | Nop | InvertBranch | ForceBranch | Revert | ExportPatches | ToggleInsert => 1,
         Palette | Ask | Goto | GotoSymbol | Back | Forward | Follow | Definition | Pseudocode | Graph | CountFromHere | NextSibling | PrevSibling | Find | FindNext | FindPrev | NextDiff | PrevDiff => 2,
         DebugRun | DebugAttach | DebugPause | DebugStop | DebugDetach | DebugRestart | StepInto | StepOver | StepOut | RunToCursor | ToggleBreakpoint | ShowNext | ToggleDebugPanel | FocusDebugPanel | LogHere | Condition | LookBack | LookAhead | Record | RunUntil
-        | WhereFrom | ThisIsInput | GoOnHere | RunOut | RunToNew | FlipBranch | Skip | Hold | KeepValue | Learn | NewRound | Forget | CompareModule | ModuleAsFile | BreakOnWrite
-        | BreakOnUse | StopAtAll | LogAll => 5,
+        | WhereFrom | ThisIsInput | GoOnHere | RunOut | RunToNew | FlipBranch | Skip | Hold | KeepValue | Learn | NewRound | Forget | SamePlace | CompareModule | ModuleAsFile | BreakOnWrite
+        | BreakOnUse | StopAtThrow | StopAtLoad | StopAtThread | StopAtText | StopAtAll | LogAll => 5,
         Explain | WhyStopped | Assistant | AllowOnce | Deny | Rename | InterpretAs | TypeFromUse | AddNote | LoadSymbols | DownloadSymbols | Xrefs | Bookmark | Signature | UniqueSignature | Compare | EndCompare | ToggleEndian | ClassHere | NewClass | ImportClasses | ExportClasses | WhoWrites | WhoUses | WorkOutFields => 3,
         Show(_) | CodeInMiddle | AssistantSetup | Classes | ToggleLeft | ToggleRight | ToggleToolbar | ToggleGutter | ToggleStructures | StructureNames | Columns(_) | Preferences | Theme | NextTheme | FullLight | Shortcuts => 4,
     }

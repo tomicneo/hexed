@@ -586,12 +586,10 @@ fn watching_the_selection() {
     steps(&mut h, 20);
     shot(&mut h, "watch-menu");
     click(&mut h, "Stop when it is written");
-    match &sent(&mut h)[..] {
-        [Command::AddBreakpoint(b)] => {
-            assert_eq!(b.trigger, Trigger::Write(4));
-            assert_eq!(b.place, Place::Module("crackme.exe".into(), data.va - image().base));
-        }
-        c => panic!("{c:?}"),
+    // The app sets it by the same rules as the command does.
+    match &std::mem::take(&mut h.state_mut().actions)[..] {
+        [Action::Stop { places, then: Then::Stop }] => assert_eq!(places[..], [(Place::Module("crackme.exe".into(), data.va - image().base), Trigger::Write(4))]),
+        a => panic!("{a:?}"),
     }
 }
 
@@ -1292,7 +1290,7 @@ fn events_are_rows_like_breakpoints() {
     steps(&mut h, 20);
     shot(&mut h, "events-menu");
     click(&mut h, "Stop when a thread starts");
-    assert!(matches!(&sent(&mut h)[..], [Command::AddBreakpoint(b)] if b.trigger == Trigger::Thread && b.place == Place::Anywhere));
+    assert!(matches!(&std::mem::take(&mut h.state_mut().actions)[..], [Action::Run(Cmd::StopAtThread)]));
 }
 
 #[test]

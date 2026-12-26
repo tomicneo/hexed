@@ -123,6 +123,9 @@ fn where_there_is_no_function_there_is_a_list() {
         assert!(start.elapsed().as_secs() < 90, "headers were never read");
         settle(&mut h, 5);
     }
+    // The headers show no code at all, neither as a list nor as boxes.
+    let data = doc(&h).image.as_ref().unwrap().sections.iter().find(|s| s.name == ".rdata").unwrap().offset;
+    go(&mut h, data..data + 1);
     listing(&mut h);
     press(&mut h, Key::Space);
     assert!(h.state().settings.graph, "it is not switched on");

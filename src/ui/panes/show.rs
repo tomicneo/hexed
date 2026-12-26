@@ -1,6 +1,6 @@
 //! Drawing the panes of one window: titles, tabs, seams, and what is folded into the edges.
 use super::{
-    Do, HEAD, Hold, Host, Pane, Panes, Preset, Seen, Side, Stay, Target, Title, View, What, drag,
+    Choice, Do, HEAD, Hold, Host, Pane, Panes, Preset, Seen, Side, Stay, Target, Title, View, What, drag,
     fit::{self, Rules, STRIP, Shares, to_pixels, to_points},
     salted,
     tree::{Group, Node},
@@ -72,8 +72,7 @@ enum Act {
     Do(Do),
     Raise(u64),
     Join(u64),
-    Saved(String),
-    Unsave(String),
+    Choose(Choice),
     Lift(What),
 }
 
@@ -481,8 +480,11 @@ impl Panes {
                     host,
                 );
             }
-            Some(Act::Saved(name)) => self.apply_saved(&name),
-            Some(Act::Unsave(name)) => self.remove_saved(&name),
+            Some(Act::Choose(Choice::Do(d))) => self.run_on(&d, &g.front, window, &ctx, host),
+            Some(Act::Choose(Choice::Saved(name))) => self.apply_saved(&name),
+            Some(Act::Choose(Choice::Unsave(name))) => self.remove_saved(&name),
+            // The menu of a pane has none.
+            Some(Act::Choose(Choice::Switch(_))) => {}
             Some(Act::Lift(what)) => {
                 let title = host.title(&g.front);
                 self.lift = Some(drag::Lift::new(window, what, title));
@@ -827,34 +829,61 @@ impl Panes {
         }
         separator(ui);
         submenu(ui, ph::LAYOUT, "Layout", |ui| {
-            rows(ui, 230.0, |ui| {
-                for p in Preset::ALL {
-                    item(ui, "", Do::Apply(p), ["Default", "Code in the middle", "Debugging", "Source"][p as usize], act);
-                }
-                for name in self.saved() {
-                    if menu_item(ui, ph::BOOKMARK_SIMPLE, name, "") {
-                        *act = Some(Act::Saved(name.into()));
-                    }
-                }
-                separator(ui);
-                item(ui, ph::FLOPPY_DISK, Do::SaveAs, Do::SaveAs.label(), act);
-                if self.saved().next().is_some() {
-                    submenu(ui, ph::TRASH, "Remove a saved layout", |ui| {
-                        rows(ui, 230.0, |ui| {
-                            for name in self.saved() {
-                                if menu_item(ui, "", name, "") {
-                                    *act = Some(Act::Unsave(name.into()));
-                                }
-                            }
-                        })
-                    });
-                }
-                item(ui, ph::ARROW_COUNTER_CLOCKWISE, Do::Undo, Do::Undo.label(), act);
-            })
+            *act = self.choose(ui, &[]).map(Act::Choose).or(act.take());
         });
         if !bytes {
             item(ui, ph::X, Do::Close, Do::Close.label(), act);
         }
+    }
+
+    /// The layouts there are, below switches with their keys that are on or not. The first line says which of
+    /// the two arrangements all this is about.
+    pub fn choose(&self, ui: &mut Ui, switches: &[(&str, &str, bool)]) -> Option<Choice> {
+        let mut out = None;
+        rows(ui, 250.0, |ui| {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+            text_at(ui, pos2(r.left() + 10.0, r.center().y), self.which(), crate::ui::theme::ui(11.5), FAINT(), r.width() - 20.0);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, self.which()));
+            for (i, (name, keys, on)) in switches.iter().enumerate() {
+                if menu_item(ui, if *on { ph::CHECK } else { "" }, name, keys) {
+                    out = Some(Choice::Switch(i));
+                }
+            }
+            if !switches.is_empty() {
+                separator(ui);
+            }
+            for p in Preset::ALL {
+                if menu_item(ui, ph::LAYOUT, ["Default", "Code in the middle", "Debugging", "Source"][p as usize], "") {
+                    out = Some(Choice::Do(Do::Apply(p)));
+                }
+            }
+            for name in self.saved() {
+                if menu_item(ui, ph::BOOKMARK_SIMPLE, name, "") {
+                    out = Some(Choice::Saved(name.into()));
+                }
+            }
+            separator(ui);
+            for (d, label) in [(Do::Both, "Use this one in both"), (Do::SaveAs, Do::SaveAs.label())] {
+                if menu_item(ui, d.icon(), label, "") {
+                    out = Some(Choice::Do(d));
+                }
+            }
+            if self.saved().next().is_some() {
+                submenu(ui, ph::TRASH, "Remove a saved layout", |ui| {
+                    rows(ui, 230.0, |ui| {
+                        for name in self.saved() {
+                            if menu_item(ui, "", name, "") {
+                                out = Some(Choice::Unsave(name.into()));
+                            }
+                        }
+                    })
+                });
+            }
+            if menu_item(ui, Do::Undo.icon(), Do::Undo.label(), "") {
+                out = Some(Choice::Do(Do::Undo));
+            }
+        });
+        out
     }
 
     // ---- Seams ----

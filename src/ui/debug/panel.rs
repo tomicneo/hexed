@@ -7,11 +7,10 @@ use crate::{
     },
     ui::{
         anim,
-        commands::{Cmd, NEEDS},
+        commands::Cmd,
         doc::{Action, Doc},
         look::Look,
-        panes,
-        stage,
+        panes, session, stage,
         theme::{self, *},
         themes::Here,
         widgets::*,
@@ -188,15 +187,12 @@ fn content(ui: &mut Ui, rect: Rect, tab: Tab, eyes: &Eyes, look: &Look, own: &mu
     if matches!(tab, Tab::Registers | Tab::Stack | Tab::Calls | Tab::Variables) {
         if never {
             let body = match now.status {
-                // Not a matter of pausing: there is nobody who could read them.
-                _ if now.looks && now.alive() => NEEDS,
                 Status::Starting => "The program is starting",
                 Status::Running => "Pause the program to look",
                 Status::Detached => "The program runs on by itself",
                 _ => "The program has ended",
             };
-            // None are on their way either.
-            quiet(ui, rect, &format!("No {}{}", tab.label().to_lowercase(), if now.looks { "" } else { " yet" }), body);
+            quiet(ui, rect, &format!("No {} yet", tab.label().to_lowercase()), body);
             return;
         }
         ui.multiply_opacity(dim);
@@ -207,8 +203,7 @@ fn content(ui: &mut Ui, rect: Rect, tab: Tab, eyes: &Eyes, look: &Look, own: &mu
         Tab::Registers => registers::show(ui, rect, eyes, look, s, own.kept, dim, on, actions),
         Tab::Stack => stack::show(ui, rect, eyes, look, s, on, actions),
         Tab::Calls => lists::calls(ui, rect, eyes, look.moment.map_or(0, |m| m.frame), s, on, actions),
-        Tab::Breakpoints if now.looks => lists::waiting(ui, rect, now, own.waiting),
-        Tab::Breakpoints => lists::breakpoints(ui, rect, now, eyes, s, picked(doc), actions),
+        Tab::Breakpoints => lists::breakpoints(ui, rect, now, eyes, s, picked(doc, |_, r| r), picked(doc, |d, r| session::extent(d, r).0), actions),
         Tab::Threads => lists::threads(ui, rect, list(now.threads.is_empty()), eyes, actions),
         Tab::Modules => lists::modules(ui, rect, list(now.modules.is_empty()), s, actions),
         Tab::Memory => lists::memory(ui, rect, list(now.regions.is_empty()), s, actions),
@@ -217,10 +212,10 @@ fn content(ui: &mut Ui, rect: Rect, tab: Tab, eyes: &Eyes, look: &Look, own: &mu
     }
 }
 
-/// Addresses selected in the memory document.
-fn picked(doc: Option<&Doc>) -> Option<Range<u64>> {
+/// Addresses selected in the memory document, or what `of` makes of them.
+fn picked(doc: Option<&Doc>, of: impl Fn(&Doc, Range<u64>) -> Range<u64>) -> Option<Range<u64>> {
     let d = doc?;
-    let r = d.focus();
+    let r = of(d, d.focus());
     let va = d.va(r.start)?;
     Some(va..va + (r.end - r.start))
 }

@@ -210,6 +210,7 @@ fn register(ui: &mut Ui, rect: Rect, r: &Register, eyes: &Eyes, look: &Look, s: 
         return;
     }
 
+    s.has_keys(ui, id, || Some(r.name.to_string()).filter(|_| r.group == Group::General));
     let enter = on && takes(ui, id, Key::Enter);
     // Asking is worth it only for what is known.
     let source = number(r.name).filter(|_| sure && r.group == Group::General).map(|n| Action::WhereFrom(Want::Register(n)));

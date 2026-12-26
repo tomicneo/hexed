@@ -5,11 +5,11 @@ use crate::{
     re::{call, eval::Naming, phrase::{self, Tone, Word}},
     ui::{
         anim,
-        commands::{Cmd, NEEDS, keys_for},
+        commands::{Cmd, keys_for},
         doc::Action,
         look::{self, Look, Phase},
         panels::common::contains,
-        panes, source,
+        panes, session, source,
         theme::{self, *},
         themes::Mark,
         widgets::*,
@@ -300,18 +300,6 @@ pub(super) fn calls(ui: &mut Ui, rect: Rect, eyes: &Eyes, frame: usize, s: &mut 
 
 // ---------------------------------------------------------- Breakpoints
 
-/// Whether the selection can be watched, and with what size.
-fn watchable(r: &Range<u64>, armed: &[Armed]) -> Result<u8, &'static str> {
-    let n = r.end - r.start;
-    if !matches!(n, 1 | 2 | 4 | 8) {
-        return Err("Select 1, 2, 4 or 8 bytes to watch them");
-    }
-    if r.start % n != 0 {
-        return Err("The processor can only watch bytes that start at a multiple of their size");
-    }
-    free_register(armed).map(|()| n as u8)
-}
-
 pub(in crate::ui) fn free_register(armed: &[Armed]) -> Result<(), &'static str> {
     let used = armed.iter().filter(|b| b.spec.enabled && b.spec.trigger.slot().is_some()).count();
     if used < 4 { Ok(()) } else { Err("All four hardware breakpoints are in use") }
@@ -395,7 +383,7 @@ impl Part {
     }
 }
 
-pub(super) fn breakpoints(ui: &mut Ui, rect: Rect, v: &View, eyes: &Eyes, s: &mut State, picked: Option<Range<u64>>, actions: &mut Vec<Action>) {
+pub(super) fn breakpoints(ui: &mut Ui, rect: Rect, v: &View, eyes: &Eyes, s: &mut State, picked: Option<Range<u64>>, value: Option<Range<u64>>, actions: &mut Vec<Action>) {
     let alive = v.alive();
     let ended = (!alive).then_some("The program is not running any more");
     // ---- Adding ----
@@ -432,32 +420,27 @@ pub(super) fn breakpoints(ui: &mut Ui, rect: Rect, v: &View, eyes: &Eyes, s: &mu
         if item(ui, ph::CPU, "Stop at the cursor, in hardware", "", gate(free_register(&v.breakpoints))) {
             add(Trigger::ExecuteHardware);
         }
-        let watch = picked.as_ref().map_or(Err(none), |r| watchable(r, &v.breakpoints));
-        let size = watch.unwrap_or(1);
-        if item(ui, ph::PENCIL_SIMPLE_LINE, "Stop when it is written", "", gate(watch.map(|_| ()))) {
-            add(Trigger::Write(size));
-        }
-        if item(ui, ph::EYE, "Stop when it is used", "", gate(watch.map(|_| ()))) {
-            add(Trigger::ReadWrite(size));
+        // Any size will do, as everywhere else: more than debug registers can watch is asked about.
+        let value = value.as_ref().map_or(0..0, |r| r.clone());
+        for (write, icon, label) in [(true, ph::PENCIL_SIMPLE_LINE, "Stop when it is written"), (false, ph::EYE, "Stop when it is used")] {
+            if item(ui, icon, label, "", gate(Ok(()))) {
+                actions.push(Action::Stop { places: vec![(v.place(value.start), session::watch(write, value.start, value.end - value.start))], then: Then::Stop });
+            }
         }
         gap(ui);
-        let mut when = |t: Trigger, condition: String| actions.push(Action::Debug(Command::AddBreakpoint(Breakpoint { trigger: t, condition, ..Breakpoint::at(Place::Anywhere) })));
         if item(ui, ph::WARNING_CIRCLE, "Stop at every exception", "", ended) {
-            when(Trigger::Throw(0), String::new());
+            actions.push(Action::Run(Cmd::StopAtThrow));
         }
         if let Some(m) = start.and_then(|va| v.module_at(va)).or(v.main())
             && item(ui, ph::WARNING_CIRCLE, &format!("Stop at exceptions in {}", m.name), "", ended)
         {
-            when(Trigger::Throw(0), format!("module(caller) == \"{}\"", m.name));
+            let condition = format!("module(caller) == \"{}\"", m.name);
+            actions.push(Action::Debug(Command::AddBreakpoint(Breakpoint { trigger: Trigger::Throw(0), condition, ..Breakpoint::at(Place::Anywhere) })));
         }
-        if item(ui, ph::PACKAGE, "Stop when a module loads", "", ended) {
-            when(Trigger::Load, String::new());
-        }
-        if item(ui, ph::ARROWS_SPLIT, "Stop when a thread starts", "", ended) {
-            when(Trigger::Thread, String::new());
-        }
-        if item(ui, ph::CHAT_TEXT, "Stop when the program prints a text", "", ended) {
-            when(Trigger::Say, String::new());
+        for (icon, label, cmd) in [(ph::PACKAGE, "Stop when a module loads", Cmd::StopAtLoad), (ph::ARROWS_SPLIT, "Stop when a thread starts", Cmd::StopAtThread), (ph::CHAT_TEXT, "Stop when the program prints a text", Cmd::StopAtText)] {
+            if item(ui, icon, label, "", ended) {
+                actions.push(Action::Run(cmd));
+            }
         }
     }));
 
@@ -468,18 +451,6 @@ pub(super) fn breakpoints(ui: &mut Ui, rect: Rect, v: &View, eyes: &Eyes, s: &mu
     }
     let mut u = body(ui, rect, "breakpoints");
     list(&mut u, "breakpoints", 38.0, v.breakpoints.len(), false, |ui, r, id, i| breakpoint(ui, r, id, &v.breakpoints[i], eyes, s, ended, actions));
-}
-
-/// In their place, about a program that is only looked at. There the ones that are kept do nothing, and nothing
-/// happens to them.
-pub(super) fn waiting(ui: &Ui, rect: Rect, v: &View, kept: usize) {
-    let n = plural(kept as u64, "breakpoint", "breakpoints");
-    match (v.alive(), kept) {
-        (true, 0) => quiet(ui, rect, "No breakpoints", NEEDS),
-        (true, _) => quiet(ui, rect, &format!("{n} waiting"), "Nothing stops a program that is only looked at. Attach to it to use them"),
-        (false, 0) => quiet(ui, rect, "No breakpoints", "The program was only looked at"),
-        (false, _) => quiet(ui, rect, &format!("{n} waiting"), "They are as they were. The program was only looked at"),
-    }
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -884,9 +855,6 @@ fn words(j: &Journal, e: &Entry, eyes: Option<&Eyes>) -> Vec<Word> {
 pub(super) fn log(ui: &mut Ui, rect: Rect, look: &Look, eyes: Option<&Eyes>, s: &mut State, actions: &mut Vec<Action>) {
     let j = look.journal;
     if j.is_empty() {
-        if look.looks() {
-            return quiet(ui, rect, "Nothing logged", NEEDS);
-        }
         quiet(ui, rect, "Nothing logged yet", "Debug messages, loaded modules and exceptions show up here");
         return;
     }
@@ -1053,12 +1021,8 @@ mod tests {
     }
 
     #[test]
-    fn what_can_be_watched() {
+    fn four_registers_can_watch() {
         let armed = |n| (0..n).map(|i| Armed { id: i, spec: Breakpoint { trigger: Trigger::Write(1), ..Breakpoint::at(Place::Address(0)) }, address: None, hits: 0, error: String::new() }).collect::<Vec<_>>();
-        assert_eq!(watchable(&(0x100..0x104), &[]), Ok(4));
-        assert_eq!(watchable(&(0x101..0x102), &armed(3)), Ok(1));
-        assert!(watchable(&(0x102..0x106), &[]).is_err(), "misaligned");
-        assert!(watchable(&(0x100..0x103), &[]).is_err());
-        assert!(watchable(&(0x100..0x101), &armed(4)).is_err());
+        assert_eq!([3, 4].map(|n| free_register(&armed(n)).is_ok()), [true, false]);
     }
 }

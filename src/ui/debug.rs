@@ -26,7 +26,7 @@ use crate::{
         seen::{Build, Folder, Store},
     },
 };
-use eframe::egui::{Context, Id};
+use eframe::egui::{Context, Id, Ui};
 use std::{path::{Path, PathBuf}, sync::Arc};
 
 mod bar;
@@ -106,8 +106,6 @@ pub struct Controls<'a> {
     pub state: &'a mut State,
     pub start: &'a mut Option<Start>,
     pub session: Option<&'a Session>,
-    /// Breakpoints that are kept while no debugger has them.
-    pub waiting: usize,
     pub kept: &'a mut kept::State,
     pub unpack: &'a mut unpack::State,
 }
@@ -181,8 +179,12 @@ pub struct State {
     lists: lists::Lists,
     names: names::Cache,
     variables: variables::State,
+    /// Width of the run controls with all that they say, for whoever shares the row with them.
+    pub(super) wants: f32,
     /// The row that has the keyboard, if the key for a breakpoint is about its value.
     watching: Option<Id>,
+    /// The value that has the keyboard, as it can be watched, and its row. Empty if it is watched already.
+    value: Option<(Id, String)>,
     dialog: start::Dialog,
 }
 
@@ -227,6 +229,38 @@ fn field_id() -> Id {
     panes::id("debug-field")
 }
 
+/// A value in memory as something to ask that reads it again.
+pub(super) fn expression(look: &Look, va: u64, size: u64) -> String {
+    let at = match look.now.and_then(|v| v.module_at(va)) {
+        Some(m) => format!("\"{}\"+{:X}", m.name, va - m.base),
+        None => format!("{va:X}"),
+    };
+    let width = match size {
+        1 => "byte ",
+        2 => "word ",
+        4 => "dword ",
+        8 => "qword ",
+        _ => return at,
+    };
+    format!("{width}[{at}]")
+}
+
+impl State {
+    /// Note the value of a row if that has the keyboard. The palette takes the keyboard and still means this one.
+    fn has_keys(&mut self, ui: &Ui, id: Id, text: impl FnOnce() -> Option<String>) {
+        if ui.memory(|m| m.has_focus(id)) {
+            self.value = text().map(|t| (id, t));
+        }
+    }
+}
+
+/// Forget the value that had the keyboard once something else has it that is not the palette.
+pub fn let_go(app: &mut App, ctx: &Context) {
+    let Some(now) = ctx.memory(|m| m.focused()).filter(|_| !app.palette.open) else { return };
+    app.debug.state.value.take_if(|v| v.0 != now);
+    app.docs.iter_mut().for_each(|d| _ = d.rows.value.take_if(|v| v.0 != now));
+}
+
 /// Commands that belong to the panel.
 pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
     match cmd {
@@ -238,10 +272,24 @@ pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
             }
         }
         // The way back from the value last asked about finds it again in the next run.
-        Cmd::KeepValue => match flow::path(&app.debug.past.chain.0) {
-            Some(path) => app.act(ctx, Action::Keep(path)),
-            None => app.say(ctx, "Ask where a value came from first", true),
-        },
+        Cmd::KeepValue => {
+            let own = app.debug.state.value.as_ref().or_else(|| app.doc()?.rows.value.as_ref()).map(|v| v.1.clone());
+            // Bytes of code are selected by whoever goes through a listing, and are no value.
+            let bytes = || {
+                let d = app.doc().filter(|d| d.live.is_some() && !d.in_code())?;
+                let r = d.view.selection(d.len())?;
+                let size = match r.end - r.start {
+                    n @ (1 | 2 | 4 | 8) => n,
+                    _ => 8,
+                };
+                Some(expression(&app.debug.look(), d.va(r.start)?, size))
+            };
+            match own.or_else(bytes).or_else(|| flow::path(&app.debug.past.chain.0)) {
+                Some(text) if text.is_empty() || kept::keep(app, ctx, text.clone()) => app.say(ctx, "Watched under Variables", false),
+                Some(_) => {}
+                None => app.say(ctx, "Select a value first", true),
+            }
+        }
         _ => return false,
     }
     true
@@ -263,6 +311,11 @@ pub fn act(app: &mut App, ctx: &Context, action: Action) {
 }
 
 impl Told {
+    /// The newest state of the program, if there is one.
+    pub fn now(&self) -> Option<&View> {
+        self.now.as_deref()
+    }
+
     fn look<'a>(&'a self, past: &'a past::State, learn: &'a learn::State) -> Look<'a> {
         Look {
             past,
@@ -323,8 +376,8 @@ impl Debugger {
 
     /// For the panel, which changes the controls while it reads the rest.
     pub fn split(&mut self) -> (Look<'_>, Controls<'_>) {
-        let Self { session, start, state, told, past, learn, kept, unpack, breakpoints, .. } = self;
-        (told.look(past, learn), Controls { state, start, session: session.as_ref(), waiting: breakpoints.iter().filter(|b| !b.quiet).count(), kept, unpack })
+        let Self { session, start, state, told, past, learn, kept, unpack, .. } = self;
+        (told.look(past, learn), Controls { state, start, session: session.as_ref(), kept, unpack })
     }
 
     /// The latest state of the session, if there is one.

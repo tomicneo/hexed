@@ -70,6 +70,8 @@ pub enum Prompt {
     /// What a call that is skipped should have returned. `pops`: how many bytes of arguments it would
     /// have taken off the stack, if that is known.
     Returned { pops: Option<u16> },
+    /// What has to hold for the program to stop again. Nothing is set for it.
+    Until,
 }
 
 const WIDTH: f32 = 600.0;
@@ -359,6 +361,7 @@ impl Palette {
             Prompt::Condition(all) => self.write(source::say::shown(&all[0].1.condition)),
             Prompt::Log(all) => self.write(source::say::log_shown(&all[0].1.log)),
             Prompt::Returned { .. } => self.own = false,
+            Prompt::Until => {}
         }
         self.given = true;
         self.prompt = Some(p);
@@ -377,7 +380,7 @@ impl Palette {
         let doc = doc?;
         match (self.mode, &self.prompt) {
             (Mode::Prompt, Some(Prompt::Condition(all) | Prompt::Log(all))) => source::say::language(doc, &all[0].1.place),
-            (Mode::Ask, _) => source::say::language(doc, Asking::new(doc, look).place()?),
+            (Mode::Ask, _) | (Mode::Prompt, Some(Prompt::Until)) => source::say::language(doc, Asking::new(doc, look).place()?),
             _ => None,
         }
     }
@@ -735,6 +738,8 @@ impl Palette {
                 Some(Prompt::Condition(..)) if self.own => (ph::FUNNEL_SIMPLE, "Stop only when this holds, such as i == 12"),
                 Some(Prompt::Log(..)) => (ph::SCROLL, "What to log, such as key = {text(rcx)}"),
                 Some(Prompt::Returned { .. }) => (ph::SKIP_FORWARD, "What should it have returned?"),
+                Some(Prompt::Until) if self.own => (ph::HOURGLASS, "Run until this holds, such as i == 12"),
+                Some(Prompt::Until) => (ph::HOURGLASS, "Run until this holds, such as rax == 0"),
                 _ => (ph::FUNNEL_SIMPLE, "Stop only when this holds, such as rcx == 5"),
             },
         };
@@ -799,6 +804,7 @@ impl Palette {
             Mode::Prompt => match self.prompt {
                 Some(Prompt::Condition(..)) => "Enter keeps the condition. Empty stops every time",
                 Some(Prompt::Log(..)) => "Enter logs here and goes on. Empty logs the arguments",
+                Some(Prompt::Until) => "Enter runs the program until this holds",
                 _ => "Enter skips the call",
             },
             Mode::Ask if self.query.trim().is_empty() => "Evaluate an expression. Backspace returns to commands",
@@ -993,15 +999,16 @@ impl Palette {
         const THEN: &str = "Understood. It is worked out when the program gets there";
         // Variables have the values of this moment only in the function that it is in.
         let here = |all: &[(Option<u32>, Breakpoint)]| !self.own || look.moment.is_some_and(|m| source::say::within(doc, m, &all[0].1.place));
+        let holds = |yes: bool| ("Now", if yes { "It holds" } else { "It does not hold" }.to_string(), if yes { TEXT() } else { DIM() });
         let (title, text, color) = match told(doc, look, prompt, &self.query, self.own) {
+            Err(_) if empty && *prompt == Prompt::Until => ("", "It is looked at after every step, so this may take a while".into(), DIM()),
             Err(e) => ("", sentence(&e), WARN()),
             Ok(_) => match prompt {
                 Prompt::Condition(all) | Prompt::Log(all) if !empty && !here(all) => ("", THEN.into(), DIM()),
                 Prompt::Condition(all) if empty => ("", format!("{} every time", if all[0].1.then == Then::Log { "Logs" } else { "Stops" }), DIM()),
                 Prompt::Condition(all) => match asking.at(all[0].1.place.clone()).read(&source::say::stored(&self.query, self.own)).map_err(|e| e.text).and_then(|a| Asking::new(doc, look).value(&a)) {
                     Ok(Value::Nothing) => ("Now", "No answer, so it does not hold".into(), DIM()),
-                    Ok(v) if session::truth(&v) => ("Now", "It holds".into(), TEXT()),
-                    Ok(_) => ("Now", "It does not hold".into(), DIM()),
+                    Ok(v) => holds(session::truth(&v)),
                     // The registers it asks for are those of another moment, or of none yet.
                     Err(_) if look.moment.is_none() => ("", THEN.into(), DIM()),
                     Err(e) => ("Now", sentence(&e), DIM()),
@@ -1013,6 +1020,16 @@ impl Palette {
                 }
                 Prompt::Returned { .. } if empty => ("", "The register for results stays as it is".into(), DIM()),
                 Prompt::Returned { .. } => ("", "Goes on behind the call as if it had returned this".into(), DIM()),
+                Prompt::Until if self.own => match look.moment.and_then(|m| source::say::answer(doc, m, self.query.trim())) {
+                    Some(Ok(a)) => holds(a.holds == Ok(true)),
+                    Some(Err(e)) => ("Now", sentence(&e), DIM()),
+                    None => ("", THEN.into(), DIM()),
+                },
+                Prompt::Until => match asking.read(&self.query).map_err(|e| e.text).and_then(|a| asking.value(&a)) {
+                    Ok(Value::Nothing) => ("Now", "No answer, so it does not hold".into(), DIM()),
+                    Ok(v) => holds(session::truth(&v)),
+                    Err(e) => ("Now", sentence(&e), DIM()),
+                },
             },
         };
         let y = area.center().y;
@@ -1206,7 +1223,7 @@ fn available(doc: Option<&Doc>, layouts: &[String], look: &Look, attached: bool)
         _ => program || !commands::needs_program(cmd),
     };
     let table = commands::all().into_iter().filter(|d| (d.global || doc.is_some()) && makes_sense(d.cmd));
-    let mut v: Vec<Entry> = table.map(|d| Entry { keys: d.keys(), also: d.also(), state: commands::possible(d.cmd, look, attached), ..Entry::new(commands::switch(d.cmd, look.learn.on, look.now.map(|v| &**v)).map_or(d.name, Into::into), d.icon, Action::Run(d.cmd)) }).collect();
+    let mut v: Vec<Entry> = table.map(|d| Entry { keys: d.keys(), also: d.also(), state: commands::possible(d.cmd, look, attached), ..Entry::new(commands::switch(d.cmd, look.learn.on, look.now.map(|v| &**v), doc.is_some_and(|d| d.live.is_some())).map_or(d.name, Into::into), d.icon, Action::Run(d.cmd)) }).collect();
     if look.looks() {
         // The same key only stops looking here, and there is nothing else to let go of.
         v.retain(|e| !matches!(e.act, Action::Run(Cmd::DebugDetach)));
@@ -1223,7 +1240,8 @@ fn available(doc: Option<&Doc>, layouts: &[String], look: &Look, attached: bool)
     // Those with a command of their own are in the table.
     let twice = [View::Pseudo, View::Classes, View::Assistant];
     let views = View::ALL.into_iter().filter(|v| !panes::SIDE.contains(v) && !twice.contains(v) && if v.kind() == panes::Kind::Debug { program } else { doc.is_some() });
-    v.extend(views.map(|v| Entry::new(format!("Show {}", v.label().to_lowercase()), v.icon(), Action::Reveal(v))));
+    let state = |v: View| if v.kind() == panes::Kind::Debug { super::views::of_program(v, look.now.map(|n| &**n)) } else { Ok(()) };
+    v.extend(views.map(|v| Entry { state: state(v), ..Entry::new(format!("Show {}", v.label().to_lowercase()), v.icon(), Action::Reveal(v)) }));
     v.extend(doc.map_or(&[][..], trail::landmarks).iter().map(|(name, at)| Entry::new(name, ph::ARROW_ELBOW_DOWN_RIGHT, Action::Goto(*at))));
     v.extend(doc.map(files).unwrap_or_default());
     v.extend(layouts.iter().map(|n| Entry::new(format!("Layout: {n}"), ph::BOOKMARK_SIMPLE, Action::Layout(n.clone()))));
@@ -1446,6 +1464,23 @@ fn told(doc: &Doc, look: &Look, prompt: &Prompt, typed: &str, own: bool) -> Resu
                 (None, None) => return Err("Nobody knows how many bytes of arguments it takes off the stack. Add them after a comma, such as 0, 8".into()),
             };
             Ok(vec![Action::Debug(Command::Skip { value, pops })])
+        }
+        Prompt::Until if typed.is_empty() => Err("Type what has to hold first".into()),
+        Prompt::Until => {
+            const TEXT: &str = "A text neither holds nor fails to. Compare it with something";
+            let said = if own {
+                if let Some(e) = asking.place().and_then(|at| source::say::wrong(doc, at, typed, false)) {
+                    return Err(e);
+                }
+                if let Some(Ok(a)) = look.moment.and_then(|m| source::say::answer(doc, m, typed)) {
+                    a.holds?;
+                }
+                source::say::stored(typed, true)
+            } else {
+                typed.to_string()
+            };
+            let ask = asking.read(&said).map_err(|e| e.text)?;
+            if matches!(asking.value(&ask), Ok(Value::Text(_))) { Err(TEXT.into()) } else { Ok(vec![Action::Debug(Command::RunUntil(ask))]) }
         }
     }
 }

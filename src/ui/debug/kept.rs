@@ -441,6 +441,7 @@ pub(super) fn row(ui: &mut Ui, r: Rect, id: Id, column: f32, i: usize, eyes: &Ey
     let [enter, delete] = [Key::Enter, Key::Delete].map(|k| takes(ui, id, k));
     if ui.memory(|m| m.has_focus(id)) {
         s.watching = Some(id);
+        s.value = Some((id, String::new()));
     }
     let stop = s.watching == Some(id) && shortcut_for(Cmd::ToggleBreakpoint).is_some_and(|k| ui.input_mut(|i| i.consume_shortcut(&k)));
     let resp = cell(ui, r, id, false, format!("{label} {said}"));
@@ -547,20 +548,28 @@ pub(super) fn row(ui: &mut Ui, r: Rect, id: Id, column: f32, i: usize, eyes: &Ey
 /// Carries out `Action::Keep`, which adds to `Project::kept`, or changes the one that was being typed
 /// over.
 pub fn act(app: &mut App, ctx: &Context, action: Action) {
-    let Action::Keep(text) = action else { return };
+    if let Action::Keep(text) = action {
+        keep(app, ctx, text);
+    }
+}
+
+/// The same. `false`: it cannot be kept, and the user has heard why.
+pub(super) fn keep(app: &mut App, ctx: &Context, text: String) -> bool {
     let old = app.debug.kept.instead.take();
     // They belong to the program, whichever of its modules is looked at.
     let program = app.debug.view().and_then(|v| v.main().map(|m| m.path.clone()));
     let Some(path) = program.or_else(|| app.doc()?.buffer.path.clone()) else {
-        return app.say(ctx, "Open the program first", true);
+        app.say(ctx, "Open the program first", true);
+        return false;
     };
     let bits = app.debug.view().map_or(64, |v| v.arch.ptr_size() as u32 * 8);
     if let Some(e) = check(&text, bits).err().filter(|_| !text.is_empty()) {
-        return app.say(ctx, e, true);
+        app.say(ctx, e, true);
+        return false;
     }
     let kept = app.project_of(&path).map_or(&[][..], |p| &p.kept);
     if old.as_ref() == Some(&text) || old.is_none() && (text.is_empty() || kept.contains(&text)) {
-        return;
+        return true;
     }
     app.edit_file(ctx, &path, |p| match old.and_then(|o| p.kept.iter().position(|k| *k == o)) {
         Some(i) if text.is_empty() => drop(p.kept.remove(i)),
@@ -571,6 +580,7 @@ pub fn act(app: &mut App, ctx: &Context, action: Action) {
     if let Some(l) = app.docs.iter_mut().find_map(|d| d.live.as_mut()) {
         l.outdated();
     }
+    true
 }
 
 #[cfg(test)]

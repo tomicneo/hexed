@@ -99,10 +99,17 @@ pub enum Cmd {
     Forget,
     Rewrite,
     TypeFromUse,
+    /// From the file to where the program has it in memory, and back.
+    SamePlace,
     CompareModule,
     ModuleAsFile,
     BreakOnWrite,
     BreakOnUse,
+    /// Events, which have no place.
+    StopAtThrow,
+    StopAtLoad,
+    StopAtThread,
+    StopAtText,
     /// For every reference in the list.
     StopAtAll,
     LogAll,
@@ -221,6 +228,7 @@ impl Def {
         use Cmd::*;
         match self.cmd {
             DebugRun => &["start", "go", "resume", "launch"],
+            DebugAttach => &["attach to a program", "look at a program", "process"],
             DebugPause => &["interrupt", "suspend"],
             DebugStop => &["kill", "terminate", "end", "quit"],
             RunToCursor => &["run to selection"],
@@ -228,12 +236,17 @@ impl Def {
             Condition => &["conditional breakpoint"],
             BreakOnWrite => &["stop when it changes", "stop when these bytes are written", "changes", "who writes it", "break", "watch", "memory breakpoint", "hardware breakpoint", "data breakpoint"],
             BreakOnUse => &["stop when these bytes are used", "break", "watch", "memory breakpoint", "hardware breakpoint", "data breakpoint"],
+            StopAtThrow => &["break on exceptions", "first chance exceptions", "crash"],
+            StopAtLoad => &["break on dll load", "library", "sxe ld"],
+            StopAtThread => &["break on thread creation", "new thread"],
+            StopAtText => &["break on debug string", "outputdebugstring"],
             LogHere => &["tracepoint", "logpoint", "trace"],
             Record => &["trace"],
             LookBack | LookAhead => &["time travel", "history"],
             GoOnHere => &["set eip", "set rip", "set new origin", "set next statement"],
             RunOut => &["run to user code", "just my code"],
             RunToNew => &["unpack", "oep"],
+            SamePlace => &["show the same place in the file", "other tab", "sync"],
             ModuleAsFile => &["dump", "unpack"],
             Hold => &["freeze", "hold this thread", "let this thread run again", "unfreeze"],
             KeepValue => &["keep this value", "keep an eye on it", "evaluate"],
@@ -266,7 +279,7 @@ pub fn owner(cmd: Cmd) -> By {
         Rewrite | Graph => By::Dock,
         LookBack | LookAhead | Record | RunUntil | WhereFrom | GoOnHere | ThisIsInput => By::Moment,
         RunOut | Hold | KeepValue => By::Debug,
-        ToggleBreakpoint | LogHere | Condition | BreakOnWrite | BreakOnUse | StopAtAll | LogAll | FlipBranch | Skip => By::Session,
+        ToggleBreakpoint | LogHere | Condition | BreakOnWrite | BreakOnUse | StopAtThrow | StopAtLoad | StopAtThread | StopAtText | StopAtAll | LogAll | FlipBranch | Skip | SamePlace => By::Session,
         Learn | NewRound | Forget => By::Learn,
         RunToNew | CompareModule | ModuleAsFile => By::Unpack,
         TypeFromUse => By::Shape,
@@ -285,13 +298,16 @@ pub fn needs_program(cmd: Cmd) -> bool {
     matches!(
         cmd,
         DebugPause | DebugStop | DebugDetach | DebugRestart | StepInto | StepOver | StepOut | RunToCursor | ShowNext | LookBack | LookAhead | Record | RunUntil | WhereFrom | ThisIsInput
-            | GoOnHere | RunOut | RunToNew | FlipBranch | Skip | Hold | CompareModule | ModuleAsFile
+            | GoOnHere | RunOut | RunToNew | FlipBranch | Skip | Hold | SamePlace | CompareModule | ModuleAsFile
     )
 }
 
 /// Why something cannot be done to a program that is only looked at. Whoever says it as a message offers to
 /// attach with it, see `App::toast`.
 pub const NEEDS: &str = "This needs the debugger. Attach to it first";
+
+/// Why there is nothing to show of a program.
+pub const NO_PROGRAM: &str = "This belongs to the debugger. Start a program first";
 
 /// Whether a command can be used now, or why not.
 pub fn possible(cmd: Cmd, look: &Look, attached: bool) -> Result<(), &'static str> {
@@ -303,6 +319,7 @@ pub fn possible(cmd: Cmd, look: &Look, attached: bool) -> Result<(), &'static st
     match cmd {
         // Once it has ended, this puts the controls away.
         DebugStop => Ok(()),
+        SamePlace => if v.alive() { Ok(()) } else { Err("The program is not running any more") },
         // These only read, and that works without the debugger as well.
         CompareModule | ModuleAsFile => Ok(()),
         _ if v.looks && v.alive() => debug::allowed(cmd, v, attached, When::Now),
@@ -313,13 +330,19 @@ pub fn possible(cmd: Cmd, look: &Look, attached: bool) -> Result<(), &'static st
     }
 }
 
-/// What a switch is called now, which is what it does next.
-pub fn switch(cmd: Cmd, learns: bool, now: Option<&View>) -> Option<&'static str> {
+/// What a switch is called now, which is what it does next. `live`: the memory of the program is in front.
+pub fn switch(cmd: Cmd, learns: bool, now: Option<&View>, live: bool) -> Option<&'static str> {
     match cmd {
+        Cmd::SamePlace => Some(same_place(live)),
         Cmd::Learn if learns => Some("Stop learning"),
         Cmd::Hold if now.is_some_and(|v| v.threads.iter().any(|t| t.id == v.thread && t.held)) => Some("Let this thread run again"),
         _ => None,
     }
+}
+
+/// What `SamePlace` is called where it is offered.
+pub fn same_place(live: bool) -> &'static str {
+    if live { "Show the same place in the file" } else { "Show the same place in the program" }
 }
 
 /// Letters that are not hex digits, usable where typing means nothing else. What it says in the
@@ -452,7 +475,7 @@ pub fn all() -> Vec<Def> {
     add(LoadSymbols, "Load symbols from a PDB…", ph::FILE_PLUS, None);
     add(DownloadSymbols, "Download symbols", ph::DOWNLOAD_SIMPLE, None);
     add(DebugRun, "Debug: run or continue", ph::PLAY, Some((NONE, Key::F5)));
-    add(DebugAttach, "Debug: attach to a program…", ph::PLUGS_CONNECTED, None);
+    add(DebugAttach, "Debug: open a running program…", ph::PLUGS_CONNECTED, None);
     add(DebugPause, "Debug: pause", ph::PAUSE, Some((NONE, Key::F6)));
     add(DebugStop, "Debug: stop the program", ph::STOP, Some((SHIFT, Key::F5)));
     add(DebugDetach, "Debug: detach and let it run", ph::PLUGS, None);
@@ -486,10 +509,15 @@ pub fn all() -> Vec<Def> {
     add(Forget, "Forget what was seen", ph::ERASER, None);
     add(Rewrite, "Rewrite instruction…", ph::PENCIL_LINE, Some((SHIFT, Key::F2)));
     add(TypeFromUse, "Make a type from how this is used", ph::SHAPES, None);
+    add(SamePlace, "Show the same place in the program", ph::SWAP, None);
     add(CompareModule, "Compare this module with its file", ph::GIT_DIFF, None);
     add(ModuleAsFile, "Open this module as a file", ph::FILE_PLUS, None);
     add(BreakOnWrite, "Stop when it is written", ph::PENCIL_SIMPLE_LINE, None);
     add(BreakOnUse, "Stop when it is used", ph::EYE, None);
+    add(StopAtThrow, "Stop at every exception", ph::WARNING_CIRCLE, None);
+    add(StopAtLoad, "Stop when a module loads", ph::PACKAGE, None);
+    add(StopAtThread, "Stop when a thread starts", ph::ARROWS_SPLIT, None);
+    add(StopAtText, "Stop when the program prints a text", ph::CHAT_TEXT, None);
     add(StopAtAll, "Stop at all of these", ph::RECORD, None);
     add(LogAll, "Log all of these", ph::SCROLL, None);
     add(Explain, "Explain with the assistant", ph::SPARKLE, Some((cs, Key::E)));
@@ -582,7 +610,7 @@ mod tests {
     fn old_names_lead_to_the_new_ones() {
         for (old, cmd) in [
             ("interpret as type", Cmd::InterpretAs), ("ask", Cmd::Ask), ("keep this value", Cmd::KeepValue), ("keep an eye", Cmd::KeepValue), ("stop when these bytes are written", Cmd::BreakOnWrite),
-            ("stop when these bytes are used", Cmd::BreakOnUse), ("explain this", Cmd::Explain), ("go to the assistant", Cmd::Assistant), ("go to classes", Cmd::Classes), ("learn while", Cmd::Learn), ("hold this", Cmd::Hold),
+            ("stop when these bytes are used", Cmd::BreakOnUse), ("explain this", Cmd::Explain), ("go to the assistant", Cmd::Assistant), ("go to classes", Cmd::Classes), ("learn while", Cmd::Learn), ("hold this", Cmd::Hold), ("attach", Cmd::DebugAttach), ("look", Cmd::DebugAttach), ("process", Cmd::DebugAttach),
             ("bookmarks and patches", Cmd::Show(Panel::Marks)), ("insights", Cmd::Show(Panel::Template)), ("script", Cmd::Show(Panel::Template)), ("layout", Cmd::Show(Panel::Template)), ("preset", Cmd::Show(Panel::Template)), ("pattern", Cmd::Show(Panel::Template)),
         ] {
             let d = all().into_iter().find(|d| d.cmd == cmd).unwrap();

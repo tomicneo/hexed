@@ -147,13 +147,16 @@ fn nothing_claims_that_it_is_debugged() {
         assert!(h.query_by_label(label).is_none(), "{label} is offered");
     }
     shot(&mut h, "look-window");
-    for (v, text) in [(View::Registers, NEEDS), (View::Stack, NEEDS), (View::Calls, NEEDS), (View::Breakpoints, NEEDS), (View::Log, NEEDS)] {
+    // What only the debugger knows is not there at all, and whoever asks for it hears why.
+    for v in [View::Registers, View::Variables, View::Stack, View::Calls, View::Breakpoints, View::Log] {
         h.state_mut().panes.reveal(v);
         settle(&mut h, 40);
-        let all = painted(&h);
-        assert!(all.contains(text) && !all.contains("Pause the program"), "{v:?}: {all}");
-        shot(&mut h, &format!("look-{}", format!("{v:?}").to_lowercase()));
+        assert!(h.state().panes.rect(v.id()).is_none(), "{v:?} is drawn");
+        act(&mut h, Action::Reveal(v));
+        assert_eq!(h.state().messages(), [NEEDS], "{v:?}");
+        said(&mut h);
     }
+    shot(&mut h, "look-without");
     // A thread leads to where it began, and is not chosen.
     h.state_mut().panes.reveal(View::Threads);
     settle(&mut h, 40);
@@ -179,7 +182,7 @@ fn nothing_claims_that_it_is_debugged() {
 #[test]
 fn what_needs_the_debugger_offers_it() {
     let (mut h, _) = looked();
-    let all = [Cmd::DebugRun, Cmd::DebugPause, Cmd::StepInto, Cmd::StepOver, Cmd::StepOut, Cmd::RunToCursor, Cmd::RunUntil, Cmd::ToggleBreakpoint, Cmd::BreakOnWrite, Cmd::BreakOnUse, Cmd::Condition, Cmd::LogHere, Cmd::Record, Cmd::Learn, Cmd::NewRound, Cmd::FlipBranch, Cmd::Skip, Cmd::Hold, Cmd::GoOnHere, Cmd::ShowNext, Cmd::WhyStopped];
+    let all = [Cmd::DebugRun, Cmd::DebugPause, Cmd::StepInto, Cmd::StepOver, Cmd::StepOut, Cmd::RunToCursor, Cmd::RunUntil, Cmd::ToggleBreakpoint, Cmd::BreakOnWrite, Cmd::BreakOnUse, Cmd::Condition, Cmd::LogHere, Cmd::Record, Cmd::Learn, Cmd::NewRound, Cmd::FlipBranch, Cmd::Skip, Cmd::Hold, Cmd::GoOnHere, Cmd::ShowNext, Cmd::WhyStopped, Cmd::StopAtThrow, Cmd::StopAtLoad, Cmd::StopAtThread, Cmd::StopAtText];
     for c in all {
         run(&mut h, c);
         assert_eq!(h.state().messages(), [NEEDS], "{c:?}");
@@ -207,6 +210,33 @@ fn what_needs_the_debugger_offers_it() {
     }
     assert!(h.state().debug.looks() && matches!(h.state().debug.state.origin, Some(Begun::Look(NOBODY))));
     assert!(doc(&h).live.is_some() && doc(&h).revision == revision);
+}
+
+/// The debugger's views that can be shown come and go together, and the palette says why the others cannot.
+#[test]
+fn only_what_can_be_seen_is_shown_and_put_away() {
+    let (mut h, _) = looked();
+    // Its layout is what a debugged program would have, registers and all.
+    let open = |h: &H| [View::Registers, View::Stack, View::Threads, View::Modules, View::Memory].map(|v| h.state().panes.is_open(v));
+    run(&mut h, Cmd::FocusDebugPanel);
+    let there = open(&h);
+    assert!(there[2..].contains(&true) && h.state().messages().is_empty(), "{there:?}");
+    run(&mut h, Cmd::ToggleDebugPanel);
+    assert_eq!((&open(&h)[..2], &open(&h)[2..]), (&there[..2], &[false; 3][..]), "what cannot be seen stays as it was");
+    run(&mut h, Cmd::ToggleDebugPanel);
+    assert_eq!(open(&h), there);
+
+    run(&mut h, Cmd::Palette);
+    typed(&mut h, "registers");
+    settle(&mut h, 10);
+    shot(&mut h, "look-palette");
+    press(&mut h, Key::Enter);
+    settle(&mut h, 3);
+    let said = said(&mut h);
+    assert!(said.len() == 1 && said[0].to_lowercase().contains("needs the debugger"), "{said:?}");
+    h.set_size(vec2(760.0, 560.0));
+    settle(&mut h, 30);
+    shot(&mut h, "look-small");
 }
 
 /// What the keys start is the file in front, unless that is part of the program that is looked at.
@@ -282,12 +312,6 @@ fn breakpoints_are_not_touched() {
         run(&mut h, c);
         assert_eq!(said(&mut h), [NEEDS], "{c:?}");
     }
-    h.state_mut().panes.reveal(View::Breakpoints);
-    settle(&mut h, 40);
-    assert!(painted(&h).contains("4 breakpoints waiting"));
-    shot(&mut h, "look-waiting");
-    assert_eq!((keep(&mut h), &h.state().debug.breakpoints), (kept.clone(), &before));
-
     // Marks lists them, and there they can be changed, since nothing of the program is touched by that.
     act(&mut h, Action::Reveal(View::Marks));
     settle(&mut h, 40);
@@ -407,6 +431,7 @@ fn the_assistant_knows_the_difference() {
     let says = vec![
         Say::Do("", vec![("threads", json!({})), ("registers", json!({})), ("pause", json!({})), ("stop_program", json!({})), ("breakpoints", json!({}))]),
         Say::Do("", vec![("set_breakpoint", json!({"at": "0x140001000"})), ("read_memory", json!({"at": "0x21B60A40100", "count": 16})), ("write_memory", json!({"at": "0x21B60A40108", "bytes": "07"})), ("wait_for_stop", json!({}))]),
+        Say::Do("", vec![("show_view", json!({"view": "registers"})), ("show_view", json!({"view": "modules"}))]),
         Say::Do("", vec![("detach", json!({}))]),
         Say::Text("Done."),
     ];
@@ -438,6 +463,9 @@ fn the_assistant_knows_the_difference() {
     assert!([1, 2, 5, 8].iter().all(|&i| r[i].contains(&only)), "{r:#?}");
     assert!(r[3].contains("`detach` stops looking"), "{}", r[3]);
     assert!(r[4].contains("None of them does anything"), "{}", r[4]);
+    // It opens no more than people can.
+    assert!(r[9].contains(NEEDS) && !r[10].contains(NEEDS), "{r:#?}");
+    assert!(h.state().panes.is_open(View::Modules));
     assert!(r[6].contains("01 40 00") || r[6].contains("31 00 40"), "{}", r[6]);
     let done = sent(&mut h);
     assert!(matches!(&done[..], [Command::Write(a, b), Command::Detach] if *a == HEAP + 0x108 && b[..] == [7]), "{done:?}");

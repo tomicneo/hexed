@@ -184,7 +184,7 @@ fn the_toolbar_has_what_is_used_most() {
     assert!(h.state().panes.is_open(View::Pseudo) || !said(&h).is_empty());
     click(&mut h, "Start debugging");
     h.render().unwrap().save("shots/toolbar-start.png").unwrap();
-    assert!(h.query_by_label("Attach to a running program").is_some());
+    assert!(h.query_by_label("Open a running program").is_some());
     run(&mut h, Cmd::ToggleToolbar);
-    assert!(h.query_by_label("Attach to a running program").is_none());
+    assert!(h.query_by_label("Open a running program").is_none());
 }

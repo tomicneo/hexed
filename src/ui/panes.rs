@@ -244,11 +244,13 @@ pub enum Do {
     Close,
     Apply(Preset),
     SaveAs,
+    /// The arrangement for a program that runs and the one without are made the same.
+    Both,
     Undo,
 }
 
 impl Do {
-    pub const ALL: [Do; 30] = [
+    pub const ALL: [Do; 31] = [
         Do::Next,
         Do::Previous,
         Do::NextTab,
@@ -278,6 +280,7 @@ impl Do {
         Do::Apply(Preset::Debugging),
         Do::Apply(Preset::Source),
         Do::SaveAs,
+        Do::Both,
         Do::Undo,
     ];
 
@@ -306,6 +309,7 @@ impl Do {
             Do::Close => "Close pane",
             Do::Apply(p) => p.label(),
             Do::SaveAs => "Save this layout as…",
+            Do::Both => "Use this layout with and without a program",
             Do::Undo => "Undo layout change",
         }
     }
@@ -345,6 +349,7 @@ impl Do {
             Do::Close => ph::X,
             Do::Apply(_) => ph::LAYOUT,
             Do::SaveAs => ph::FLOPPY_DISK,
+            Do::Both => ph::COPY_SIMPLE,
             Do::Undo => ph::ARROW_COUNTER_CLOCKWISE,
         }
     }
@@ -363,6 +368,16 @@ impl Do {
         };
         Some(KeyboardShortcut::new(m, k))
     }
+}
+
+/// What was chosen among the layouts.
+#[derive(Clone)]
+pub enum Choice {
+    /// One of the switches above them, by its number.
+    Switch(usize),
+    Do(Do),
+    Saved(String),
+    Unsave(String),
 }
 
 /// What a window looked like when it was last drawn. Rectangles are in its points.
@@ -426,6 +441,8 @@ pub struct Panes {
     /// A pane reached by key, shown by an outline that fades.
     flash: Option<(u64, f64)>,
     naming: Option<(u64, String)>,
+    /// What was done to an arrangement that cannot be seen, for the app to say.
+    pub said: Option<&'static str>,
     /// What the system was last told about each window.
     placed: HashMap<u64, window::Placed>,
 }
@@ -535,6 +552,11 @@ impl Panes {
             self.full = None;
             self.moved = true;
         }
+    }
+
+    /// Which of the two arrangements is the one in use.
+    pub fn which(&self) -> &'static str {
+        if self.debugging { "While a program runs" } else { "Without a program" }
     }
 
     /// The window that has the keyboard, or had it last.
@@ -715,6 +737,19 @@ impl Panes {
                 self.apply(p.layout());
             }
             Do::SaveAs => self.naming = Some((window, String::new())),
+            Do::Both => {
+                let mut new = self.layout().clone();
+                let a = &mut self.arrangements;
+                // Without one of its own, debugging begins with the usual one.
+                if let Some(other) = if self.debugging { Some(&mut a.normal) } else { a.debugging.as_mut() } {
+                    new.bring(other);
+                    if *other != new {
+                        let before = std::mem::replace(other, new);
+                        self.undo.push((!self.debugging, before));
+                    }
+                }
+                self.said = Some(if self.debugging { "This layout is used without a program too now" } else { "This layout is used while a program runs too now" });
+            }
             Do::Undo => {
                 self.release();
                 self.count();

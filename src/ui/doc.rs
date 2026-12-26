@@ -360,6 +360,8 @@ pub struct DisasmState {
     pub key: Option<(u64, u64, Arch, bool, u64)>,
     pub arch: Option<Arch>,
     pub thumb: bool,
+    /// The headers of the file are shown as code, since somebody has asked for that.
+    pub headers: bool,
     pub scroll_to: Option<usize>,
     /// The function at the cursor as boxes, while it is shown that way.
     pub graph: Option<super::dock::graph::Kept>,
@@ -701,7 +703,8 @@ impl Doc {
         self.disasm.light.follow(cursor, selected, along)
     }
 
-    fn both(&mut self) -> Both {
+    /// Both positions as they are now. Whether the listing has to scroll stays to be asked.
+    pub(super) fn both(&mut self) -> Both {
         let (cursor, selected, along) = (self.view.cursor, self.selected(), self.along());
         self.disasm.light.attend(cursor, selected, along);
         Both { grid: cursor, code: self.disasm.light.at }

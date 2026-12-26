@@ -34,6 +34,9 @@ pub struct State {
     pub(super) calm: Calm,
     /// The listing that had the keyboard before the pointer was pressed, so it keeps it.
     pub(super) keyed: Option<Id>,
+    /// The part that was clicked in the instruction at the cursor, as something to watch, and the listing that
+    /// has the keyboard.
+    pub(super) value: Option<(Id, String)>,
     pub(super) rewrite: Option<Rewrite>,
     /// What ran, for the file map, and what it was made from.
     pub(super) ran: ((u64, u64), Arc<[Range<u64>]>),

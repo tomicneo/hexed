@@ -87,7 +87,7 @@ fn main_view() {
 fn welcome() {
     let mut h = blank([1200.0, 760.0]);
     settle(&mut h, 60);
-    assert!(h.query_by_label("Attach to a program").is_some());
+    assert!(h.query_by_label("Open a running program").is_some());
     assert!(h.query_by_label_contains("Change: ").is_some());
     shot(&mut h, "welcome-first");
     h.state_mut().settings.recent = vec!["C:/samples/crackme.exe".into(), "C:/Windows/System32/a-very-long-folder-name/that/goes/on/kernel32.dll".into()];

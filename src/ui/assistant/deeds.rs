@@ -1384,6 +1384,7 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
             let name = owned("view").unwrap_or_default();
             let v = view(&name).ok_or(format!("There is no view {}", clean(&name)))?;
             Ok(Deed::now(format!("Show {}", v.label()), move |app, _| {
+                app.may_show(v)?;
                 // The keyboard stays where the user has it.
                 app.arrange(move |p, _| p.present(v));
                 Ok(format!("{} is shown", v.label()))

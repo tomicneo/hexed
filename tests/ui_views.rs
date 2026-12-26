@@ -525,8 +525,11 @@ fn comparing_beside_a_pinned_pane() {
     tap(&mut h, pos2(r.left() + 160.0, r.top() + 100.0));
     write(&mut h, "55");
     assert!(counts.0 + counts.1 == 1 && (patches(h.state(), 0), patches(h.state(), 1)) == (1, 1), "{counts:?}");
-    act(&mut h, Action::Run(Cmd::EndCompare));
-    assert!(seen(&h, View::Bytes));
+    // The button that began it is lit, and ends it.
+    assert!(h.query_by_label("Compare with another file").is_none());
+    click(&mut h, "Stop comparing");
+    settle(&mut h, 20);
+    assert!(seen(&h, View::Bytes) && h.query_by_label("Stop comparing").is_none() && h.query_by_label("Compare with another file").is_some());
 }
 
 // ---------------------------------------------------------------- Showing and putting away
@@ -544,6 +547,184 @@ fn the_old_keys_put_views_away_and_bring_them_back() {
         assert_eq!(focused(&h).view, View::Bytes, "the keyboard stays in the bytes");
         assert_eq!(h.state().panes.layout().main, before.main);
     }
+}
+
+/// The right end of the toolbar is the same with a program and without one, as far as there is room beside what
+/// the debugger has to say.
+#[test]
+fn the_end_of_the_toolbar_stays_where_it_is() {
+    let mut h = app(Panel::Structure, own());
+    let names = ["Back", "Forward", "Go to address", "Find", "Pseudocode", "Side panel", "Debugger panel", "Inspector and code", "Layout"];
+    // The rail and the panes have buttons of these names too.
+    let at = |h: &H, name: &str| h.query_all_by_label(name).map(|n| n.rect()).find(|r| (42.0..80.0).contains(&r.center().y) && r.left() > 60.0);
+    let status = |h: &H| h.get_all_by_role(Role::Status).map(|n| n.rect()).find(|r| (42.0..80.0).contains(&r.center().y)).expect("what the program does");
+    let crash = || Status::Stopped(Reason::Exception { code: 0xC000_0005, name: "Access violation".into(), detail: "Reading 0 at 140001000, where there is nothing".into(), first_chance: true });
+    for width in [1500.0, 1210.0, 1170.0, 760.0] {
+        h.state_mut().debug.state.stand_in = None;
+        h.set_size(vec2(width, 560.0));
+        settle(&mut h, 40);
+        shot(&mut h, &format!("tools-{width}"));
+        let alone = names.map(|n| at(&h, n));
+        assert!(alone[6].is_none() && alone[8].is_some() && alone[4].is_some(), "{width}: {alone:?}");
+        for (what, s) in [("running", Status::Running), ("stopped", Status::Stopped(Reason::Step)), ("crash", crash())] {
+            start(h.state_mut(), s);
+            settle(&mut h, 60);
+            shot(&mut h, &format!("tools-{width}-{what}"));
+            let now = names.map(|n| at(&h, n));
+            assert_eq!(now[8], alone[8], "{width}, {what}: Layout");
+            // The one more button moves those before it, which is all that changes.
+            for i in [0, 1, 2, 3, 4, 5, 7] {
+                let by = if i < 6 { 28.0 } else { 0.0 };
+                assert!(width < 1200.0 || now[i].is_none() || now[i].zip(alone[i]).is_some_and(|(a, b)| (b.left() - a.left() - by).abs() < 1.0), "{width}, {what}: {} at {:?}, not {:?}", names[i], now[i], alone[i]);
+            }
+            assert!(width > 1200.0 || now[..8].iter().all(Option::is_none), "{width}, {what}: {now:?}");
+            // What it says ends before the first of them.
+            let first = now.iter().flatten().map(|r| r.left()).fold(f32::INFINITY, f32::min);
+            assert!(status(&h).right() <= first, "{width}, {what}");
+            if width == 1500.0 {
+                assert!(now[..8].iter().all(Option::is_some), "{what}: {now:?}");
+            }
+        }
+    }
+    // The switches are lit by what is open, and turn that off. Without the toolbar the controls have it all.
+    h.set_size(vec2(1500.0, 900.0));
+    start(h.state_mut(), Status::Stopped(Reason::Step));
+    settle(&mut h, 40);
+    for (name, v) in [("Debugger panel", View::Registers), ("Side panel", View::Structure), ("Inspector and code", View::Disassembly)] {
+        assert!(seen(&h, v), "{name}");
+        let p = at(&h, name).unwrap().center();
+        tap(&mut h, p);
+        assert!(!seen(&h, v), "{name}");
+        tap(&mut h, p);
+        assert!(seen(&h, v), "{name}");
+    }
+    act(&mut h, Action::Run(Cmd::ToggleToolbar));
+    assert!(names.iter().all(|n| at(&h, n).is_none()));
+}
+
+/// The popup of the toolbar says which of the two arrangements it changes, and can make them one.
+#[test]
+fn a_layout_is_for_one_of_two_situations() {
+    let mut h = app(Panel::Structure, own());
+    let open = |h: &mut H| {
+        click(h, "Layout");
+        settle(h, 10);
+    };
+    open(&mut h);
+    shot(&mut h, "layouts");
+    assert!(h.query_by_label("Without a program").is_some() && h.query_by_label("Debugger panel").is_none());
+    // A switch leaves it open, so that others can be turned as well.
+    let there = h.state().panes.is_open(View::Map);
+    h.get_by_role_and_label(Role::Button, "File map").click();
+    settle(&mut h, 30);
+    assert_eq!(h.state().panes.is_open(View::Map), !there);
+    shot(&mut h, "layouts-map");
+    press(&mut h, Key::Escape);
+
+    start(h.state_mut(), Status::Stopped(Reason::Step));
+    settle(&mut h, 60);
+    let a = |h: &H| (h.state().panes.arrangements.normal.main.clone(), h.state().panes.arrangements.debugging.as_ref().unwrap().main.clone());
+    act(&mut h, Action::Panes(Do::Apply(Preset::Code)));
+    assert_ne!(a(&h).0, a(&h).1);
+    h.set_size(vec2(760.0, 560.0));
+    settle(&mut h, 30);
+    open(&mut h);
+    shot(&mut h, "layouts-small");
+    assert!(h.query_by_label("While a program runs").is_some() && h.query_all_by_label("Debugger panel").count() > 0);
+    click(&mut h, "Use this one in both");
+    settle(&mut h, 10);
+    assert_eq!(a(&h).0, a(&h).1);
+    assert_eq!(h.state().messages().last(), Some(&"This layout is used without a program too now"));
+    // It can be undone where it was changed.
+    h.state_mut().debug.state.stand_in = None;
+    h.set_size(vec2(1440.0, 900.0));
+    settle(&mut h, 60);
+    does(&mut h, Do::Undo);
+    assert_ne!(a(&h).0, a(&h).1);
+}
+
+/// Ctrl+I is about the inspector and the code. The classes and the assistant have buttons of their own.
+#[test]
+fn classes_and_the_assistant_are_left_alone() {
+    let mut h = app(Panel::Structure, own());
+    h.set_size(vec2(2200.0, 1000.0));
+    settle(&mut h, 20);
+    act(&mut h, Action::Reveal(View::Classes));
+    act(&mut h, Action::Reveal(View::Assistant));
+    for _ in 0..2 {
+        keys(&mut h, CTRL, Key::I);
+        assert!(!h.state().panes.is_open(View::Inspector) && !h.state().panes.is_open(View::Disassembly));
+        assert!(h.state().panes.is_open(View::Classes) && h.state().panes.is_open(View::Assistant));
+        keys(&mut h, CTRL, Key::I);
+        assert!([View::Inspector, View::Disassembly, View::Classes, View::Assistant].iter().all(|v| h.state().panes.is_open(*v)));
+    }
+}
+
+/// A program that was just opened is not shown as code where it has none.
+#[test]
+fn the_headers_are_no_code() {
+    let code = |h: &H| doc(h).disasm.light.at;
+    for graph in [false, true] {
+        let mut h = app(Panel::Structure, own());
+        h.state_mut().settings.graph = graph;
+        settle(&mut h, 30);
+        let entry = entry(&h).1;
+        shot(&mut h, &format!("headers-{graph}"));
+        assert!(h.query_by_label("No code here").is_some() && h.query_by_label("These are the headers of the file").is_some());
+        // The keys do nothing but lead on.
+        act(&mut h, Action::Reveal(View::Disassembly));
+        for k in [Key::PageDown, Key::End, Key::Space, Key::ArrowUp] {
+            keys(&mut h, Modifiers::NONE, k);
+        }
+        assert_eq!((code(&h), h.state().settings.graph, focused(&h).view), (0, graph, View::Disassembly));
+        keys(&mut h, Modifiers::NONE, Key::Tab);
+        assert_eq!(focused(&h).view, View::Bytes);
+        // In a low window every way out can still be seen.
+        h.set_size(vec2(1170.0, 560.0));
+        settle(&mut h, 30);
+        shot(&mut h, &format!("headers-{graph}-low"));
+        let r = rect(&h, View::Disassembly.id());
+        for name in ["No code here", "Go to the entry point", "Show it as code anyway"] {
+            assert!(r.contains_rect(h.get_by_label(name).rect()), "{name}");
+        }
+        h.set_size(vec2(1440.0, 900.0));
+        settle(&mut h, 30);
+        // The way to the code takes no mouse.
+        act(&mut h, Action::Reveal(View::Disassembly));
+        keys(&mut h, Modifiers::NONE, Key::ArrowDown);
+        keys(&mut h, Modifiers::NONE, Key::Enter);
+        assert!(doc(&h).image.as_ref().unwrap().section_at(code(&h)).is_some_and(|s| s.exec), "{:X}", code(&h));
+        // The cursor leads there as it did, and the headers do not take the listing away from it.
+        go(&mut h, entry..entry + 1);
+        settle(&mut h, 30);
+        assert!(h.query_by_label("No code here").is_none() && code(&h) == entry);
+        go(&mut h, 0..1);
+        settle(&mut h, 30);
+        assert!(h.query_by_label("No code here").is_none() && code(&h) == entry);
+
+        let mut h = app(Panel::Structure, own());
+        h.state_mut().settings.graph = graph;
+        settle(&mut h, 30);
+        click(&mut h, "Go to the entry point");
+        settle(&mut h, 30);
+        assert!(code(&h) == entry && h.query_by_label("No code here").is_none());
+
+        let mut h = app(Panel::Structure, own());
+        h.state_mut().settings.graph = graph;
+        settle(&mut h, 30);
+        click(&mut h, "Show it as code anyway");
+        settle(&mut h, 30);
+        assert!(code(&h) == 0 && h.query_by_label("No code here").is_none() && !doc(&h).disasm.insns.is_empty());
+    }
+    // Who pins the listing to a place wants that place, and other files have no headers that hexed knows.
+    let mut h = app(Panel::Structure, own());
+    act(&mut h, Action::Reveal(View::Disassembly));
+    does(&mut h, Do::Pin);
+    settle(&mut h, 30);
+    assert!(h.query_by_label("No code here").is_none());
+    let mut h = two();
+    act(&mut h, Action::Reveal(View::Disassembly));
+    assert!(h.query_by_label("No code here").is_none());
 }
 
 #[test]

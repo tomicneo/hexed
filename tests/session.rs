@@ -141,7 +141,7 @@ impl Fake {
 fn memory_opens_at_the_first_stop_with_the_names_of_the_file() {
     let mut f = Fake::new().start();
     assert_eq!(f.h.state().docs.len(), 2);
-    assert_eq!(f.doc().name, "whoami memory");
+    assert_eq!(f.doc().name, "whoami.exe, running");
     assert_eq!(f.at(), Some(f.ip()));
     assert_eq!(f.doc().next, Some(f.doc().view.cursor));
     assert!(f.doc().image.as_ref().unwrap().name_at(f.ip()).is_some(), "the entry point has a name");
@@ -195,7 +195,7 @@ fn the_file_can_be_followed_too() {
     assert_eq!(f.at().map(|va| va.wrapping_add(slide)), Some(ip + 8));
     // Into memory no file is open for.
     f.step_to(STACK + 0x10);
-    assert_eq!((f.doc().name.as_str(), f.at()), ("whoami memory", Some(STACK + 0x10)));
+    assert_eq!((f.doc().name.as_str(), f.at()), ("whoami.exe, running", Some(STACK + 0x10)));
 }
 
 #[test]
@@ -640,7 +640,7 @@ fn another_build_of_the_file_is_not_the_program() {
     let was = f.doc().disasm.light.at;
     f.step_to(ip + 4);
     assert_eq!((f.file().next, f.file().disasm.light.at), (None, was));
-    assert_eq!((f.doc().name.as_str(), f.doc().next.and_then(|n| f.doc().va(n))), ("whoami memory", Some(ip + 4)), "the program is shown where it is");
+    assert_eq!((f.doc().name.as_str(), f.doc().next.and_then(|n| f.doc().va(n))), ("whoami.exe, running", Some(ip + 4)), "the program is shown where it is");
     // Nothing is set in or run to in a program that has other code there.
     f.act(Action::Activate(0));
     f.act(Action::Goto(f.memory.image.va_to_offset(f.memory.image.entry.unwrap() + 4).unwrap()));
@@ -689,7 +689,7 @@ fn an_address_is_shown_in_a_tab_that_was_not_in_front() {
     f.act(Action::Activate(0));
     f.run(Cmd::ToggleRight);
     f.act(Action::GotoAddress(ip + 0x40));
-    assert_eq!((f.doc().name.as_str(), f.at()), ("whoami memory", Some(ip + 0x40)));
+    assert_eq!((f.doc().name.as_str(), f.at()), ("whoami.exe, running", Some(ip + 0x40)));
 }
 
 #[test]
@@ -916,6 +916,220 @@ fn the_past_is_left_by_any_key() {
     f.press(Key::Enter);
     f.settle();
     assert_eq!((&*f.says(), f.h.state().program.sent.len()), ("Debug: take the other way: pause the program first", 0));
+}
+
+/// The tab of the program and that of its file show the same places, and the file goes on where the other ended.
+#[test]
+fn the_same_place_is_found_in_the_other_tab() {
+    let mut f = Fake::new().start();
+    let (ip, base) = (f.ip(), f.memory.image.base);
+    f.act(Action::GotoAddress(ip + 0x20));
+    f.run(Cmd::SamePlace);
+    assert_eq!((f.doc().id, f.at()), (f.file, Some(ip + 0x20 - BASE + base)));
+    f.act(Action::Goto(f.memory.image.va_to_offset(ip + 0x40 - BASE + base).unwrap()));
+    f.run(Cmd::SamePlace);
+    assert_eq!((f.doc().name.as_str(), f.at()), ("whoami.exe, running", Some(ip + 0x40)));
+    // What is in no file says so, and a file that is not open is offered.
+    f.act(Action::GotoAddress(STACK + 0x40));
+    f.run(Cmd::SamePlace);
+    assert_eq!((&*f.says(), f.at()), ("This memory belongs to no file", Some(STACK + 0x40)));
+    // The palette calls it by where it leads.
+    for (tab, name) in [(1, "Show the same place in the file"), (0, "Show the same place in the program")] {
+        f.act(Action::Activate(tab));
+        f.run(Cmd::Palette);
+        f.typed("same place");
+        assert!(f.has(name), "{name}");
+        f.press(Key::Escape);
+    }
+
+    // Whoever reads the file is left alone when the program ends.
+    let was = f.at();
+    f.end();
+    assert_eq!((f.h.state().docs.len(), f.at()), (1, was));
+    let mut f = Fake::new().start();
+    f.act(Action::GotoAddress(ip + 0x30));
+    f.end();
+    assert_eq!((f.h.state().docs.len(), f.at()), (1, Some(ip + 0x30 - BASE + base)));
+    f.run(Cmd::SamePlace);
+    assert_eq!(f.says(), "The program is not running any more");
+}
+
+/// Events stop the program wherever they happen. Without one they wait for its start.
+#[test]
+fn events_are_stopped_at_by_command() {
+    let all = [(Cmd::StopAtThrow, Trigger::Throw(0)), (Cmd::StopAtLoad, Trigger::Load), (Cmd::StopAtThread, Trigger::Thread), (Cmd::StopAtText, Trigger::Say)];
+    let mut f = Fake::new();
+    for (c, _) in all.iter().chain(&all) {
+        f.run(*c);
+        assert!(f.says().starts_with("Stops "), "{}", f.says());
+    }
+    let kept = |f: &Fake| f.h.state().debug.breakpoints.iter().map(|b| (b.place.clone(), b.trigger)).collect::<Vec<_>>();
+    assert_eq!(kept(&f), all.map(|a| (Place::Anywhere, a.1)), "each of them once");
+    // One that only looks for some of them does not stand for all, and one that is off is turned on.
+    f.h.state_mut().debug.breakpoints = vec![Breakpoint { condition: "hits > 1".into(), trigger: Trigger::Throw(0), ..Breakpoint::at(Place::Anywhere) }, Breakpoint { trigger: Trigger::Load, enabled: false, ..Breakpoint::at(Place::Anywhere) }];
+    f.run(Cmd::StopAtThrow);
+    f.run(Cmd::StopAtLoad);
+    assert_eq!((kept(&f).len(), f.h.state().debug.breakpoints[1].enabled), (3, true));
+
+    let mut f = Fake::new().start();
+    f.h.state_mut().program.sent.clear();
+    f.run(Cmd::StopAtThread);
+    assert!(matches!(&f.h.state().program.sent[..], [Command::AddBreakpoint(b)] if (&b.place, b.trigger) == (&Place::Anywhere, Trigger::Thread)));
+
+    // A file that is no program has nothing to stop.
+    let mut f = Fake::new();
+    f.h.state_mut().add(Buffer::from_vec(b"only a text".to_vec()));
+    f.settle();
+    f.run(Cmd::StopAtThrow);
+    assert_eq!((&*f.says(), f.h.state().debug.breakpoints.len()), ("Open a program first", 0));
+}
+
+/// What has no place in an open file is kept with the file it was set for, even if that never ran, and comes back
+/// there once.
+#[test]
+fn breakpoints_are_kept_with_the_file_they_were_set_for() {
+    let folder = std::env::temp_dir().join(format!("hexed-homes-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let other = folder.join("other.exe");
+    std::fs::copy(TOOL, &other).unwrap();
+    let open = |f: &mut Fake, p: &Path| {
+        f.h.state_mut().add(Buffer::open(p).unwrap());
+        f.settle();
+    };
+    let saved = |f: &mut Fake| {
+        // Closing a file keeps what belongs to it.
+        while !f.h.state().docs.is_empty() {
+            f.act(Action::CloseTab(0));
+        }
+        f.h.state().settings.clone()
+    };
+    let of = |s: &Settings, name: &str| s.projects.iter().find(|p| p.0.file_name().unwrap().eq_ignore_ascii_case(name)).map(|p| p.1.breakpoints.iter().map(|b| b.place.clone()).collect::<Vec<_>>()).unwrap_or_default();
+
+    let mut f = Fake::new();
+    open(&mut f, &other);
+    f.act(Action::Activate(0));
+    f.run(Cmd::StopAtThrow);
+    let places = [Place::Anywhere, Place::Path("[plugin.dll+10]".into()), Place::Module("plugin.dll".into(), 0x10)];
+    let more = places[1..].iter().cloned().map(Breakpoint::at);
+    f.h.state_mut().debug.breakpoints.extend(more);
+    f.settle();
+    f.act(Action::Activate(1));
+    f.run(Cmd::StopAtLoad);
+    let s = saved(&mut f);
+    assert_eq!((of(&s, "whoami.exe"), of(&s, "other.exe")), (places.to_vec(), vec![Place::Anywhere]));
+    drop(f);
+
+    // In whatever order they are opened, everything is there once and goes back to where it came from.
+    for turned in [false, true] {
+        let mut f = if turned { Fake::of(&other, s.clone()) } else { Fake::of(Path::new(TOOL), s.clone()) };
+        assert_eq!(f.h.state().debug.breakpoints.len(), if turned { 1 } else { 3 });
+        open(&mut f, if turned { Path::new(TOOL) } else { &other });
+        assert_eq!(f.h.state().debug.breakpoints.len(), 4);
+        let again = saved(&mut f);
+        assert_eq!((of(&again, "whoami.exe"), of(&again, "other.exe")), (of(&s, "whoami.exe"), of(&s, "other.exe")), "{turned}");
+    }
+
+    // The same one in both files is one breakpoint, and still comes with either of them.
+    let mut both = s.clone();
+    let all = both.projects.values().flat_map(|p| p.breakpoints.clone()).collect::<Vec<_>>();
+    both.projects.values_mut().for_each(|p| p.breakpoints.clone_from(&all));
+    let mut f = Fake::of(Path::new(TOOL), both.clone());
+    open(&mut f, &other);
+    assert_eq!(f.h.state().debug.breakpoints.len(), 4);
+    let again = saved(&mut f);
+    assert_eq!([of(&again, "whoami.exe").len(), of(&again, "other.exe").len()], [4, 4]);
+    drop(f);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// "Run until" asks for what has to hold, says how that is now, and sends it.
+#[test]
+fn the_program_runs_until_something_holds() {
+    let mut f = Fake::new().start();
+    let ip = f.ip();
+    f.memory.stack.lock().unwrap()[0x1000..0x1006].copy_from_slice(b"licens");
+    f.stop_at(ip + 4, 0x2A);
+    f.h.state_mut().program.sent.clear();
+    f.run(Cmd::RunUntil);
+    f.shot("session-until-empty");
+    f.press(Key::Enter);
+    assert!(f.h.state().program.sent.is_empty() && f.h.state().palette.open && f.has("so this may take a while"), "it is still open");
+    for (text, says) in [("rcx == ", None), ("text(rsp)", Some("neither holds nor fails")), ("rcx == 2A", Some("It holds")), ("rcx == 2B", Some("It does not hold"))] {
+        f.run(Cmd::RunUntil);
+        f.typed(text);
+        f.settle();
+        f.shot(&format!("session-until-{}", text.len()));
+        assert!(says.is_none_or(|s| f.has(s)), "{text}");
+        if !text.contains('2') {
+            f.press(Key::Enter);
+            f.settle();
+            assert!(f.h.state().program.sent.is_empty() && f.h.state().palette.open, "{text}");
+        }
+    }
+    f.press(Key::Enter);
+    f.settle();
+    let sent = std::mem::take(&mut f.h.state_mut().program.sent);
+    assert!(matches!(&sent[..], [Command::RunUntil(a)] if format!("{a:?}").contains("43") || format!("{a:?}").contains("2B")), "{sent:?}");
+}
+
+/// "Watch this value" takes what is selected in memory, and says where it is watched.
+#[test]
+fn a_selected_value_is_watched() {
+    let mut f = Fake::new().start();
+    f.act(Action::GotoAddress(STACK + 0x40));
+    f.run(Cmd::KeepValue);
+    assert_eq!(f.says(), "Select a value first");
+    let at = f.doc().view.cursor;
+    let kept = |f: &Fake| f.h.state().settings.projects.values().chain(f.h.state().docs.iter().map(|d| &d.project)).flat_map(|p| p.kept.clone()).collect::<Vec<_>>();
+    for (n, text) in [(4, "dword [2FF0000040]"), (3, "qword [2FF0000040]")] {
+        f.act(Action::Select(at..at + n));
+        f.run(Cmd::KeepValue);
+        assert_eq!(f.says(), "Watched under Variables");
+        assert!(kept(&f).iter().any(|k| k == text), "{:?}", kept(&f));
+    }
+    let n = kept(&f).len();
+    f.run(Cmd::KeepValue);
+    assert_eq!((&*f.says(), kept(&f).len()), ("Watched under Variables", n), "not twice");
+    // What has the keyboard comes before what is selected in memory.
+    let row = format!("rsp {:X}", STACK + 0x1000);
+    f.h.get_by_label(&row).click();
+    f.settle();
+    f.run(Cmd::KeepValue);
+    assert_eq!(f.says(), "Watched under Variables");
+    assert!(kept(&f).iter().any(|k| k == "rsp"), "{:?}", kept(&f));
+}
+
+/// The menus of the bytes and of the code lead to the other tab, but only while there is one.
+#[test]
+fn the_menus_lead_to_the_other_tab() {
+    use hexed::ui::panes::View as Pane;
+    let mut f = Fake::new();
+    let menu = |f: &mut Fake, v: Pane, name: &str| {
+        let p = f.h.state().panes.rect(v.id()).expect("it is on screen").1.min + vec2(170.0, 90.0);
+        f.h.hover_at(p);
+        for pressed in [true, false] {
+            f.h.event(Event::PointerButton { pos: p, button: eframe::egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+            f.h.step();
+        }
+        f.h.run_steps(20);
+        let there = f.has(name);
+        f.shot(&format!("session-menu-{}-{}", v.label().to_lowercase(), f.doc().name.len()));
+        f.press(Key::Escape);
+        there
+    };
+    let entry = f.memory.image.va_to_offset(f.memory.image.entry.unwrap()).unwrap();
+    f.act(Action::Goto(entry));
+    for v in [Pane::Bytes, Pane::Disassembly] {
+        assert!(!menu(&mut f, v, "Show the same place"), "{v:?}");
+    }
+    let mut f = f.start();
+    for (tab, name) in [(1, "Show the same place in the file"), (0, "Show the same place in the program")] {
+        f.act(Action::Activate(tab));
+        f.act(if tab == 0 { Action::Goto(entry) } else { Action::GotoAddress(f.ip()) });
+        for v in [Pane::Bytes, Pane::Disassembly] {
+            assert!(menu(&mut f, v, name), "{v:?}: {name}");
+        }
+    }
 }
 
 /// `=` in the palette, over the listing and as a shortcut.

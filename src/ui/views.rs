@@ -8,7 +8,7 @@ use super::{
     app::App,
     assistant,
     chrome, classes,
-    commands::Cmd,
+    commands::{Cmd, NEEDS, NO_PROGRAM},
     debug::{self, Tab},
     dialogs::{self, Dialog},
     doc::{self, Action, DisasmState, Doc},
@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     core::{buffer::Snapshot, inspect},
-    dbg::{live::Layout, moment::When},
+    dbg::{self, Status, live::Layout, moment::When},
     re::{
         smart::{Insight, Suggestion},
         types::Mark,
@@ -64,7 +64,7 @@ pub struct Views {
     /// Where each listing is, for its title.
     notes: HashMap<u64, String>,
     /// Whether the file map is shown, for the preferences.
-    map: bool,
+    pub(super) map: bool,
     /// Whether a listing that follows was on screen in the last frame.
     listing: bool,
     /// Whether this frame drew the palette and dialogs already.
@@ -585,16 +585,43 @@ pub(super) fn follower(view: View) -> Pane {
 
 // ---------------------------------------------------------------- Showing and putting away
 
+/// Whether a view of the program has something to show, or what stands in the way. Without the debugger there are
+/// no registers, no calls, and nothing that would stop.
+pub(super) fn of_program(view: View, now: Option<&dbg::View>) -> Result<(), &'static str> {
+    match now.filter(|v| !matches!(v.status, Status::Failed(_))) {
+        None => Err(NO_PROGRAM),
+        Some(v) if v.looks && !matches!(view, View::Threads | View::Modules | View::Memory) => Err(if v.alive() { NEEDS } else { "The program was only looked at" }),
+        Some(_) => Ok(()),
+    }
+}
+
 impl App {
-    /// Bring a view up in its place and give it the keyboard.
+    /// Whether a view can be shown now, or why not. Asked for every pane, and by everybody who wants to bring one up.
+    pub(super) fn may_show(&self, view: View) -> Result<(), &'static str> {
+        match view.kind() {
+            Kind::Debug if !self.debug.shows() => Err(NO_PROGRAM),
+            Kind::Debug => of_program(view, self.debug.told.now()),
+            _ if view == View::Assistant || self.file_of(&follower(view)).is_some() => Ok(()),
+            _ => Err("Open a file first"),
+        }
+    }
+
+    /// Bring a view up in its place and give it the keyboard, or say why there is nothing to see in it.
     pub(super) fn reveal(&mut self, view: View) {
-        self.arrange(move |p, _| p.reveal(view));
+        match self.may_show(view) {
+            Ok(()) => self.arrange(move |p, _| p.reveal(view)),
+            Err(why) => self.program.refused = Some(why),
+        }
     }
 
     /// The button of a side panel.
     pub(super) fn toggle(&mut self, view: View) {
         self.arrange(move |p, app| {
             let was = p.is_open(view);
+            if !was && let Err(why) = app.may_show(view) {
+                app.program.refused = Some(why);
+                return;
+            }
             p.toggle(view);
             if view == View::Search
                 && !was
@@ -613,11 +640,23 @@ impl App {
         });
     }
 
+    /// The views that come and go together. The assistant and the classes have buttons of their own, and what cannot
+    /// be shown now stays as it was left.
+    fn together(&self, p: &Panes, kind: Kind) -> Vec<View> {
+        let here = |v: &View| p.layout().find(v.id()).is_some_and(|f| f.0 == 0) && (kind != Kind::Debug || self.may_show(*v).is_ok());
+        View::ALL.into_iter().filter(|v| v.kind() == kind && !matches!(v, View::Assistant | View::Classes)).filter(here).collect()
+    }
+
+    /// Whether `flip` would put any of them away.
+    pub(super) fn is_shown(&self, kind: Kind) -> bool {
+        self.together(&self.panes, kind).into_iter().any(|v| self.panes.is_open(v))
+    }
+
     /// Put away the views of a kind that are in the main window, or bring those back.
     pub(super) fn flip(&mut self, kind: Kind) {
         self.arrange(move |p, app| {
             let l = p.layout();
-            let mut all: Vec<View> = View::ALL.into_iter().filter(|v| v.kind() == kind && l.find(v.id()).is_some_and(|f| f.0 == 0)).collect();
+            let mut all = app.together(p, kind);
             let here = |v: &View| l.follower(*v).is_some_and(|q| q.stay == Stay::Here);
             let front = all.iter().copied().find(|v| p.is_open(*v));
             if front.is_none()
@@ -636,10 +675,12 @@ impl App {
                 }
                 None => {
                     let last = &app.views.away[kind as usize];
-                    let usual = |v: &View| if last.is_empty() { (kind != Kind::Side || *v == View::Structure) && !matches!(v, View::Source | View::Pseudo | View::Assistant | View::Classes) } else { last.contains(v) };
+                    let usual = |v: &View| if last.is_empty() { (kind != Kind::Side || *v == View::Structure) && !matches!(v, View::Source | View::Pseudo) } else { last.contains(v) };
                     if all.iter().any(usual) {
                         all.retain(usual);
                     } else {
+                        // Of a program that is only looked at, its memory says the most.
+                        all.sort_by_key(|v| *v != View::Memory);
                         all.truncate(1);
                     }
                     all.sort_by_key(|v| last.first() != Some(v));
@@ -653,9 +694,10 @@ impl App {
     pub(super) fn go_to_debugger(&mut self, ctx: &Context) {
         let ctx = ctx.clone();
         self.arrange(move |p, app| {
-            let all = || View::ALL.into_iter().filter(|v| v.kind() == Kind::Debug);
+            let all = || View::ALL.into_iter().filter(|v| v.kind() == Kind::Debug && app.may_show(*v).is_ok());
             let here = |v: &View| p.layout().follower(*v).is_some_and(|q| q.stay == Stay::Here);
-            let Some(v) = all().find(|v| p.is_open(*v)).or_else(|| all().find(here)).or(Some(View::Registers)) else { return };
+            let usual = [View::Registers, View::Memory].into_iter().find(|v| app.may_show(*v).is_ok());
+            let Some(v) = all().find(|v| p.is_open(*v)).or_else(|| all().find(here)).or(usual) else { return };
             p.reveal(v);
             app.enter(&ctx, &follower(v));
         });
@@ -758,7 +800,8 @@ impl Host for App {
     }
 
     fn ready(&self, p: &Pane) -> bool {
-        if p.view == View::Assistant { true } else if p.view.kind() == Kind::Debug { self.debug.shows() } else { self.file_of(p).is_some() }
+        // One that is pinned has a file of its own.
+        if p.view.kind() == Kind::Debug || p.view == View::Assistant { self.may_show(p.view).is_ok() } else { self.file_of(p).is_some() }
     }
 
     fn least(&self, v: View) -> Vec2 {
@@ -1010,6 +1053,7 @@ impl App {
         let ui = &mut u;
 
         let look = self.debug.look();
+        let runs = look.now.is_some_and(|v| v.alive());
         let s = &self.settings;
         let live = doc.live.is_some();
         let opts = |id, against| hexview::Opts { font_size: s.font_size, colors: s.colors, columns: s.columns, show_va: s.show_va || live, structures: s.marked(), against, id };
@@ -1020,7 +1064,7 @@ impl App {
             if turned_to(&resp) {
                 doc.disasm.light.leave();
             }
-            super::app::context_menu(&resp, doc, actions);
+            super::app::context_menu(&resp, doc, runs, actions);
             return;
         };
 
@@ -1040,7 +1084,7 @@ impl App {
             if turned_to(&resp) {
                 self.docs[i].disasm.light.leave();
             }
-            super::app::context_menu(&resp, &mut self.docs[i], &mut own);
+            super::app::context_menu(&resp, &mut self.docs[i], runs, &mut own);
             let doc = self.docs[i].id;
             self.views.asked.extend(own.into_iter().map(|action| Asked { pane: follower(View::Bytes), doc, clicked: true, action }));
             if resp.contains_pointer() && self.docs[i].view.target != before {

@@ -3,7 +3,7 @@ use super::{Of, known, near, near::Search};
 use crate::{
     core::jobs::Token,
     dbg::{Breakpoint, FirstStop, Launch, Place},
-    re::source::ground,
+    re::{image::{Image, Symbol, SymbolKind}, source::ground},
     ui::{
         app::App,
         commands::Cmd,
@@ -149,6 +149,12 @@ pub(super) fn poll(app: &mut App, ctx: &Context) {
 // ---------------------------------------------------------------- At main
 
 const MAINS: [&str; 4] = ["main", "wmain", "WinMain", "wWinMain"];
+
+/// Where a name says that `main` is.
+pub fn main_at(image: &Image) -> Option<u64> {
+    let rank = |s: &Symbol| MAINS.iter().position(|m| s.name.trim_start_matches('_') == *m).filter(|_| s.kind != SymbolKind::Import);
+    image.symbols.iter().filter_map(|s| Some((rank(s)?, s.va))).min().map(|s| s.1)
+}
 
 /// The first line of `main` in the user's own code, as an address in the module.
 fn main_of(of: &known::Of, token: &Token) -> Option<u32> {

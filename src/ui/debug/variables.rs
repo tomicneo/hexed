@@ -369,6 +369,9 @@ pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, look: &Look, s: &mut Pa
         ui.ctx().request_repaint();
     }
     s.watching = todo.watching.or(s.watching);
+    if todo.watching.is_some() {
+        s.value = todo.value;
+    }
     if let Some(i) = todo.change {
         kept::change(ui, s, kept, i);
     }
@@ -385,6 +388,7 @@ struct Todo {
     change: Option<usize>,
     remove: Option<usize>,
     watching: Option<Id>,
+    value: Option<(Id, String)>,
 }
 
 struct Place {
@@ -421,6 +425,9 @@ fn value(ui: &mut Ui, at: Place, h: &Held, editing: &mut Option<(String, String)
     let pressed = |cmd: Cmd| focused && shortcut_for(cmd).is_some_and(|k| ui.input_mut(|i| i.consume_shortcut(&k)));
     let (rename, stop) = (pressed(Cmd::Rename), pressed(Cmd::ToggleBreakpoint));
     let said = h.why.as_deref().or(l.text.as_deref()).unwrap_or_default();
+    if focused {
+        todo.value = h.kept.map(|_| String::new()).or_else(|| Some(say::stored(l.say.as_ref()?, true))).map(|t| (id, t));
+    }
     let resp = cell(ui, r, id, under, format!("{} {said}", l.name));
     if glow > 0.0 {
         accent_rect(ui.painter(), r.shrink2(vec2(3.0, 1.0)), 4.0, 0.3 * glow);

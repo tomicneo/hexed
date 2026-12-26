@@ -168,6 +168,19 @@ pub struct Breakpoint {
     pub quiet: bool,
     #[serde(skip)]
     pub lowered: Lowered,
+    #[serde(skip)]
+    pub homes: Homes,
+}
+
+/// The files that it is kept with, if its place does not say which one that is. They are known from where it was
+/// found or what was open when it was set, and say nothing about whether two are the same.
+#[derive(Clone, Debug, Default)]
+pub struct Homes(pub Vec<PathBuf>);
+
+impl PartialEq for Homes {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// What the engine evaluates: the user's texts with every symbol looked up. `session::lower` makes
@@ -182,7 +195,7 @@ pub struct Lowered {
 
 impl Breakpoint {
     pub fn at(place: Place) -> Self {
-        Self { place, trigger: Trigger::Execute, enabled: true, condition: String::new(), once: false, then: Then::Stop, log: String::new(), filter: String::new(), line: None, lost: false, quiet: false, lowered: Lowered::default() }
+        Self { place, trigger: Trigger::Execute, enabled: true, condition: String::new(), once: false, then: Then::Stop, log: String::new(), filter: String::new(), line: None, lost: false, quiet: false, lowered: Lowered::default(), homes: Homes::default() }
     }
 }
 

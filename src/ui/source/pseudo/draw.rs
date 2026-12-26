@@ -14,7 +14,7 @@ use crate::{
     ui::{
         anim,
         app::App,
-        commands::Cmd,
+        commands::{self, Cmd},
         debug::{Typed, edit, over},
         doc::{Action, Doc},
         look::Phase,
@@ -265,7 +265,12 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, sto
     if pane::look_stopped(app) {
         all.extend([Cmd::RunToCursor, Cmd::GoOnHere]);
     }
+    let runs = app.debug.view().is_some_and(|v| v.alive());
+    let live = app.docs[i].live.is_some();
     pane::menu(ui, &resp, &all, actions, |ui, actions| {
+        if runs && menu_item(ui, ph::SWAP, commands::same_place(live), "") {
+            actions.push(Action::Run(Cmd::SamePlace));
+        }
         if menu_item(ui, ph::INFO, "Show what it holds", "Space") {
             s.eye.peek = true;
         }

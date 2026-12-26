@@ -4,6 +4,7 @@ use super::{
     app::App,
     classes::Act,
     commands::Cmd,
+    debug,
     doc::{Action, Doc},
     dock, live,
     look::{Look, Phase},
@@ -325,18 +326,7 @@ pub fn watch(look: &Look, l: &Left, len: u64) -> Option<Action> {
 
 /// A result as an expression that reads it again.
 pub fn expression(look: &Look, l: &Left, size: u64) -> String {
-    let at = match look.now.and_then(|v| v.module_at(l.va)) {
-        Some(m) => format!("\"{}\"+{:X}", m.name, l.va - m.base),
-        None => format!("{:X}", l.va),
-    };
-    let width = match size {
-        1 => "byte ",
-        2 => "word ",
-        4 => "dword ",
-        8 => "qword ",
-        _ => return at,
-    };
-    format!("{width}[{at}]")
+    debug::expression(look, l.va, size)
 }
 
 // ------------------------------------------------- types from their use

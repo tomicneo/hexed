@@ -1,6 +1,6 @@
 //! Looking at another moment than now: earlier stops, the steps of a recording, and where a value
 //! came from.
-use super::{app::App, commands::Cmd, doc::{Action, Doc}, look::Look, panes::View as Pane, remark};
+use super::{app::App, commands::Cmd, doc::{Action, Doc}, look::Look, palette::Prompt, panes::View as Pane, remark};
 use crate::{
     dbg::{
         Command, Group, Memory, Past, Reason, RecordAsk, RegionKind, Register as Shown, Registers, SharedMemory, Status, View,
@@ -309,8 +309,7 @@ pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
             }
         }
         Cmd::GoOnHere => go_on(app, ctx),
-        // The question is asked where every other one is. Below its answer there is what to do with it.
-        Cmd::RunUntil => app.act(ctx, Action::Ask(String::new())),
+        Cmd::RunUntil => app.palette.prompt(Prompt::Until),
         _ => return false,
     }
     true

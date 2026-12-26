@@ -6,11 +6,12 @@ use super::{
     app::App,
     card,
     commands::{self, Cmd},
+    debug,
     doc::{Action, Doc},
     look::{self, Look, Phase},
     moment,
     moments::{self, Moment},
-    panels::types as panel,
+    panels::{common::link, types as panel},
     panes::{self, View, zoom},
     parts::{self, Kind as Of},
     remark,
@@ -766,6 +767,54 @@ pub(super) fn whereabouts(doc: &Doc) -> String {
     }
 }
 
+/// The headers of a program, which no listing can say anything sensible about, with its entry point. Only in the
+/// listing that follows: whoever pins one to a place wants that place.
+fn no_code(doc: &Doc) -> Option<(&Image, u64)> {
+    let i = doc.image.as_deref().filter(|_| doc.live.is_none() && !doc.disasm.headers && listing_id() == Id::unique("disasm-keys"))?;
+    let entry = i.va_to_offset(i.entry?)?;
+    let at = doc.code();
+    let headers = i.section_at(at).map_or_else(|| i.sections.iter().all(|s| s.size == 0 || at < s.offset), |s| s.name == "headers");
+    headers.then_some((i, entry))
+}
+
+/// What stands there instead of a listing, with the ways to code. `down`: the keyboard goes to the first of them.
+fn elsewhere(ui: &mut Ui, image: &Image, entry: u64, down: bool, actions: &mut Vec<Action>) -> bool {
+    let mut anyway = false;
+    // In a low pane the ways out matter more than the picture and the air above. No background moves here as in
+    // other empty panes, as every program that is opened begins like this.
+    let low = ui.available_height() < 210.0;
+    let ways = |ui: &mut Ui| {
+        if !low {
+            ui.add_space((ui.available_height() * 0.28).min(120.0));
+            ui.label(egui::RichText::new(ph::CODE).font(theme::icon(30.0)).color(LINE_STRONG()));
+            ui.add_space(4.0);
+        }
+        ui.label(egui::RichText::new("No code here").font(medium(13.0)).color(DIM()));
+        ui.label(egui::RichText::new("These are the headers of the file").font(theme::ui(12.0)).color(FAINT()));
+        if !low {
+            ui.add_space(10.0);
+        }
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let main = source::main_at(image).and_then(|va| image.va_to_offset(va)).map(|at| ("Go to main", at));
+        for (i, (name, at)) in main.into_iter().chain([("Go to the entry point", entry)]).enumerate() {
+            let r = link(ui, name, true);
+            if r.clicked() {
+                actions.push(Action::Goto(at));
+            }
+            if down && i == 0 {
+                r.request_focus();
+            }
+        }
+        anyway = link(ui, "Show it as code anyway", false).clicked();
+    };
+    if low {
+        ScrollArea::vertical().id_salt(panes::id("no-code")).auto_shrink(false).show(ui, |ui| ui.vertical_centered(ways));
+    } else {
+        ui.vertical_centered(ways);
+    }
+    anyway
+}
+
 /// What has the keyboard while the listing does. Different in each pinned pane.
 pub(super) fn listing_id() -> Id {
     panes::id("disasm-keys")
@@ -895,11 +944,31 @@ pub fn disassembly(ui: &mut Ui, doc: &mut Doc, look: &Look, settings: &Settings,
     if !settings.graph {
         doc.disasm.graph = None;
     }
+    let exact = ui.data_mut(|d| d.remove_temp::<bool>(exact_id())).is_some();
+    // The position in the code goes along with the cursor also where no listing is drawn.
+    doc.disasm.light.drawn = true;
+    doc.both();
+    // Whoever asks for a listing from the cursor on, or types an instruction there, gets it.
+    doc.disasm.headers |= (exact || doc.rows.rewrite.is_some()) && no_code(doc).is_some();
+    if let Some((image, entry)) = no_code(doc) {
+        let keys = all.has_focus();
+        let anyway = elsewhere(ui, image, entry, keys && ui.input(|i| i.key_pressed(Key::ArrowDown)), actions);
+        if keys {
+            ui.memory_mut(|m| m.set_focus_lock_filter(listing_id(), EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: false }));
+            if ui.input(|i| i.key_pressed(Key::Tab)) {
+                actions.push(Action::Reveal(View::Bytes));
+            }
+        }
+        if anyway {
+            doc.disasm.headers = true;
+            ui.ctx().request_repaint();
+        }
+        return;
+    }
     if all.has_focus() {
         let drawn = matches!(doc.disasm.graph, Some(Ok(_)));
         keyboard(ui, doc, drawn, actions);
     }
-    let exact = ui.data_mut(|d| d.remove_temp::<bool>(exact_id())).is_some();
     let anchored = update(doc, exact);
 
     // Branches decoded out of data are noise.
@@ -1155,6 +1224,10 @@ impl<'a> Rows<'a> {
     fn new(ui: &Ui, doc: &'a Doc, mut rows: remark::State, look: &'a Look<'a>, innermost: &'a Look<'a>, show_bytes: bool, code: bool, wide: bool, gutter: f32, hover: &'a mut Option<Range<u64>>, actions: &'a mut Vec<Action>) -> Rows<'a> {
         let ev = innermost.on(doc);
         rows.keep(&ev, doc);
+        let keys = ui.memory(|m| m.has_focus(listing_id()));
+        if keys {
+            rows.value = None;
+        }
         let (font, small) = (mono(12.0), mono(11.0));
         let [cw, sw] = [&font, &small].map(|f| ui.fonts_mut(|fonts| fonts.glyph_width(f, '0')));
         let (digits, fit) = (digits(doc, &ev), if wide { 8 } else { 4 });
@@ -1163,7 +1236,7 @@ impl<'a> Rows<'a> {
             current: None,
             ip: look.moment.filter(|m| m.when != When::Now).and_then(|m| m.view.ip()),
             round: look.recording.is_some() && matches!(look.moment.map(|m| m.when), Some(When::Step(_))),
-            keys: ui.memory(|m| m.has_focus(listing_id())),
+            keys,
             selected: look.on(doc),
             addr_w: digits as f32 * sw + 12.0,
             bytes_w: if show_bytes { fit as f32 * 2.0 * sw + 14.0 } else { 0.0 },
@@ -1277,6 +1350,15 @@ impl<'a> Rows<'a> {
             for p in all.iter().filter(|p| !matches!(p.kind, Of::Place(_)) || p.name.starts_with('[')).filter(|p| p.same() == *same && place(&p.span).is_positive()) {
                 ui.painter().rect_filled(place(&p.span).expand2(vec2(1.5, 0.0)), 3.0, HIT());
             }
+        }
+        if here && *keys && *code && let Some((_, same)) = rows.lit.clone().filter(|l| l.0 == around(i.va)) {
+            let found = all.iter().find(|p| p.same() == same).and_then(|p| Some((p, rows.find(selected, i, p)?))).filter(|f| f.1.now);
+            let text = found.and_then(|(p, f)| match p.kind {
+                Of::Register(_) => Some(p.name.clone()),
+                _ if matches!(f.operand.size, 1 | 2 | 4 | 8) => Some(debug::expression(look, f.operand.address?, f.operand.size as u64)),
+                _ => None,
+            });
+            rows.value = text.map(|t| (listing_id(), t));
         }
         // A place in a file that no program was made of is one in this file.
         let go = |va: u64| match offset(va.wrapping_sub(selected.slide)).filter(|_| selected.moment.is_none()) {
@@ -1746,6 +1828,9 @@ fn insn_menu(ui: &mut Ui, m: &Menu, actions: &mut Vec<Action>) {
         }
     }
     item(ui, Cmd::AddNote, "Add note…", actions);
+    if m.doc.image.is_some() && m.look.now.is_some_and(|v| v.alive()) {
+        item(ui, Cmd::SamePlace, commands::same_place(m.doc.live.is_some()), actions);
+    }
     if let Some(k) = m.keep
         && menu_item(ui, ph::CHECK, "Keep as note", "")
     {
