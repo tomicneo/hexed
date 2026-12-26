@@ -17,7 +17,7 @@ unit=$(bin "src.lib\.rs")
 groups=("$@")
 [ $# -eq 0 ] && groups=(ai core re dbg presence widgets $(basename -s .rs tests/*.rs))
 # These measure time, so they run alone once the machine is quiet: group and test.
-timed=("links quick_enough" "re crowded_strings_do_not_multiply_the_votes" "widgets scoring_a_large_symbol_table_is_quick" "derive cancelling" "debugger nothing_leaks" "logs a_hot_function_stays_fast" "logs many_hot_calls_stay_fast" "logs what_it_costs" "ui_debug large_programs_stay_quick" "ui_know half_a_million_symbols_stay_smooth" "ui_know learning_from_a_large_library_stays_smooth" "knowledge what_was_seen_is_put_together_quickly" "ui_find it_never_holds_up_a_frame")
+timed=("links quick_enough" "re crowded_strings_do_not_multiply_the_votes" "widgets scoring_a_large_symbol_table_is_quick" "derive cancelling" "debugger nothing_leaks" "logs a_hot_function_stays_fast" "logs many_hot_calls_stay_fast" "logs what_it_costs" "ui_debug large_programs_stay_quick" "ui_know half_a_million_symbols_stay_smooth" "ui_know learning_from_a_large_library_stays_smooth" "knowledge what_was_seen_is_put_together_quickly" "ui_find it_never_holds_up_a_frame" "ui_source long_lines_are_drawn_in_part")
 # Runs one group and keeps how it ended.
 group() { local g=$1; shift; timeout "$limit" "$@" >"$log/$g" 2>&1; echo $? >"$log/$g.exit"; }
 for g in "${groups[@]}"; do

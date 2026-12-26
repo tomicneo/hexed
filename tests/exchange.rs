@@ -46,7 +46,7 @@ fn compiled(what: &str, text: &str, lang: Lang, ptr: u8) -> bool {
                 return false;
             }
             let mut c = Command::new(csc);
-            c.args(["/nologo", "/unsafe", "/target:library", "/codepage:65001", "/nowarn:0169,0649", if ptr == 8 { "/platform:x64" } else { "/platform:x86" }]).arg(format!("/out:{}", scratch("cs.dll").display()));
+            c.args(["/nologo", "/unsafe", "/target:library", "/codepage:65001", "/nowarn:0169,0649", if ptr == 8 { "/platform:x64" } else { "/platform:x86" }]).arg(format!("/out:{}", scratch(&format!("{what}.dll")).display()));
             c
         }
         _ => {
@@ -60,7 +60,7 @@ fn compiled(what: &str, text: &str, lang: Lang, ptr: u8) -> bool {
         }
     };
     let out = tool.arg(&path).output().unwrap();
-    let _ = std::fs::remove_file(scratch("cs.dll"));
+    let _ = std::fs::remove_file(scratch(&format!("{what}.dll")));
     let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let _ = std::fs::remove_file(&path);
     let line = |l: &str| l.split(['(', ')']).nth(1)?.split(',').next()?.parse().ok();
