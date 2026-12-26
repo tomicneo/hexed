@@ -37,7 +37,8 @@ impl Phase {
 #[derive(Clone, Copy)]
 pub struct Look<'a> {
     pub phase: Phase,
-    /// What is being looked at: the last stop, or an earlier one. Stays while the program runs on.
+    /// What is being looked at: the last stop, or an earlier one. Stays while the program runs on. Without the
+    /// debugger it is the newest view, which has no registers.
     pub moment: Option<&'a Moment>,
     /// The newest view, whatever moment is being looked at.
     pub now: Option<&'a Arc<View>>,
@@ -62,6 +63,16 @@ impl<'a> Look<'a> {
     /// Without a program, and with nothing ever seen. For tests and benchmarks.
     pub fn empty() -> Look<'static> {
         Look { phase: Phase::None, moment: None, now: None, journal: &NO_JOURNAL, recording: None, store: &NO_STORE, story: None, past: &NO_PAST, learn: &NO_ROUND, hands: commands::hands() }
+    }
+
+    /// Whether the program is there but only looked at, so that nothing can stop it.
+    pub fn looks(&self) -> bool {
+        self.now.is_some_and(|v| v.alive() && v.looks)
+    }
+
+    /// The same with a document of that program in front, or with nothing in front.
+    pub fn looks_here(&self, doc: Option<&'a Doc>) -> bool {
+        self.looks() && doc.is_none_or(|d| d.live.is_some() || !self.on(d).modules.is_empty())
     }
 
     /// The same about the addresses of one document.

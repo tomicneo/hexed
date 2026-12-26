@@ -47,7 +47,7 @@ pub fn matches(text: &str, filter: Option<&str>) -> bool {
 pub fn state(app: &App) -> String {
     let mut out = String::new();
     for (i, d) in app.docs.iter().enumerate() {
-        let what = if d.live.is_some() { "memory of the debugged program".into() } else { d.buffer.path.as_ref().map_or("not on disk".into(), |p| path(p)) };
+        let what = if d.live.is_some() { if app.debug.looks() { "memory of the program that is looked at" } else { "memory of the debugged program" }.into() } else { d.buffer.path.as_ref().map_or("not on disk".into(), |p| path(p)) };
         let format = d.image.as_ref().filter(|_| d.live.is_none()).map_or(String::new(), |i| format!(", {} {}", i.format, i.arch.label()));
         out += &format!("{} {}. {}: {what}, 0x{:X} bytes{format}{}\n", if i == app.active { "*" } else { " " }, i + 1, clean(&d.name), d.len(), if d.buffer.dirty() && d.live.is_none() { ", has unsaved changes" } else { "" });
     }
@@ -77,11 +77,17 @@ pub fn state(app: &App) -> String {
 pub fn situation(app: &App, whole: bool) -> String {
     let look = app.debug.look();
     let Some(v) = look.now else { return format!("No program is being debugged{}", if crate::dbg::supported() { "" } else { ", and this computer cannot" }) };
-    let attached = matches!(app.debug.state.origin, Some(debug::Origin::Attach(_)));
+    let attached = app.debug.state.attached();
     let program = v.program.file_name().map_or("the program".into(), |n| n.to_string_lossy().into_owned());
     let mut out = format!("{program}, process {}: {}\n", v.pid, debug::describe(v, attached).0);
     if let Status::Failed(why) = &v.status {
         out += &format!("{why}\n");
+    }
+    if v.looks && v.alive() {
+        out += "hexed only reads its memory while it runs on. It is not debugged, so it cannot be paused, stepped or stopped by breakpoints, and has no registers or calls to see. `attach` debugs it\n";
+        if v.readonly {
+            out += "Windows does not let hexed write to it\n";
+        }
     }
     if !v.stopped() {
         return out;
@@ -214,7 +220,7 @@ pub fn read_type(app: &App, at: &str, ty: &str) -> Result<String, String> {
 }
 
 pub fn evaluate(app: &App, text: &str) -> Result<String, String> {
-    let stale = if app.debug.view().is_some_and(|v| v.alive() && !v.stopped()) { "\nThe program is running, so registers are those of the last stop" } else { "" };
+    let stale = if app.debug.view().is_some_and(|v| v.debugged() && !v.stopped()) { "\nThe program is running, so registers are those of the last stop" } else { "" };
     Ok(match value(app, text)? {
         Value::Number { v, bytes } => format!("{text} = 0x{v:X} ({v}), {bytes} bytes wide{}{stale}", meaning(app, v as u64)),
         Value::Text(t) => format!("{text} = {t:?}{stale}"),
@@ -626,7 +632,7 @@ pub fn strings(app: &App, filter: Option<&str>, skip: usize) -> Result<Work, Str
 }
 
 pub fn search(app: &App, pattern: &str, mode: &str, live: bool, skip: usize) -> Result<Work, String> {
-    let i = if live { memory(app).ok_or("No program is being debugged, or its memory was not shown yet")? } else { file(app)? };
+    let i = if live { memory(app).ok_or("There is no program to look into, or its memory was not shown yet")? } else { file(app)? };
     let mode = match mode {
         "text" => search::Mode::Text,
         "utf16" => search::Mode::Utf16,
@@ -679,12 +685,28 @@ pub fn references(app: &App, at: Option<&str>) -> Result<Work, String> {
 
 // ---------------------------------------------------------------- The program
 
+/// The program, also if it is only looked at.
 pub fn alive(app: &App) -> Result<Arc<View>, String> {
     app.debug.view().filter(|v| v.alive()).ok_or("No program is being debugged. Use `launch` to start the active file".into())
 }
 
-pub fn stopped(app: &App) -> Result<Arc<View>, String> {
+/// The program, if the debugger has it.
+pub fn debugged(app: &App) -> Result<Arc<View>, String> {
     let v = alive(app)?;
+    if v.looks { Err(format!("The program is only looked at, not debugged. Use `attach` with process {} first", v.pid)) } else { Ok(v) }
+}
+
+/// Whether a breakpoint at a place could do something. Those that are kept stay as they are while their program
+/// is only looked at.
+pub fn reachable(app: &App, p: &Place) -> Result<(), String> {
+    match app.debug.view().filter(|v| v.only_looks_at(p)) {
+        Some(_) => debugged(app).map(|_| ()),
+        None => Ok(()),
+    }
+}
+
+pub fn stopped(app: &App) -> Result<Arc<View>, String> {
+    let v = debugged(app)?;
     if v.stopped() { Ok(v) } else { Err("The program is running. Use `pause` or `wait_for_stop` first".into()) }
 }
 
@@ -722,7 +744,7 @@ pub fn stack(app: &App, count: usize) -> Result<String, String> {
 pub fn threads(app: &App) -> Result<String, String> {
     let v = alive(app)?;
     let row = |t: &crate::dbg::Thread| {
-        let mut out = format!("{} {}  {}", if t.id == v.thread { "*" } else { " " }, t.id, locate(app, t.ip).map_or(format!("0x{:X}", t.ip), |s| called(app, &s)));
+        let mut out = format!("{} {}  {}", if t.id == v.thread && !v.looks { "*" } else { " " }, t.id, locate(app, t.ip).map_or(format!("0x{:X}", t.ip), |s| called(app, &s)));
         if !t.name.is_empty() {
             out += &format!("  {:?}", clean(&t.name));
         }
@@ -734,7 +756,8 @@ pub fn threads(app: &App) -> Result<String, String> {
         }
         out
     };
-    Ok(format!("* is the selected one\n{}", v.threads.iter().map(row).collect::<Vec<_>>().join("\n")))
+    let what = if v.looks { "Each with where it began, since only the debugger knows where it is" } else { "* is the selected one" };
+    Ok(format!("{what}\n{}", v.threads.iter().map(row).collect::<Vec<_>>().join("\n")))
 }
 
 pub fn modules(app: &App, filter: Option<&str>) -> Result<String, String> {
@@ -810,7 +833,7 @@ pub fn point(app: &App, n: u32, b: &Breakpoint, armed: Option<&Armed>) -> String
 
 /// All breakpoints with the numbers that the tools use.
 pub fn points(app: &App) -> Vec<(u32, Breakpoint, Option<Armed>)> {
-    match app.debug.view().filter(|v| v.alive()) {
+    match app.debug.view().filter(|v| v.debugged()) {
         Some(v) => v.breakpoints.iter().map(|b| (b.id, b.spec.clone(), Some(b.clone()))).collect(),
         None => app.debug.breakpoints.iter().enumerate().map(|(i, b)| (i as u32 + 1, b.clone(), None)).collect(),
     }
@@ -818,7 +841,8 @@ pub fn points(app: &App) -> Vec<(u32, Breakpoint, Option<Armed>)> {
 
 pub fn breakpoints(app: &App) -> String {
     let all: Vec<String> = points(app).iter().map(|(n, b, a)| point(app, *n, b, a.as_ref())).collect();
-    page(&all, 0, "breakpoints")
+    let note = if app.debug.looks() && !all.is_empty() { "\nNone of them does anything while the program is only looked at" } else { "" };
+    page(&all, 0, "breakpoints") + note
 }
 
 pub fn log(app: &App, count: usize, filter: Option<&str>) -> String {

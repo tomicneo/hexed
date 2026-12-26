@@ -265,12 +265,13 @@ fn welcome(app: &mut App, ui: &mut Ui, actions: &mut Vec<Action>) {
         let stopped = app.debug.view().is_some_and(|v| v.stopped());
         let file = app.doc().is_some();
         let running = app.debug.view().is_some_and(|v| v.alive());
+        let debugged = app.debug.debugged();
         let ways = [
             (stopped, "Why did it stop here?", Some(Cmd::WhyStopped), ""),
             (file, "Explain what is at the cursor", Some(Cmd::Explain), ""),
             (file, "What does this program do?", None, "What does this program do? Give me an overview: its purpose, how it is built, and the most interesting functions."),
             (file && !running, "Run it to main and look around", None, "Start the program, stop at main or its entry point, and tell me what it is about to do."),
-            (running, "Find who changes a value", None, "I want to find out which code changes a value in memory. Ask me which one, then find it."),
+            (debugged, "Find who changes a value", None, "I want to find out which code changes a value in memory. Ask me which one, then find it."),
         ];
         for (_, label, cmd, text) in ways.into_iter().filter(|w| w.0) {
             if chip(ui, label, false, "").clicked() {

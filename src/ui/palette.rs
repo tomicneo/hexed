@@ -23,7 +23,7 @@ use crate::{
         ask::{Ask, Mistake, Value},
         expr,
     },
-    dbg::{Breakpoint, Command, Then, Trigger, moment::{self, When}},
+    dbg::{Breakpoint, Command, Place, Then, Trigger, moment::{self, When}},
     re::{
         eval::Naming,
         image::{Image, SymbolKind},
@@ -1106,6 +1106,15 @@ fn available(doc: Option<&Doc>, layouts: &[String], look: &Look, attached: bool)
     };
     let table = commands::all().into_iter().filter(|d| (d.global || doc.is_some()) && makes_sense(d.cmd));
     let mut v: Vec<Entry> = table.map(|d| Entry { keys: d.keys(), also: d.also(), state: commands::possible(d.cmd, look, attached), ..Entry::new(d.name, d.icon, Action::Run(d.cmd)) }).collect();
+    if look.looks() {
+        // The same key only stops looking here, and there is nothing else to let go of.
+        v.retain(|e| !matches!(e.act, Action::Run(Cmd::DebugDetach)));
+        v.iter_mut().filter(|e| matches!(e.act, Action::Run(Cmd::DebugStop))).for_each(|e| (e.name, e.icon) = ("Debug: stop looking".into(), ph::EYE_SLASH));
+    }
+    if look.looks_here(doc) {
+        // It runs already, and only another file could be started.
+        v.iter_mut().filter(|e| matches!(e.act, Action::Run(Cmd::DebugRun))).for_each(|e| e.state = Err(commands::NEEDS));
+    }
     if doc.is_none() && !program {
         return v;
     }
@@ -1162,8 +1171,10 @@ fn own_deeds(doc: &Doc, look: &Look, typed: &str) -> Vec<Entry> {
     }
     v.push(Entry::new("Keep an eye on it", ph::PUSH_PIN, Action::Keep(stored.clone())));
     let truth = at.as_ref().is_none_or(|a| a.holds.is_ok());
+    // Nothing stops a program that is only looked at.
+    let stops = |p: &Place| !look.now.is_some_and(|v| v.only_looks_at(p));
     if let Some(ask) = ask.filter(|_| truth) {
-        if let Some((place, Trigger::Execute, _)) = session::stop_here(doc, look, doc.focus()) {
+        if let Some((place, Trigger::Execute, _)) = session::stop_here(doc, look, doc.focus()).filter(|s| stops(&s.0)) {
             let condition = session::bare(&stored).to_string();
             v.push(Entry::new("Stop here when it holds", ph::FUNNEL_SIMPLE, Action::SetPoint(None, Breakpoint { condition, ..Breakpoint::at(place) })));
         }
@@ -1172,7 +1183,7 @@ fn own_deeds(doc: &Doc, look: &Look, typed: &str) -> Vec<Entry> {
         }
     }
     if let Some((va, size)) = at.and_then(|a| a.at)
-        && let Some(view) = look.now.filter(|v| v.alive())
+        && let Some(view) = look.now.filter(|v| v.debugged())
     {
         v.push(Entry::new("Stop when it changes", ph::PENCIL_SIMPLE_LINE, Action::Stop { places: vec![(view.place(va), session::watch(true, va, size))], then: Then::Stop }));
     }
@@ -1227,15 +1238,17 @@ fn deeds(doc: &Doc, look: &Look, typed: &str, ask: &Ask) -> Vec<Entry> {
     }
     v.push(Entry::new("Keep this value", ph::PUSH_PIN, Action::Keep(typed.clone())));
     let bare = session::bare(&typed).to_string();
+    // Nothing stops a program that is only looked at.
+    let stops = |p: &Place| !look.now.is_some_and(|v| v.only_looks_at(p));
     if !matches!(value, Ok(Value::Text(_)))
-        && let Some((place, Trigger::Execute, _)) = session::stop_here(doc, look, doc.focus())
+        && let Some((place, Trigger::Execute, _)) = session::stop_here(doc, look, doc.focus()).filter(|s| stops(&s.0))
     {
         v.push(Entry::new("Stop here when it holds", ph::FUNNEL_SIMPLE, Action::SetPoint(None, Breakpoint { condition: bare, ..Breakpoint::at(place) })));
     }
     if commands::possible(Cmd::RunUntil, look, false).is_ok() && !matches!(value, Ok(Value::Text(_))) {
         v.push(Entry::new("Run until it holds", ph::HOURGLASS, Action::Debug(Command::RunUntil(ask.clone()))));
     }
-    if let Some(places) = session::changes(&asking, ask, look) {
+    if let Some(places) = session::changes(&asking, ask, look).filter(|all| all.iter().all(|p| stops(&p.0))) {
         v.push(Entry::new("Stop when it changes", ph::PENCIL_SIMPLE_LINE, Action::Stop { places, then: Then::Stop }));
     }
     v

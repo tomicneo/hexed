@@ -33,6 +33,11 @@ const BUTTON: f32 = 28.0;
 pub(in crate::ui) fn describe(v: &View, attached: bool) -> (String, Mood) {
     let name = v.program.file_name().map_or("the program".into(), |n| n.to_string_lossy().into_owned());
     match &v.status {
+        // Nothing here is about to happen, so nothing moves.
+        Status::Starting if v.looks => ("Opening it to look at it".into(), Mood::Quiet),
+        Status::Running if v.looks => (format!("Looking at {name}"), Mood::Quiet),
+        Status::Detached if v.looks => ("No longer looking. The program runs on by itself".into(), Mood::Quiet),
+        Status::Failed(_) if v.looks => ("Could not look at it".into(), Mood::Bad),
         Status::Starting => (if attached { "Attaching".into() } else { format!("Starting {name}") }, Mood::Running),
         Status::Running => ("Running".into(), Mood::Running),
         Status::Stopped(r) => match r {
@@ -93,6 +98,9 @@ fn exit_code(code: u32) -> String {
 pub fn allowed(cmd: Cmd, v: &View, attached: bool, when: When) -> Result<(), &'static str> {
     let ended = "The program is not running any more";
     match (cmd, &v.status) {
+        // Both only stop looking. Nothing else has a debugger to do it.
+        (Cmd::DebugStop | Cmd::DebugDetach, _) if v.looks && v.alive() => Ok(()),
+        _ if v.looks && v.alive() => Err(commands::NEEDS),
         // In a recording these walk along its steps.
         (Cmd::DebugRun | Cmd::StepInto | Cmd::StepOver | Cmd::RunToCursor, _) if matches!(when, When::Step(_)) => Ok(()),
         // At an earlier stop their keys lead back to now, and do nothing else.
@@ -143,7 +151,10 @@ fn elapsed(ctx: &Context, since: f64) -> String {
 pub(super) fn bar(ui: &mut Ui, rect: Rect, look: &Look, own: &mut Controls, eyes: Option<&super::names::Eyes>, actions: &mut Vec<Action>) {
     let ctx = ui.ctx().clone();
     let Some(v) = calm(look, own.state, &ctx) else { return };
-    let attached = matches!(own.state.origin, Some(Origin::Attach(_)));
+    if v.looks {
+        return looking(ui, rect, &v, own, actions);
+    }
+    let attached = own.state.attached();
     let y = rect.center().y;
     let past = look.moment.filter(|m| m.when != When::Now);
     let when = past.map_or(When::Now, |m| m.when);
@@ -377,6 +388,61 @@ pub(super) fn bar(ui: &mut Ui, rect: Rect, look: &Look, own: &mut Controls, eyes
     status.widget_info(|| WidgetInfo::labeled(Role::Status, true, &all));
     if cut {
         status.on_hover_text(all);
+    }
+}
+
+/// The same for a program that is only looked at. None of the controls could do anything, so they are not there:
+/// one can stop looking, or begin to debug.
+fn looking(ui: &mut Ui, rect: Rect, v: &View, own: &Controls, actions: &mut Vec<Action>) {
+    let y = rect.center().y;
+    let square = |x: f32| Rect::from_min_size(pos2(x, y - BUTTON / 2.0), vec2(BUTTON, BUTTON));
+    let alive = v.alive();
+    let mut left = rect.left() + 8.0;
+    let mut right = rect.right() - 8.0 - BUTTON;
+    if alive {
+        if tool(ui, square(left), ph::EYE_SLASH, "Stop looking", Some(Cmd::DebugStop), Ok(()), mix(DIM(), TEXT(), 0.4)).clicked() {
+            actions.push(Action::Run(Cmd::DebugStop));
+        }
+        left += BUTTON + 10.0;
+        if tool(ui, square(right), ph::SQUARE_SPLIT_VERTICAL, "Toggle debugger panel", Some(Cmd::ToggleDebugPanel), Ok(()), DIM()).clicked() {
+            actions.push(Action::Run(Cmd::ToggleDebugPanel));
+        }
+        if v.status == Status::Running {
+            let tip = "Attaches the debugger, which pauses the program. What is open here stays";
+            right = text_button(ui, right - 8.0, y, "Debug it", "Debug it", tip, || actions.push(Action::Attach(v.pid)));
+        }
+    } else {
+        left += 6.0;
+        if tool(ui, square(right), ph::X, "Close", None, Ok(()), DIM()).clicked() {
+            actions.push(Action::Run(Cmd::DebugStop));
+        }
+        // It is still there, so one can come back to it.
+        if v.status == Status::Detached && let Some(again) = own.state.again() {
+            right = text_button(ui, right - 8.0, y, "Look again", "Look again", "Look at the same program once more", || actions.push(again));
+        }
+    }
+    right -= 12.0;
+
+    let (text, mood) = describe(v, true);
+    let dot = pos2(left + 3.0, y);
+    let since = ui.input(|i| i.time) - moments::state(ui.ctx()).1;
+    world().mark(ui.painter(), dot, Mark::State(mood, since as f32));
+    let x = left + 14.0;
+    let aside = match v.status {
+        Status::Running if v.readonly => "Windows does not let hexed write to it",
+        Status::Running => "It runs on and is not debugged",
+        _ => "",
+    };
+    let c = if mood == Mood::Bad { mix(ERROR(), TEXT(), 0.35) } else { TEXT() };
+    let resp = ui.interact(Rect::from_min_max(pos2(x, rect.top()), pos2(right.max(x), rect.bottom())), Id::unique("debug-status"), Sense::hover());
+    let end = text_at(ui, pos2(x, y), &text, medium(12.5), c, right - x) + 12.0;
+    if right - end > 60.0 {
+        text_at(ui, pos2(end, y), aside, theme::ui(11.5), FAINT(), right - end);
+    }
+    let all = if aside.is_empty() { text } else { format!("{text}\n{aside}") };
+    resp.widget_info(|| WidgetInfo::labeled(Role::Status, true, &all));
+    if alive && v.pid != 0 {
+        resp.on_hover_text(format!("{all}\nProcess {}", v.pid));
     }
 }
 

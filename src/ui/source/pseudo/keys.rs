@@ -12,7 +12,7 @@ use crate::{
     },
     ui::{
         app::App,
-        commands::Cmd,
+        commands::{Cmd, NEEDS},
         debug::{self, Space},
         dialogs::Dialog,
         doc::{Action, Doc},
@@ -181,11 +181,15 @@ fn toggle(app: &mut App, ctx: &Context, page: &Page, line: u32) {
     let Some(space) = app.doc().and_then(|d| Space::of(d, app.debug.memory_doc)) else { return };
     let Some(line) = page.lines.next(line) else { return app.say(ctx, NO_CODE, true) };
     let address = |b: &Breakpoint| debug::address(space, &b.place, view.as_deref());
+    let entry = page.lines.entry(line).and_then(|va| debug::place(space, va, view.as_deref()));
+    if view.as_ref().zip(entry.as_ref()).is_some_and(|(v, p)| v.only_looks_at(p)) {
+        return app.program.refused = Some(NEEDS);
+    }
     let there: Vec<_> = points::all(app).into_iter().filter(|p| p.spec.trigger.runs() && address(&p.spec).is_some_and(|va| page.lines.code(line).any(|r| r.contains(&va)))).collect();
     if !there.is_empty() {
         return there.iter().for_each(|p| points::remove(app, p));
     }
-    match page.lines.entry(line).and_then(|va| debug::place(space, va, view.as_deref())) {
+    match entry {
         Some(p) => points::add(app, Breakpoint::at(p)),
         None => app.no_place(ctx),
     }

@@ -92,7 +92,7 @@ fn ready(app: &App, cmd: Cmd) -> Result<(), &'static str> {
         Nop | Rewrite if d.insn_at(d.focus().start).is_none() => Err("There is no instruction here"),
         Pseudocode if !source::has_pseudocode(d) => Err(no_code(d)),
         // What else speaks against running a program is said where it is started.
-        DebugRun if d.live.is_none() && app.debug.view().is_none_or(|v| !v.alive()) => match () {
+        DebugRun if d.live.is_none() && !app.debug.debugged() => match () {
             _ if is_pdb(d) => Err("A PDB cannot run. Open the program it belongs to"),
             _ if d.buffer.path.is_none() => Err("Save this file first. Only programs on disk can run"),
             _ if !matches!(&*d.buffer.view().slice(0..2), b"MZ") => Err("This is not a Windows program, so there is nothing to run"),

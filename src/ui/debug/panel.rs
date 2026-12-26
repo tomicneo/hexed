@@ -7,7 +7,7 @@ use crate::{
     },
     ui::{
         anim,
-        commands::Cmd,
+        commands::{Cmd, NEEDS},
         doc::{Action, Doc},
         look::Look,
         panes,
@@ -188,11 +188,15 @@ fn content(ui: &mut Ui, rect: Rect, tab: Tab, eyes: &Eyes, look: &Look, own: &mu
     if matches!(tab, Tab::Registers | Tab::Stack | Tab::Calls | Tab::Variables) {
         if never {
             let body = match now.status {
+                // Not a matter of pausing: there is nobody who could read them.
+                _ if now.looks && now.alive() => NEEDS,
                 Status::Starting => "The program is starting",
                 Status::Running => "Pause the program to look",
+                Status::Detached => "The program runs on by itself",
                 _ => "The program has ended",
             };
-            quiet(ui, rect, &format!("No {} yet", tab.label().to_lowercase()), body);
+            // None are on their way either.
+            quiet(ui, rect, &format!("No {}{}", tab.label().to_lowercase(), if now.looks { "" } else { " yet" }), body);
             return;
         }
         ui.multiply_opacity(dim);
@@ -203,6 +207,7 @@ fn content(ui: &mut Ui, rect: Rect, tab: Tab, eyes: &Eyes, look: &Look, own: &mu
         Tab::Registers => registers::show(ui, rect, eyes, look, s, own.kept, dim, on, actions),
         Tab::Stack => stack::show(ui, rect, eyes, look.moment.map_or(0, |m| m.frame), s, on, actions),
         Tab::Calls => lists::calls(ui, rect, eyes, look.moment.map_or(0, |m| m.frame), s, on, actions),
+        Tab::Breakpoints if now.looks => lists::waiting(ui, rect, now, own.waiting),
         Tab::Breakpoints => lists::breakpoints(ui, rect, now, eyes, s, picked(doc), actions),
         Tab::Threads => lists::threads(ui, rect, list(now.threads.is_empty()), eyes, actions),
         Tab::Modules => lists::modules(ui, rect, list(now.modules.is_empty()), s, actions),
