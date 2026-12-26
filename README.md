@@ -8,7 +8,7 @@
 
 <p align="center">
   <b>A hex editor, disassembler, decompiler and debugger for reverse engineering on Windows.</b><br>
-  One file, no installation, and every view knows what the others have found out.
+  With classes over live memory, as in ReClass. One file, no installation, and every view knows what the others have found out.
 </p>
 
 ## Features
@@ -47,7 +47,9 @@
 
 ![A C++ program stopped at a breakpoint, with source, disassembly, bytes, variables and calls](assets/readme/debugger.png)
 
-### Classes over live memory
+### Classes over live memory, as in ReClass
+
+If you know ReClass.NET, this is the same idea, built into the debugger, the disassembly and the pseudocode.
 
 - **See an object field by field, while the program runs.** `Ctrl+M` opens the classes. What changes glows, and `=` types another value.
 - **Work out what it is as you look.** One key makes a number, a fraction, a pointer or a text of unknown bytes, and `N` names them. Beside those that are still unknown stands what they may be: a pointer and what it leads to, a text, a number.
@@ -55,6 +57,7 @@
 - **Pointers unfold in place.** Press `P` twice, and what one leads to gets a class of its own.
 - **Who writes this?** `W` lists the code that writes a field, and how often, while the program runs on.
 - **It is all C.** The classes are the types that you can also write by hand. They are kept with the file, and the bytes and the pseudocode use them too. Copy or export them as C, C++, Rust or C#.
+- **Bring your ReClass projects.** Drop a `.rcnet` or `.reclass` file on hexed to take its classes in.
 - **Look without debugging.** *Open a running program* lists what runs. *Look at it* reads the memory of one, and it does not notice a debugger, since there is none. *Debug it* in the bar attaches one later.
 
 ![A player object field by field, with the functions of its table and the player it runs after unfolded in place](assets/readme/classes.png)
