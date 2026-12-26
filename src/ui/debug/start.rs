@@ -218,7 +218,8 @@ pub fn start(ctx: &Context, dbg: &mut Debugger, settings: &mut Settings, actions
     let width = 520.0f32.min(ctx.content_rect().width() - 80.0);
     let armed = dbg.breakpoints.iter().any(|b| b.enabled && matches!(b.trigger, Trigger::Execute | Trigger::ExecuteHardware));
     let unsaved = dbg.state.unsaved;
-    let running = dbg.view().is_some_and(|v| v.alive());
+    // Whoever only looks at a program can start another without ending anything.
+    let running = dbg.debugged();
     stage::scrim(ctx, t);
     let r = Modal::new(id).area(area).frame(frame).backdrop_color(Color32::TRANSPARENT).show(ctx, |ui| {
         ui.multiply_opacity(t);
@@ -252,6 +253,7 @@ pub fn start(ctx: &Context, dbg: &mut Debugger, settings: &mut Settings, actions
                     Action::Launch(l)
                 }
                 Origin::Attach(pid) => Action::Attach(pid),
+                Origin::Look(pid) => Action::LookAt(pid),
             });
             dbg.state.dialog.open = None;
             release(ctx);
@@ -291,7 +293,13 @@ fn remark(ui: &mut Ui, glyph: &str, tint: Color32, text: &str, color: Color32) {
 
 /// Cancel and the one that matters, on the right.
 fn footer(ui: &mut Ui, go: &str, no: Option<&str>) -> (bool, bool) {
-    let (mut yes, mut cancel) = (false, false);
+    let (yes, _, cancel) = choice(ui, go, None, no);
+    (yes, cancel)
+}
+
+/// The same with another way beside the first one: its label, and what it is like.
+fn choice(ui: &mut Ui, go: &str, other: Option<(&str, &str)>, no: Option<&str>) -> (bool, bool, bool) {
+    let (mut yes, mut also, mut cancel) = (false, false, false);
     ui.add_space(20.0);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::right_to_left(Align::Center), |ui| {
         let r = ui.add_enabled_ui(no.is_none(), |ui| button(ui, go, Tone::Primary).clicked());
@@ -299,9 +307,16 @@ fn footer(ui: &mut Ui, go: &str, no: Option<&str>) -> (bool, bool) {
         if let Some(why) = no {
             r.response.on_hover_text(why);
         }
+        if let Some((label, tip)) = other {
+            let r = ui.add_enabled_ui(no.is_none(), |ui| button(ui, label, Tone::Quiet).on_hover_text(tip).clicked());
+            also = r.inner;
+            if let Some(why) = no {
+                r.response.on_hover_text(why);
+            }
+        }
         cancel = button(ui, "Cancel", Tone::Quiet).clicked();
     });
-    (yes, cancel)
+    (yes, also, cancel)
 }
 
 /// Enter, unless a button has the keyboard and takes it as a click.
@@ -599,15 +614,19 @@ fn attach(ui: &mut Ui, filter: &mut String, d: &mut Dialog, running: bool) -> Ou
     });
 
     ui.add_space(12.0);
-    remark(ui, ph::PAUSE_CIRCLE, FAINT(), "Attaching pauses the program. If hexed closes without detaching, the program may end with it.", DIM());
+    remark(ui, ph::PAUSE_CIRCLE, FAINT(), "Debugging pauses the program. If hexed closes without detaching, the program may end with it.", DIM());
     let picked = rows.get(d.picked).map(|&i| &d.processes[i]);
     let no = match picked {
         None => Some("Pick a program first"),
         Some(p) => wrong_arch(p),
     };
-    let (yes, cancel) = footer(ui, if running { "End the current one and attach" } else { "Attach" }, no);
+    let tip = if running { "Reads its memory. It keeps running and does not notice a debugger. What is debugged now ends first" } else { "Reads its memory. It keeps running and does not notice a debugger" };
+    let (yes, look, cancel) = choice(ui, if running { "End the current one and debug it" } else { "Debug it" }, Some(("Look at it", tip)), no);
     if cancel {
         return Outcome::Close;
+    }
+    if look && let Some(p) = picked {
+        return Outcome::Go(Origin::Look(p.pid));
     }
     if entered || yes {
         go = Some(d.picked);

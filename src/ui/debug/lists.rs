@@ -5,7 +5,7 @@ use crate::{
     re::{call, eval::Naming, phrase::{self, Tone, Word}},
     ui::{
         anim,
-        commands::{Cmd, keys_for},
+        commands::{Cmd, NEEDS, keys_for},
         doc::Action,
         look::{self, Look, Phase},
         panels::common::contains,
@@ -470,6 +470,18 @@ pub(super) fn breakpoints(ui: &mut Ui, rect: Rect, v: &View, eyes: &Eyes, s: &mu
     list(&mut u, "breakpoints", 38.0, v.breakpoints.len(), false, |ui, r, id, i| breakpoint(ui, r, id, &v.breakpoints[i], eyes, s, ended, actions));
 }
 
+/// In their place, about a program that is only looked at. There the ones that are kept do nothing, and nothing
+/// happens to them.
+pub(super) fn waiting(ui: &Ui, rect: Rect, v: &View, kept: usize) {
+    let n = plural(kept as u64, "breakpoint", "breakpoints");
+    match (v.alive(), kept) {
+        (true, 0) => quiet(ui, rect, "No breakpoints", NEEDS),
+        (true, _) => quiet(ui, rect, &format!("{n} waiting"), "Nothing stops a program that is only looked at. Attach to it to use them"),
+        (false, 0) => quiet(ui, rect, "No breakpoints", "The program was only looked at"),
+        (false, _) => quiet(ui, rect, &format!("{n} waiting"), "They are as they were. The program was only looked at"),
+    }
+}
+
 #[expect(clippy::too_many_arguments)]
 fn breakpoint(ui: &mut Ui, r: Rect, id: Id, b: &Armed, eyes: &Eyes, s: &mut State, ended: Option<&str>, actions: &mut Vec<Action>) {
     let on = ended.is_none();
@@ -664,6 +676,8 @@ fn breakpoint(ui: &mut Ui, r: Rect, id: Id, b: &Armed, eyes: &Eyes, s: &mut Stat
 
 pub(super) fn threads(ui: &mut Ui, rect: Rect, v: &View, eyes: &Eyes, actions: &mut Vec<Action>) {
     let on = v.stopped();
+    // Where a thread is now can only be told while it stands. Without the debugger there is where it began.
+    let began = v.looks;
     if v.threads.is_empty() {
         quiet(ui, rect, "No threads yet", "They are listed as they start");
         return;
@@ -672,7 +686,8 @@ pub(super) fn threads(ui: &mut Ui, rect: Rect, v: &View, eyes: &Eyes, actions: &
     list(&mut u, "threads", ROW, v.threads.len(), false, |ui, r, id, i| {
         let t = &v.threads[i];
         let y = r.center().y;
-        let here = t.id == v.thread;
+        // None is looked at where none stands.
+        let here = t.id == v.thread && !began;
         let resp = cell(ui, r, id, here, format!("Thread {}", t.id));
         text_at(ui, pos2(r.left() + PAD, y), &t.id.to_string(), mono(11.5), if here { TEXT() } else { mix(DIM(), TEXT(), 0.6) }, 60.0);
         let mut edge = r.right() - PAD;
@@ -692,22 +707,22 @@ pub(super) fn threads(ui: &mut Ui, rect: Rect, v: &View, eyes: &Eyes, actions: &
         }
         let place = eyes.name(t.ip).unwrap_or_else(|| format!("{:X}", t.ip));
         text_at(ui, pos2(x, y), &place, mono(11.0), if t.name.is_empty() { DIM() } else { FAINT() }, edge - x);
-        let resp = resp.on_hover_text(if on { "Click to look at this thread" } else { "Pause the program to look at this thread" });
-        if resp.clicked() && on {
-            if !here {
+        let resp = resp.on_hover_text(if began { "Where it began. Click to go there" } else if on { "Click to look at this thread" } else { "Pause the program to look at this thread" });
+        if resp.clicked() && (on || began) {
+            if !here && on {
                 actions.push(Action::Debug(Command::SelectThread(t.id)));
             }
             actions.push(Action::GotoAddress(t.ip));
         }
         menu(&resp, |ui| {
-            if item(ui, ph::ARROW_BEND_DOWN_RIGHT, "Go to its instruction", "", None) {
+            if item(ui, ph::ARROW_BEND_DOWN_RIGHT, if began { "Go to where it began" } else { "Go to its instruction" }, "", None) {
                 actions.push(Action::GotoAddress(t.ip));
             }
             let ended = (!v.alive()).then_some("The program is not running any more");
-            if item(ui, if t.held { ph::PLAY } else { ph::HAND_PALM }, if t.held { "Let this thread run again" } else { "Hold this thread" }, "", ended) {
+            if !began && item(ui, if t.held { ph::PLAY } else { ph::HAND_PALM }, if t.held { "Let this thread run again" } else { "Hold this thread" }, "", ended) {
                 actions.push(Action::Debug(Command::Hold(t.id, !t.held)));
             }
-            if let Some(id) = t.waits
+            if let Some(id) = t.waits.filter(|_| !began)
                 && item(ui, ph::ARROWS_SPLIT, &format!("Look at thread {id}, which it waits for"), "", (!on).then_some("Pause the program first"))
             {
                 actions.push(Action::Debug(Command::SelectThread(id)));
@@ -782,7 +797,7 @@ fn owner(v: &View, i: usize, sp: u64) -> (&'static str, String) {
 
 pub(super) fn memory(ui: &mut Ui, rect: Rect, v: &View, s: &mut State, actions: &mut Vec<Action>) {
     if v.regions.is_empty() {
-        quiet(ui, rect, "No memory map yet", "It is read when the program stops");
+        quiet(ui, rect, "No memory map yet", if v.looks { "It is being read" } else { "It is read when the program stops" });
         return;
     }
     let sp = v.sp().unwrap_or(0);
@@ -869,6 +884,9 @@ fn words(j: &Journal, e: &Entry, eyes: Option<&Eyes>) -> Vec<Word> {
 pub(super) fn log(ui: &mut Ui, rect: Rect, look: &Look, eyes: Option<&Eyes>, s: &mut State, actions: &mut Vec<Action>) {
     let j = look.journal;
     if j.is_empty() {
+        if look.looks() {
+            return quiet(ui, rect, "Nothing logged", NEEDS);
+        }
         quiet(ui, rect, "Nothing logged yet", "Debug messages, loaded modules and exceptions show up here");
         return;
     }

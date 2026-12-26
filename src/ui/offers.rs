@@ -2,10 +2,10 @@
 //! the top of Insights and in the palette under "At this stop".
 use super::{
     app::App,
-    commands::Cmd,
+    commands::{Cmd, NEEDS},
     debug::{self, Space},
     doc::Action,
-    learn, remark,
+    learn, remark, session,
 };
 use crate::{
     core::ask::Template,
@@ -135,19 +135,19 @@ pub fn act(app: &mut App, ctx: &Context, action: Action) {
         Probe::Learn if app.debug.learn.on => {}
         Probe::Learn => app.run(ctx, Cmd::Learn),
         // Started first, it is offered again where the program begins.
-        Probe::RunToNew if app.debug.view().is_none_or(|v| !v.alive()) => app.run(ctx, Cmd::DebugRun),
+        Probe::RunToNew if !app.debug.debugged() => app.run(ctx, Cmd::DebugRun),
         Probe::RunToNew => app.run(ctx, Cmd::RunToNew),
         Probe::CompareModule => app.run(ctx, Cmd::CompareModule),
         Probe::Input(r) => app.act(ctx, Action::Input(r)),
         Probe::LogBoth(va) => log_both(app, ctx, va),
         Probe::Record(va) => match live(app, va) {
             Some(va) => learn::record_at(app, va),
-            None => app.say(ctx, "Only a program that has stopped can be recorded", true),
+            None => app.say(ctx, if app.debug.looks() { NEEDS } else { "Only a program that has stopped can be recorded" }, true),
         },
         Probe::RunPast(va) => run_past(app, ctx, va),
         Probe::Skip(va) => match live(app, va) {
             Some(va) if app.debug.view().is_some_and(|v| v.ip() == Some(va)) => app.run(ctx, Cmd::Skip),
-            _ => app.say(ctx, "Only possible while the program has stopped right here", true),
+            _ => app.say(ctx, if app.debug.looks() { NEEDS } else { "Only possible while the program has stopped right here" }, true),
         },
     }
 }
@@ -162,7 +162,7 @@ fn live(app: &App, va: u64) -> Option<u64> {
 
 /// All that are set, or wait for the next program.
 fn breakpoints(app: &App) -> Vec<Breakpoint> {
-    match app.debug.view().filter(|v| v.alive()) {
+    match app.debug.view().filter(|v| v.debugged()) {
         Some(v) => v.breakpoints.iter().map(|b| b.spec.clone()).collect(),
         None => app.debug.breakpoints.clone(),
     }
@@ -177,6 +177,9 @@ fn add(app: &mut App, ctx: &Context, va: u64, make: impl FnOnce(Place) -> Breakp
         app.no_place(ctx);
         return false;
     };
+    if session::out_of_reach(app, [&b.place].into_iter()) {
+        return false;
+    }
     let alike = |o: &Breakpoint| (&o.place, o.trigger, o.enabled, o.once, o.then, &o.log) == (&b.place, b.trigger, b.enabled, b.once, b.then, &b.log);
     if !breakpoints(app).iter().any(alike)
         && let Some(c) = app.debug.add(b)

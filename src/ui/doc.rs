@@ -92,6 +92,8 @@ pub enum Action {
     /// Start debugging what the start dialog described.
     Launch(crate::dbg::Launch),
     Attach(u32),
+    /// Look at a running program without debugging it.
+    LookAt(u32),
     Debug(crate::dbg::Command),
     /// Show an address of the debugged program in its memory document. Without a program, an
     /// address of the open file.

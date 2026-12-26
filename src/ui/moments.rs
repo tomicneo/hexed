@@ -151,9 +151,10 @@ fn state_of(s: &Status) -> State {
 
 /// Once a frame, when all of it is drawn.
 pub fn look(app: &App, ctx: &Context) {
+    // What is only looked at has no moments of its own: nothing in the window moves because it runs.
     let view = app.debug.view();
     let doc = app.docs.get(app.active);
-    let (status, stop) = view.as_ref().filter(|_| app.debug.active()).map_or((None, 0), |v| (Some(v.status.clone()), v.stop));
+    let (status, stop) = view.as_ref().filter(|v| app.debug.active() && !v.looks).map_or((None, 0), |v| (Some(v.status.clone()), v.stop));
     let after = Snapshot {
         doc: doc.map(|d| d.id),
         // Memory of a program is read anew at every stop, which is not an edit.

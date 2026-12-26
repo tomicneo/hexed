@@ -231,6 +231,9 @@ impl App {
     }
 
     fn toast(&mut self, ctx: &Context, text: String, error: bool, offer: Option<chrome::Offer>) {
+        // Whoever says that the debugger is needed need not know how to get it.
+        let looked = self.debug.view().filter(|v| text == commands::NEEDS && v.alive() && v.looks);
+        let offer = offer.or_else(|| looked.map(|v| chrome::Offer { label: "Attach", actions: vec![Action::Attach(v.pid)] }));
         let at = ctx.input(|i| i.time);
         self.toasts.retain(|t| t.text != text);
         self.next_id += 1;
@@ -435,8 +438,12 @@ impl App {
             }
             Err(e) => {
                 moments::tell(ctx, moments::Moment::Fail);
-                let ours = self.debug.view().is_some_and(|v| v.alive() && v.modules.iter().any(|m| session::same_path(&m.path, &path)));
-                let why = if ours && e.kind() == io::ErrorKind::PermissionDenied { "the program being debugged runs from it. Stop that first, or save under another name".into() } else { plain(&e) };
+                let ours = self.debug.view().filter(|v| v.alive() && e.kind() == io::ErrorKind::PermissionDenied && v.modules.iter().any(|m| session::same_path(&m.path, &path)));
+                let why = match ours {
+                    Some(v) if v.looks => "the program that is looked at runs from it. End that first, or save under another name".into(),
+                    Some(_) => "the program being debugged runs from it. Stop that first, or save under another name".into(),
+                    None => plain(&e),
+                };
                 self.say(ctx, format!("Could not save: {why}"), true);
                 false
             }
@@ -570,7 +577,7 @@ impl App {
 
     /// Whether a command about the program can be used now, or why not.
     fn possible(&self, cmd: Cmd) -> Result<(), &'static str> {
-        commands::possible(cmd, &self.debug.look(), matches!(self.debug.state.origin, Some(debug::Origin::Attach(_))))
+        commands::possible(cmd, &self.debug.look(), self.debug.state.attached())
     }
 
     pub(super) fn shortcuts(&mut self, ctx: &Context, actions: &mut Vec<Action>) {
@@ -620,7 +627,7 @@ impl App {
                 return;
             }
             // Whoever holds a key down to step has nothing to learn while a step is still going on.
-            if !matches!(cmd, Cmd::StepInto | Cmd::StepOver | Cmd::StepOut) || self.debug.view().is_none_or(|v| !v.alive()) {
+            if !matches!(cmd, Cmd::StepInto | Cmd::StepOver | Cmd::StepOut) || !self.debug.debugged() {
                 self.say(ctx, why, true);
                 return;
             }
@@ -656,7 +663,7 @@ impl App {
             }
             Cmd::Palette => {
                 self.arrange(|p, app| app.palette.layouts = p.saved().map(String::from).collect());
-                self.palette.attached = matches!(self.debug.state.origin, Some(debug::Origin::Attach(_)));
+                self.palette.attached = self.debug.state.attached();
                 self.palette.show_mode(palette::Mode::Commands);
             }
             Cmd::Open => self.pick(ctx, Purpose::Open),
@@ -705,7 +712,7 @@ impl App {
             Cmd::StepOut => self.send(Command::StepOut),
             Cmd::DebugStop if self.debug.view().is_some_and(|v| v.alive()) => self.send(Command::Stop),
             // Nothing left to stop: put the controls away.
-            Cmd::DebugStop => (self.debug.session, self.debug.state.stand_in) = (None, None),
+            Cmd::DebugStop => (self.debug.session, self.debug.state.stand_in, self.debug.joining) = (None, None, None),
             Cmd::DebugRestart => {
                 match self.debug.again() {
                     Some(a) => self.act(ctx, a),
@@ -718,7 +725,9 @@ impl App {
                     None => self.say(ctx, "Pause the program first", true),
                 }
             }
-            Cmd::DebugRun if self.debug.view().is_some_and(|v| v.alive()) => self.send(Command::Continue),
+            Cmd::DebugRun if self.debug.debugged() => self.send(Command::Continue),
+            // It runs already. Another file can still be started, which ends the look.
+            Cmd::DebugRun if self.debug.look().looks_here(self.doc()) => self.say(ctx, commands::NEEDS, true),
             _ if self.docs.is_empty() => {}
             Cmd::Save | Cmd::SaveAs if self.docs[self.active].live.is_some() => {
                 self.say(ctx, "Edits here go straight into the program. To keep some memory, select it and save the selection", false);
@@ -938,6 +947,8 @@ impl App {
                 self.debug.session = Some(Session::launch(l, self.lowered(points), move || ctx.request_repaint()));
                 learn::started(self, &program);
             }
+            Action::LookAt(pid) => self.look_at_program(ctx, pid),
+            Action::Attach(pid) if self.attach_from_looking(ctx, pid) => {}
             Action::Attach(pid) => {
                 let ctx = ctx.clone();
                 self.new_program(&ctx);
@@ -1121,6 +1132,10 @@ impl eframe::App for App {
         self.carry_out(&ctx);
         if !self.flush_writes() {
             self.say(&ctx, "An earlier stop cannot be changed, so this is now again", true);
+        }
+        if let Some(why) = self.program.refused.take() {
+            self.say(&ctx, why, true);
+            ctx.request_repaint();
         }
         chrome::drop_overlay(&ctx);
         chrome::resize_edges(&ctx);

@@ -5,7 +5,7 @@ use super::{
     change,
     chrome::Offer,
     classes::{self, Home, commit::Touched},
-    commands::Cmd,
+    commands::{Cmd, NEEDS},
     debug::{self, Origin, Space},
     dialogs::Dialog,
     doc::{Action, Doc, Point},
@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     core::ask::{Ask, Func, Mistake, Named, Scope, Template, Value},
-    dbg::{Access, Breakpoint, Command, Entry, Launch, Lowered, Module, Place, Then, Trigger, View, What, moment::When},
+    dbg::{Access, Breakpoint, Command, Entry, Launch, Lowered, Module, Place, Session, Status, Then, Trigger, View, What, moment::When},
     re::{
         call::{self, Conv},
         disasm::Flow,
@@ -40,17 +40,35 @@ pub struct Program {
     shown: bool,
     /// Stop, thread and instruction that were followed last.
     seen: Option<(u64, u32, u64)>,
+    /// The debugger has just come to a program that was looked at, which nobody wants to be taken away from.
+    joined: bool,
     /// Document to return to when the program ends.
     home: Option<u64>,
     /// The user has changed the program, and whether that was said already.
     changed: (bool, bool),
     pub edits: change::Edits,
+    /// Why something that was asked for was not done. Said at the end of the frame, since not everybody who
+    /// sends a command can say anything.
+    pub(super) refused: Option<&'static str>,
     /// Commands sent to a stand-in for a session, for tests to look at.
     pub sent: Vec<Command>,
 }
 
+/// Why nothing can be changed in some programs that are looked at.
+pub(super) const READONLY: &str = "Windows does not let hexed write there";
+
 pub(super) fn same_path(a: &Path, b: &Path) -> bool {
     a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+}
+
+/// Whether nothing can stop at a place because its program is only looked at. The user hears so, and what is
+/// kept for later stays as it is.
+pub(super) fn out_of_reach<'a>(app: &mut App, mut places: impl Iterator<Item = &'a Place>) -> bool {
+    let no = app.debug.view().is_some_and(|v| places.any(|p| v.only_looks_at(p)));
+    if no {
+        app.program.refused = Some(NEEDS);
+    }
+    no
 }
 
 /// Commands about where the program stops, and how it goes on from there.
@@ -64,6 +82,9 @@ pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
                 return true;
             };
             let there = there(app, d, r);
+            if out_of_reach(app, [&place].into_iter()) {
+                return true;
+            }
             if there.is_empty() {
                 if trigger != Trigger::Execute {
                     if put(app, vec![Breakpoint { trigger, ..Breakpoint::at(place) }]) {
@@ -117,6 +138,9 @@ pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
             };
             // A large watch is several breakpoints.
             let mut all = there(app, d, r);
+            if out_of_reach(app, [&place].into_iter()) {
+                return true;
+            }
             if all.is_empty() {
                 all.push((None, Breakpoint { trigger, ..Breakpoint::at(place) }));
             }
@@ -134,6 +158,9 @@ pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
             let places: Vec<_> = refs.filter_map(|x| Some((place_at(d, &look, x.offset)?, Trigger::Execute))).collect();
             if places.is_empty() {
                 app.say(ctx, "Find the references to something first", true);
+                return true;
+            }
+            if out_of_reach(app, places.iter().map(|p| &p.0)) {
                 return true;
             }
             let n = plural(places.len() as u64, "place", "places");
@@ -160,8 +187,11 @@ pub fn act(app: &mut App, ctx: &Context, action: Action) {
             put(app, places.into_iter().map(|(place, trigger)| Breakpoint { trigger, then, ..Breakpoint::at(place) }).collect());
         }
         Action::SetPoint(id, b) => {
-            // Without a program they have no numbers.
-            let n = match app.debug.view().filter(|v| v.alive()).zip(id) {
+            if out_of_reach(app, [&b.place].into_iter()) {
+                return;
+            }
+            // Without a debugger they have no numbers.
+            let n = match app.debug.view().filter(|v| v.debugged()).zip(id) {
                 Some((v, id)) => v.breakpoints.iter().find(|x| x.id == id).map(|x| x.id as usize),
                 None => Set::of(app).find(&b).map(|x| x.0),
             };
@@ -297,7 +327,7 @@ struct Set {
 
 impl Set {
     fn of(app: &App) -> Self {
-        let view = app.debug.view().filter(|v| v.alive());
+        let view = app.debug.view().filter(|v| v.debugged());
         let all: Vec<_> = match &view {
             Some(v) => v.breakpoints.iter().filter(|b| !b.spec.quiet).map(|b| (b.id as usize, b.spec.clone())).collect(),
             None => app.debug.breakpoints.iter().cloned().enumerate().collect(),
@@ -329,16 +359,19 @@ pub(super) fn would_replace(app: &App, b: &Breakpoint) -> Option<(u32, Breakpoin
 
 /// Put another breakpoint in the place of the one with this number.
 pub(super) fn exchange(app: &mut App, n: usize, b: Breakpoint) {
-    if app.debug.view().is_some_and(|v| v.alive()) {
+    if app.debug.debugged() {
         app.send(Command::ChangeBreakpoint(n as u32, b));
     } else if let Some(x) = app.debug.breakpoints.get_mut(n) {
         *x = b;
     }
 }
 
-/// Set them all. `false`: protecting pages needs a yes first, or is not possible.
+/// Set them all. `false`: protecting pages needs a yes first, or is not possible, or the program is only looked at.
 pub(super) fn put(app: &mut App, points: Vec<Breakpoint>) -> bool {
-    let view = app.debug.view().filter(|v| v.alive());
+    if out_of_reach(app, points.iter().map(|b| &b.place)) {
+        return false;
+    }
+    let view = app.debug.view().filter(|v| v.debugged());
     let set = view.as_ref().map_or_else(|| app.debug.breakpoints.iter().filter(|b| b.enabled && b.trigger.slot().is_some()).count(), |v| v.breakpoints.iter().filter(|b| b.spec.enabled && b.spec.trigger.slot().is_some()).count());
     let mut free = 4usize.saturating_sub(set);
     let known = Set::of(app);
@@ -422,7 +455,7 @@ fn there(app: &App, d: &Doc, selected: Range<u64>) -> Vec<(Option<u32>, Breakpoi
         let n = if t.runs() { 1 } else { watched(t).unwrap_or(0) };
         t.runs() == code && a.is_some_and(|a| a < r.end && r.start < a + n)
     };
-    match app.debug.view().filter(|v| v.alive()) {
+    match app.debug.view().filter(|v| v.debugged()) {
         Some(v) => {
             let at = |b: &crate::dbg::Armed| b.address.and_then(|a| space.find(a, &v)).or_else(|| debug::address(space, &b.spec.place, Some(&v)));
             v.breakpoints.iter().filter(|b| !b.spec.quiet && hit(b.spec.trigger, at(b))).map(|b| (Some(b.id), b.spec.clone())).collect()
@@ -431,10 +464,14 @@ fn there(app: &App, d: &Doc, selected: Range<u64>) -> Vec<(Option<u32>, Breakpoi
     }
 }
 
-/// Take away what stops at a place for this reason. `false`: there was nothing. A large watch is
+/// Take away what stops at a place for this reason. `false`: there was nothing, or its program is only looked at,
+/// which `put` finds as well. A large watch is
 /// several breakpoints, which go together.
 pub(super) fn unset(app: &mut App, place: &Place, trigger: Trigger) -> bool {
-    let view = app.debug.view().filter(|v| v.alive());
+    if out_of_reach(app, [place].into_iter()) {
+        return false;
+    }
+    let view = app.debug.view().filter(|v| v.debugged());
     let spot = |p: &Place| match (view.as_ref().and_then(|v| v.address(p)), p) {
         (Some(a), _) => Some((String::new(), a)),
         (None, Place::Address(a)) => Some((String::new(), *a)),
@@ -952,12 +989,68 @@ impl App {
     pub(super) fn new_program(&mut self, ctx: &Context) {
         change::leave(self, ctx);
         self.put_away_memory();
+        self.debug.refused = None;
         self.program = Program { home: self.doc().map(|d| d.id), ..Default::default() };
+        self.forget_run();
+    }
+
+    /// What was told about the last program, or about this one before the debugger had it.
+    fn forget_run(&mut self) {
         self.debug.told.journal.started();
         self.debug.told.store.started();
         self.debug.past = Default::default();
         self.debug.learn.forget();
         self.debug.unpack.started(vec![]);
+    }
+
+    /// Look at a running program. It goes on and does not notice, and no breakpoint is set.
+    pub(super) fn look_at_program(&mut self, ctx: &Context, pid: u32) {
+        self.new_program(ctx);
+        self.debug.end();
+        self.debug.state.looks_at(pid);
+        let ctx = ctx.clone();
+        self.debug.session = Some(Session::look(pid, move || ctx.request_repaint()));
+    }
+
+    /// Attach to the program that is looked at. That goes on until the debugger is there, so that everything that
+    /// is open stays: its memory, objects of the classes, and the place that is shown. `false`: it is another one.
+    pub(super) fn attach_from_looking(&mut self, ctx: &Context, pid: u32) -> bool {
+        if !self.debug.view().is_some_and(|v| v.alive() && v.looks && v.pid == pid) {
+            return false;
+        }
+        if self.debug.joining.is_none() {
+            let ctx = ctx.clone();
+            self.debug.refused = None;
+            self.debug.joining = Some(Session::attach(pid, self.lowered(self.debug.breakpoints.clone()), move || ctx.request_repaint()));
+        }
+        true
+    }
+
+    /// Whether the debugger is there by now. If it cannot attach, the program is looked at as before.
+    fn join(&mut self, ctx: &Context) {
+        let Some(view) = self.debug.joining.as_ref().map(Session::view) else { return };
+        match &view.status {
+            Status::Starting => {}
+            Status::Failed(why) => {
+                self.debug.joining = None;
+                self.debug.refused = Some(why.clone());
+                self.say(ctx, format!("Could not attach. {why}"), true);
+            }
+            _ => {
+                // What was typed last is still for the one that looks.
+                self.flush_writes();
+                self.forget_run();
+                (self.program.joined, self.program.changed) = (true, (false, false));
+                self.debug.session = self.debug.joining.take();
+                self.debug.state.stand_in = None;
+                self.debug.state.origin = Some(Origin::Attach(view.pid));
+                self.debug.told.moment = None;
+                let memory = self.debug.memory();
+                if let Some((d, m)) = self.docs.iter_mut().find(|d| Some(d.id) == self.debug.memory_doc).zip(memory) {
+                    live::hand_over(d, m);
+                }
+            }
+        }
     }
 
     /// Start with what is open but not saved taken along.
@@ -1008,7 +1101,18 @@ impl App {
         Some(va..va + (r.end - r.start))
     }
 
-    pub(super) fn send(&mut self, c: Command) {
+    pub(super) fn send(&mut self, mut c: Command) {
+        if let Some(v) = self.debug.view().filter(|v| v.alive() && v.looks) {
+            match c {
+                // Whoever only looks at a program never ends it.
+                Command::Stop | Command::Detach => (c, self.debug.joining) = (Command::Detach, None),
+                Command::Write(..) if !v.readonly => {}
+                Command::Write(..) => return self.program.refused = Some(READONLY),
+                // Asked for by nobody.
+                Command::Learn(_) => return,
+                _ => return self.program.refused = Some(NEEDS),
+            }
+        }
         // While looking at an earlier stop, what moves the program or changes it only leads back.
         let harmless = matches!(c, Command::AddBreakpoint(_) | Command::RemoveBreakpoint(_) | Command::ChangeBreakpoint(..) | Command::Learn(_) | Command::Pause | Command::Stop | Command::Detach | Command::Hold(..));
         if self.debug.past.when != When::Now && !harmless {
@@ -1046,6 +1150,13 @@ impl App {
     /// Hand edits made in the memory document to the program. `false`: they were not, because an
     /// earlier stop was shown.
     pub(super) fn flush_writes(&mut self) -> bool {
+        if self.debug.view().is_some_and(|v| v.alive() && v.readonly) {
+            let doc = self.docs.iter_mut().find(|d| Some(d.id) == self.debug.memory_doc);
+            if doc.is_some_and(live::unwritten) {
+                self.program.refused = Some(READONLY);
+            }
+            return true;
+        }
         let memory = self.docs.iter_mut().find(|d| Some(d.id) == self.debug.memory_doc);
         let writes = memory.map(|d| live::writes(d, &mut self.program.edits)).unwrap_or_default();
         if self.debug.past.when != When::Now && !writes.is_empty() {
@@ -1075,8 +1186,16 @@ impl App {
 
     /// Bring every document in line with the program. Call once per frame.
     pub(super) fn follow_program(&mut self, ctx: &Context) {
+        self.join(ctx);
         let docs = &self.docs;
         self.debug.observe(ctx, &|modules, e| field(docs, modules, e));
+        for said in std::mem::take(&mut self.debug.remarks) {
+            self.say(ctx, said, true);
+            // What was typed there is not what the program has.
+            if let Some(d) = self.memory() {
+                live::reread(d);
+            }
+        }
         // Said once, at the moment of the change: what is learned from here on is not quite the program's own doing.
         if self.debug.learn.on && self.program.changed == (true, false) {
             self.program.changed.1 = true;
@@ -1101,7 +1220,7 @@ impl App {
                     if let Some(m) = &self.debug.told.moment {
                         live::show(d, m);
                     }
-                } else if !self.program.shown && v.stopped() && !v.regions.is_empty() {
+                } else if !self.program.shown && (v.stopped() || v.looks) && !v.regions.is_empty() {
                     self.show_memory(v, ctx);
                 }
                 let shown = self.debug.told.moment.as_ref().map(|m| m.view.clone()).filter(|_| v.stopped());
@@ -1144,7 +1263,7 @@ impl App {
     fn follow(&mut self, v: &View, ip: u64) {
         let now = (v.stop, v.thread, ip);
         let was = self.program.seen.replace(now);
-        if was == Some(now) {
+        if was == Some(now) || std::mem::take(&mut self.program.joined) {
             return;
         }
         let memory = self.debug.memory_doc;
@@ -1358,7 +1477,7 @@ impl App {
     /// Breakpoints to keep with the file `name`. Those in files that are not open go with
     /// the program that was started.
     pub(super) fn breakpoints_of(&self, d: &Doc) -> Vec<Breakpoint> {
-        let started = matches!(&self.debug.state.origin, Some(Origin::Launch(l)) if d.buffer.path.as_ref().is_some_and(|p| same_path(p, &l.program)));
+        let started = self.debug.state.launched().zip(d.buffer.path.as_ref()).is_some_and(|(l, p)| same_path(p, l));
         let elsewhere = |n: &str| !self.docs.iter().any(|d| d.buffer.path.is_some() && d.name.eq_ignore_ascii_case(n));
         let mine = |b: &&Breakpoint| match &b.place {
             Place::Module(n, _) | Place::Export(n, _) => n.eq_ignore_ascii_case(&d.name) || (started || b.line.is_some()) && elsewhere(n),

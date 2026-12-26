@@ -1,11 +1,15 @@
 //! Looking at real programs without debugging them.
 #![cfg(all(windows, target_arch = "x86_64"))]
 mod common;
+mod window;
 use common::*;
 use hexed::{
+    core::buffer::Buffer,
     dbg::{Breakpoint, Command as Do, RegionKind, Session, Status, View, What},
     re::image::Arch,
+    ui::{App, classes::Act, commands::Cmd, doc::Action},
 };
+use window::H;
 use std::{cell::RefCell, sync::{Arc, LazyLock}, time::{Duration, Instant}};
 
 static PROGRAMS: LazyLock<[Option<Fixture>; 2]> = LazyLock::new(|| [64, 32].map(|bits| build("look", bits)));
@@ -235,5 +239,107 @@ fn what_windows_refuses_is_said() {
         child.0.wait().unwrap();
         // It is over, although our handle keeps its number.
         assert_eq!(refused(child.0.id()), "This program is not running any more");
+    });
+}
+
+/// The whole window: a program is looked at, debugged from there, let go and looked at again. Whatever is open
+/// stays, and so do the breakpoints of the project.
+#[test]
+fn from_looking_to_debugging_nothing_is_lost() {
+    each(|f, ptr| {
+        let mut child = undebugged(f, "");
+        let pid = child.0.id();
+        let mut h = window::blank([1100.0, 860.0]);
+        h.state_mut().add(Buffer::open(&f.path).unwrap());
+        window::settle(&mut h, 10);
+        let point = Breakpoint { condition: "1 == 1".into(), ..Breakpoint::at(f.at("marker")) };
+        h.state_mut().debug.breakpoints = vec![point.clone()];
+        let ctx = h.ctx.clone();
+        let act = |h: &mut H, a: Action| h.state_mut().act(&ctx, a);
+        #[track_caller]
+        fn until(h: &mut H, what: &str, done: impl Fn(&App) -> bool) {
+            let start = Instant::now();
+            while !done(h.state()) || h.state().busy() {
+                assert!(start.elapsed() < Duration::from_secs(20), "never happened: {what}\n{:?} {:?}", h.state().debug.view().map(|v| v.status.clone()), h.state().messages());
+                std::thread::sleep(Duration::from_millis(5));
+                h.step();
+            }
+        }
+        let alone = |app: &App| app.debug.looks() && app.debug.memory_doc.is_some();
+        act(&mut h, Action::LookAt(pid));
+        until(&mut h, "it is looked at", alone);
+        let v = h.state().debug.view().unwrap();
+        let at = |name: &str| address(&v, &f.at(name));
+        let number = |h: &H, name: &str| {
+            let mut b = [0; 4];
+            assert_eq!(h.state().debug.memory().unwrap().read(at(name), &mut b), 4);
+            i32::from_le_bytes(b)
+        };
+        let marker = |h: &H| {
+            let mut b = [0; 16];
+            h.state().debug.memory().unwrap().read(at("marker"), &mut b);
+            b
+        };
+        let untouched = marker(&h);
+
+        // A class, an object of it, and a place in its memory. All three are the user's.
+        act(&mut h, Action::Class(Act::Append { doc: None, text: "struct Counts {\n    long beats;\n    long question;\n};".into() }));
+        act(&mut h, Action::Class(Act::Open { at: format!("{:X}", at("beats")), ty: "Counts".into() }));
+        act(&mut h, Action::GotoAddress(at("beats")));
+        until(&mut h, "the types are known", |_| true);
+        let open = |h: &H| {
+            let a = h.state();
+            let d = a.docs.iter().find(|d| Some(d.id) == a.debug.memory_doc).expect("its memory");
+            let file = &a.docs[0].project;
+            (d.id, d.va(d.view.cursor), a.active, file.source.clone(), file.objects.clone(), d.know.types.get("Counts").is_some())
+        };
+        let before = open(&h);
+        assert!(before.1 == Some(at("beats")) && before.3.contains("Counts") && !before.4.is_empty() && before.5, "{before:?}");
+        // What is typed goes into it, and it answers.
+        let i = h.state().active;
+        let d = &mut h.state_mut().docs[i];
+        let to = d.live.as_ref().unwrap().layout.offset(at("question")).unwrap();
+        d.buffer.replace(to, 1, &[21], false);
+        let start = Instant::now();
+        while number(&h, "answer") != 42 {
+            assert!(start.elapsed() < Duration::from_secs(20), "it never got the number: {:?}", h.state().messages());
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+        act(&mut h, Action::Debug(Do::AddBreakpoint(Breakpoint::at(f.at("marker")))));
+        h.step();
+        assert_eq!((marker(&h), number(&h, "noticed"), &h.state().debug.breakpoints[..]), (untouched, 0, &[point.clone()][..]));
+
+        // Now it is debugged. It comes to a stop, and has the breakpoints that waited.
+        act(&mut h, Action::Attach(pid));
+        assert!(h.state().debug.looks(), "it is looked at until the debugger is there");
+        until(&mut h, "it is debugged", |a| a.debug.view().is_some_and(|v| v.stopped() && !v.looks));
+        for _ in 0..10 {
+            h.step();
+        }
+        assert_eq!(open(&h), before, "with pointers of {ptr} bytes");
+        let v = h.state().debug.view().unwrap();
+        let there: Vec<_> = v.breakpoints.iter().filter(|b| !b.spec.quiet).map(|b| (b.spec.place.clone(), b.spec.condition.clone(), b.address)).collect();
+        assert_eq!(there, [(f.at("marker"), "1 == 1".to_string(), Some(at("marker")))]);
+        assert!(number(&h, "beats") > 0, "its memory is read through the debugger");
+        h.state_mut().run(&ctx, Cmd::DebugDetach);
+        until(&mut h, "it is let go", |a| a.debug.view().is_none_or(|v| !v.alive()));
+        assert!(child.0.try_wait().unwrap().is_none());
+
+        // Looked at again, and hexed is closed: it runs on, with the code it had.
+        act(&mut h, Action::LookAt(pid));
+        until(&mut h, "it is looked at again", alone);
+        assert_eq!(marker(&h), untouched);
+        let same: Vec<_> = h.state().debug.breakpoints.iter().map(|b| (&b.place, &b.condition)).collect();
+        assert_eq!(same, [(&point.place, &point.condition)]);
+        drop(h);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(child.0.try_wait().unwrap().is_none(), "it ended with hexed");
+        let l = Look::at(pid);
+        let v = l.running();
+        let beats = l.number(address(&v, &f.at("beats")));
+        l.until("it goes on", |_| l.number(address(&v, &f.at("beats"))) > beats + 5);
+        l.write(address(&v, &f.at("go_on")), 1);
+        assert_eq!(child.0.wait().unwrap().code(), Some(8));
     });
 }

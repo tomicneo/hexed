@@ -251,7 +251,7 @@ fn leave(app: &mut App, stop: u64, ranges: Vec<Range<u64>>) {
 
 /// Second half of `go_on` and of `run_to`.
 pub(super) fn poll(app: &mut App) {
-    let view = app.debug.view().filter(|v| v.alive());
+    let view = app.debug.view().filter(|v| v.debugged());
     if let Some(((stop, to), v)) = app.source.sought.take().zip(view) {
         if !v.stopped() || v.stop == stop {
             app.source.sought = Some((stop, to));
@@ -263,7 +263,7 @@ pub(super) fn poll(app: &mut App) {
         }
     }
     let Some((stop, ranges)) = app.source.resume.take() else { return };
-    let Some(v) = app.debug.view().filter(|v| v.alive()) else { return };
+    let Some(v) = app.debug.view().filter(|v| v.debugged()) else { return };
     if !v.stopped() || v.stop == stop {
         app.source.resume = Some((stop, ranges));
         return;

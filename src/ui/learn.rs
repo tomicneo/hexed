@@ -1,7 +1,7 @@
 //! Learning while the program runs: what to mark, and the rounds that tell one run from another.
 use super::{
     app::App,
-    commands::Cmd,
+    commands::{Cmd, NEEDS},
     debug::{self, Origin, Space},
     doc::{Action, Doc},
     panels::Panel,
@@ -122,7 +122,7 @@ pub fn set_naming(ctx: &Context, name: Option<Naming>) {
 /// Called for every frame, once the program has been looked at. What turns up while it runs, such as
 /// the first call of a function or a module that has just loaded, reaches the engine from here.
 pub fn tick(app: &mut App, ctx: &Context) {
-    let Some(v) = app.debug.view().filter(|v| v.alive()) else {
+    let Some(v) = app.debug.view().filter(|v| v.debugged()) else {
         *app.debug.learn.next.get_mut().unwrap() = None;
         // What runs first can only be learned if the engine hears of it before the program begins.
         let soon: Vec<u64> = app.docs.iter().filter(|d| d.project.learn && d.live.is_none()).map(|d| d.id).collect();
@@ -221,7 +221,7 @@ fn begin(app: &mut App, name: Option<String>) {
         None if app.debug.learn.name.is_empty() => app.debug.learn.name = "First round".into(),
         None => {}
     }
-    if let Some(v) = app.debug.view().filter(|v| v.alive()) {
+    if let Some(v) = app.debug.view().filter(|v| v.debugged()) {
         under_way(app, &v);
     }
     let State { on, round, told, .. } = &app.debug.learn;
@@ -497,7 +497,7 @@ enum Home {
 }
 
 fn parts(app: &App) -> Vec<Part> {
-    let view = app.debug.view().filter(|v| v.alive());
+    let view = app.debug.view().filter(|v| v.debugged());
     let cursor = view.as_ref().and_then(|v| under_cursor(app, v));
     let active = app.docs.get(app.active).map(|d| d.id);
     let part = |(d, space): (&Doc, Space)| {
@@ -558,11 +558,13 @@ fn what(round: u32, parts: &[Part]) -> Learn {
 
 pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
     match cmd {
+        // It takes marks in the code, and nobody who only looks sets any.
+        Cmd::Learn | Cmd::NewRound if app.debug.looks() => app.say(ctx, NEEDS, true),
         Cmd::Learn => {
             app.debug.learn.on ^= true;
             let on = app.debug.learn.on;
             // Remembered for the program, or for the open file when none runs.
-            let running = app.debug.view().filter(|v| v.alive()).map(|v| v.program.clone());
+            let running = app.debug.view().filter(|v| v.debugged()).map(|v| v.program.clone());
             let alive = running.is_some();
             if let Some(p) = running.or_else(|| app.doc()?.buffer.path.clone()) {
                 app.edit_file(ctx, &p, |p| p.learn = on);
@@ -574,7 +576,7 @@ pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
             }
         }
         Cmd::NewRound => {
-            if !app.debug.learn.on || !app.debug.view().is_some_and(|v| v.alive()) {
+            if !app.debug.learn.on || !app.debug.debugged() {
                 app.say(ctx, "Rounds are for a program that is being learned from. Turn on Learn while it runs first", true);
                 return true;
             }
@@ -603,7 +605,7 @@ pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
             app.debug.learn.told = None;
             app.say(ctx, "Forgot what was seen of this file", false);
             // Marks that have gone off are put there again only for another round.
-            if app.debug.learn.on && app.debug.view().is_some_and(|v| v.alive()) {
+            if app.debug.learn.on && app.debug.debugged() {
                 begin(app, Some(format!("Round {}", app.debug.learn.round + 2)));
             }
         }

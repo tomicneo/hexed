@@ -15,6 +15,8 @@ pub enum Scene {
     /// `image` is the format and architecture of an executable.
     File { image: Option<(&'static str, Arch)>, size: u64, edited: bool, name: Option<String> },
     Debugging { arch: Arch, now: &'static str, name: Option<String> },
+    /// A program that runs and is not debugged.
+    Looking { arch: Arch, name: Option<String> },
     Comparing { names: Option<(String, String)> },
 }
 
@@ -37,6 +39,7 @@ pub fn describe(scene: &Scene) -> Activity {
             (format!("{doing} {what}"), format!("{format}{}", size(*n)))
         }
         Scene::Debugging { arch, now, name } => (format!("Debugging {}", name.clone().unwrap_or_else(|| kind(*arch, "program"))), now.to_string()),
+        Scene::Looking { arch, name } => (format!("Looking at {}", name.clone().unwrap_or_else(|| kind(*arch, "program"))), "Running".into()),
         Scene::Comparing { names } => ("Comparing two files".into(), names.as_ref().map_or(String::new(), |(a, b)| format!("{a} and {b}"))),
     };
     Activity { details, state }
@@ -48,6 +51,9 @@ impl App {
         let name = |p: &Path| p.file_name().filter(|_| self.settings.discord_names).map(|n| n.to_string_lossy().into_owned());
         let of = |i: usize| self.docs[i].buffer.path.as_deref().and_then(name);
         if let Some(v) = self.debug.view().filter(|v| v.alive()) {
+            if v.looks {
+                return Scene::Looking { arch: v.arch, name: name(&v.program) };
+            }
             let now = match v.status {
                 Status::Running => "Running",
                 Status::Stopped(_) => "Stopped",
@@ -97,6 +103,7 @@ mod tests {
         is(file(None, true), "Editing a file", "1.2 MB");
         is(Scene::Debugging { arch: Arch::X64, now: "Running", name: None }, "Debugging an x64 program", "Running");
         is(Scene::Debugging { arch: Arch::X86, now: "Stopped", name: None }, "Debugging an x86 program", "Stopped");
+        is(Scene::Looking { arch: Arch::X64, name: None }, "Looking at an x64 program", "Running");
         is(Scene::Comparing { names: None }, "Comparing two files", "");
     }
 

@@ -19,6 +19,7 @@ use crate::{
         app::{self, App},
         debug::{self, Space},
         doc::{Action, Doc},
+        session,
         widgets::plural,
     },
 };
@@ -89,7 +90,7 @@ struct Change {
 }
 
 pub(super) fn all(app: &App) -> Vec<Point> {
-    match app.debug.view().filter(|v| v.alive()) {
+    match app.debug.view().filter(|v| v.debugged()) {
         Some(v) => v.breakpoints.iter().map(|b| Point { id: Some(b.id), spec: b.spec.clone() }).collect(),
         None => app.debug.breakpoints.iter().map(|b| Point { id: None, spec: b.clone() }).collect(),
     }
@@ -140,6 +141,11 @@ pub(super) fn toggle_plain(app: &mut App, ctx: &Context, p: &Plain, line: u32) {
 }
 
 fn set(app: &mut App, ctx: &Context, kept: Kept, here: Option<&Path>, places: Vec<Place>) {
+    // Nobody knows whose a line is that no PDB names. It may well be that of the program.
+    let unknown = Place::Path(String::new());
+    if session::out_of_reach(app, places.iter().chain(places.is_empty().then_some(&unknown))) {
+        return;
+    }
     let there: Vec<Point> = all(app).into_iter().filter(|p| p.spec.trigger.runs() && (places.contains(&p.spec.place) || p.spec.line.as_ref().is_some_and(|l| l.line == kept.line && of_file(l, &kept.path, here)))).collect();
     let asked = app.source.checks.reach.len();
     app.source.checks.reach.retain(|r| (&r.0.path, r.0.line) != (&kept.path, kept.line));
@@ -192,7 +198,7 @@ fn of_file(l: &Kept, path: &str, here: Option<&Path>) -> bool {
 
 /// The breakpoints of a file by line, each with its place and how it does.
 pub(super) fn on_lines(app: &App, path: &str, here: Option<&Path>) -> Vec<(u32, Place, Dot)> {
-    let view = app.debug.view().filter(|v| v.alive());
+    let view = app.debug.view().filter(|v| v.debugged());
     let one = |b: &Breakpoint, address: Option<u64>, error: &str| {
         let l = b.line.as_ref().filter(|l| b.trigger.runs() && of_file(l, path, here))?;
         let why = match &b.place {
@@ -252,7 +258,7 @@ fn asks(b: &Breakpoint) -> bool {
 /// questions of breakpoints again. Those of a library are the first that are understood late.
 fn ask_again(app: &mut App) {
     let now: Vec<_> = app.docs.iter().map(|d| (d.id, d.lines.version, d.revision)).collect();
-    let Some(view) = app.debug.view().filter(|v| v.alive() && app.source.checks.asked != now) else { return };
+    let Some(view) = app.debug.view().filter(|v| v.debugged() && app.source.checks.asked != now) else { return };
     let mut late = false;
     for b in view.breakpoints.iter().filter(|b| asks(&b.spec)) {
         if let Place::Module(m, _) = &b.spec.place && app.docs.iter().any(|d| d.lines.opening(m)) {
@@ -300,7 +306,8 @@ pub(super) fn poll(app: &mut App, ctx: &Context) {
             apply(app, c);
         }
     }
-    if checks.job.is_none() {
+    // Nor does looking at a program change anything about them, whatever build it is.
+    if checks.job.is_none() && !app.debug.looks() {
         let fresh = |m: &known::Module| m.open().is_some() && !m.checked;
         let mut look = vec![];
         let mut names = vec![];
@@ -486,7 +493,8 @@ pub(super) fn hold_back(app: &mut App, ctx: &Context, start: &Action) -> bool {
     if look.is_empty() && main.is_none() {
         return false;
     }
-    if app.debug.view().is_some_and(|v| v.alive()) {
+    // One that is only looked at stays until the debugger is there.
+    if app.debug.debugged() {
         // As with every other start, the last program ends here.
         app.debug.session = None;
     }

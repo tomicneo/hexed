@@ -42,6 +42,8 @@ pub struct Live {
     memory: SharedMemory,
     pub layout: Arc<Layout>,
     regions: Arc<[Region]>,
+    /// That were loaded when the memory was laid out, for a program that is only looked at.
+    modules: Arc<[Module]>,
     /// Document offsets that differ from the previous stop, sorted.
     pub changed: Vec<Range<u64>>,
     stop: u64,
@@ -102,6 +104,7 @@ pub fn open(id: u64, view: &View, memory: SharedMemory, options: Options, chosen
         memory,
         layout,
         regions: view.regions.clone(),
+        modules: view.modules.clone(),
         changed: vec![],
         stop: view.stop,
         when: When::Now,
@@ -333,6 +336,12 @@ pub fn update(doc: &mut Doc, view: &View, of: Projects, ctx: &Context) {
         back(doc);
         refresh(doc, &view.regions);
         doc.live.as_mut().unwrap().fitted = false;
+    } else if view.looks && !view.modules.is_empty() && l.modules != view.modules {
+        // In a busy program some memory comes and goes every second. Only another module is worth laying it all out
+        // again. What else is new is taken in once somebody wants to go there, see `grow`.
+        l.modules = view.modules.clone();
+        refresh(doc, &view.regions);
+        doc.live.as_mut().unwrap().fitted = false;
     }
     let l = doc.live.as_mut().unwrap();
     if !std::mem::replace(&mut l.fitted, true) {
@@ -343,11 +352,11 @@ pub fn update(doc: &mut Doc, view: &View, of: Projects, ctx: &Context) {
     describe(doc, view, of, ctx);
 }
 
-/// See whether the program itself is still what its file says: at the first stop, and again when it
+/// See whether the program itself is still what its file says: at the first stop or the first look, and again when it
 /// has made new code. Not for the libraries, whose memory is large and hardly ever changed.
 fn compare(doc: &mut Doc, view: &View, ctx: &Context) {
     let l = doc.live.as_mut().unwrap();
-    let Some(m) = view.main().filter(|_| view.stopped() && l.comparing.is_none()) else { return };
+    let Some(m) = view.main().filter(|_| (view.stopped() || view.looks) && l.comparing.is_none()) else { return };
     let Some(Some(f)) = l.known.get(&m.path) else { return };
     if l.differs.as_ref().is_some_and(|d| d.0 == m.base) {
         return;
@@ -401,9 +410,34 @@ fn put(doc: &mut Doc, mut buffer: Buffer) -> Buffer {
 /// Take in what memory there is right now. A program that runs has got more since it stood, but only a
 /// stop tells what that is used for.
 pub fn grow(doc: &mut Doc, view: &View) {
-    let Some(map) = doc.live.as_ref().filter(|l| l.when == When::Now).and_then(|l| l.memory.map()) else { return };
+    let now = doc.live.as_ref().filter(|l| l.when == When::Now);
+    let Some(map) = now.and_then(|l| l.memory.map().or_else(|| view.looks.then(|| view.regions.to_vec()))) else { return };
     let kind = |va: u64| view.regions.get(view.regions.partition_point(|r| r.range.end <= va)).filter(|r| r.range.contains(&va)).map(|r| r.kind);
     refresh(doc, &map.into_iter().map(|r| Region { kind: kind(r.range.start).unwrap_or(r.kind), ..r }).collect());
+}
+
+/// The debugger has the program now, so its memory is read through that. What is shown stays where it is.
+pub fn hand_over(doc: &mut Doc, memory: SharedMemory) {
+    if let Some(l) = &mut doc.live {
+        l.memory = memory;
+        reread(doc);
+    }
+}
+
+/// Show what the program has now, whatever was typed. That is no change the program made.
+pub fn reread(doc: &mut Doc) {
+    let Some(regions) = doc.live.as_ref().map(|l| l.regions.clone()) else { return };
+    refresh(doc, &regions);
+    doc.live.as_mut().unwrap().changed.clear();
+}
+
+/// Whether something was typed that cannot be written. The bytes of the program are shown again instead.
+pub fn unwritten(doc: &mut Doc) -> bool {
+    let typed = doc.live.as_ref().is_some_and(|l| l.sent != doc.buffer.generation);
+    if typed {
+        reread(doc);
+    }
+    typed
 }
 
 /// Take in the memory after another stop, with the view staying on its addresses.

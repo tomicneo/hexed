@@ -278,6 +278,10 @@ pub fn needs_program(cmd: Cmd) -> bool {
     )
 }
 
+/// Why something cannot be done to a program that is only looked at. Whoever says it as a message offers to
+/// attach with it, see `App::toast`.
+pub const NEEDS: &str = "This needs the debugger. Attach to it first";
+
 /// Whether a command can be used now, or why not.
 pub fn possible(cmd: Cmd, look: &Look, attached: bool) -> Result<(), &'static str> {
     use Cmd::*;
@@ -288,8 +292,11 @@ pub fn possible(cmd: Cmd, look: &Look, attached: bool) -> Result<(), &'static st
     match cmd {
         // Once it has ended, this puts the controls away.
         DebugStop => Ok(()),
+        // These only read, and that works without the debugger as well.
+        CompareModule | ModuleAsFile => Ok(()),
+        _ if v.looks && v.alive() => debug::allowed(cmd, v, attached, When::Now),
         // These work with what is known already.
-        ShowNext | LookBack | LookAhead | WhereFrom | ThisIsInput | CompareModule | ModuleAsFile => Ok(()),
+        ShowNext | LookBack | LookAhead | WhereFrom | ThisIsInput => Ok(()),
         FlipBranch | Skip | RunOut | RunToNew if look.moment.is_some_and(|m| m.when != When::Now) => Err("Back to now first"),
         _ => debug::allowed(cmd, v, attached, look.moment.map_or(When::Now, |m| m.when)),
     }

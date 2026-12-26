@@ -178,6 +178,8 @@ impl Mark {
         }
         match &self.view {
             None => true,
+            // The debugger has come to a program that was looked at.
+            Some(was) if self.fresh && was.looks && !now.looks => true,
             Some(was) if self.fresh => !Arc::ptr_eq(was, &now) && (was.pid != now.pid || matches!(now.status, Status::Failed(_))),
             Some(was) => now.stop > was.stop || !now.alive() || now.pid != was.pid,
         }
@@ -203,6 +205,10 @@ fn stop(mark: Mark, time: Duration) -> Next {
         }
         if let Some(why) = mark.refused(app) {
             return Some(Answer::error(why));
+        }
+        // It is looked at as before.
+        if let Some(why) = app.debug.refused.take_if(|_| mark.fresh) {
+            return Some(Answer::error(format!("Could not attach. {why}")));
         }
         if start.elapsed() > time {
             let running = app.debug.view().is_some_and(|v| v.alive());
@@ -368,6 +374,7 @@ fn set_breakpoint(app: &App, a: &Args) -> Result<Deed, String> {
         log: log.filter(|l| !l.trim().eq_ignore_ascii_case("auto")).unwrap_or_default().into(),
         ..Breakpoint::at(place)
     };
+    looks::reachable(app, &b.place)?;
     check(app, &b, own?)?;
     // That of the user would be gone, with its condition and its text.
     if let Some((n, old)) = session::would_replace(app, &b) {
@@ -440,7 +447,7 @@ fn numbered(app: &App, a: &Args) -> Result<(u32, Breakpoint), String> {
 // ---------------------------------------------------------------- Starting
 
 fn starts(app: &App, title: String, action: Action, time: Duration) -> Deed {
-    let ends = app.debug.view().filter(|v| v.alive()).and_then(|v| v.program.file_name().map(|n| clean(&n.to_string_lossy())));
+    let ends = app.debug.view().filter(|v| v.debugged()).and_then(|v| v.program.file_name().map(|n| clean(&n.to_string_lossy())));
     let d = Deed::new(title, move |app, ctx| {
         let mark = Mark { fresh: true, ..Mark::of(app) };
         app.act(ctx, action);
@@ -1303,7 +1310,7 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
             looks(title, Box::new(move |app| read_class(app, &class, at.as_deref(), skip)))
         }
         "wait_for_stop" => {
-            alive(app)?;
+            debugged(app)?;
             let time = a.time();
             Ok(Deed::new("Wait for the program to stop", move |app, _| {
                 if app.debug.view().is_some_and(|v| v.stopped()) {
@@ -1471,6 +1478,7 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
         "set_breakpoint" => set_breakpoint(app, &a),
         "change_breakpoint" => {
             let (n, old) = numbered(app, &a)?;
+            looks::reachable(app, &old.place)?;
             let mut b = old.clone();
             b.enabled = a.flag("enabled").unwrap_or(b.enabled);
             b.condition = a.text("condition").map_or(b.condition, |c| c.trim().into());
@@ -1481,8 +1489,8 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
             let deed = {
                 let b = b.clone();
                 Deed::new(format!("Change breakpoint {n} at {}", placed(app, &old.place)), move |app, _| {
-                    let alive = app.debug.view().is_some_and(|v| v.alive());
-                    session::exchange(app, if alive { n as usize } else { n as usize - 1 }, b.clone());
+                    let armed = app.debug.debugged();
+                    session::exchange(app, if armed { n as usize } else { n as usize - 1 }, b.clone());
                     let same = move |app: &App| points(app).into_iter().find(|p| p.0 == n).filter(|p| p.1.enabled == b.enabled && p.1.condition == b.condition);
                     let done = same.clone();
                     until(move |app| done(app).is_some(), move |app| same(app).map(|(n, x, a)| point(app, n, &x, a.as_ref())).ok_or("It was not changed".into()))
@@ -1493,9 +1501,10 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
         }
         "remove_breakpoint" => {
             let (n, b) = numbered(app, &a)?;
+            looks::reachable(app, &b.place)?;
             let (when, log) = (whole(&b.condition), whole(&b.log));
             let deed = Deed::now(format!("Remove breakpoint {n} at {}", placed(app, &b.place)), move |app, _| {
-                if app.debug.view().is_some_and(|v| v.alive()) {
+                if app.debug.debugged() {
                     app.send(Command::RemoveBreakpoint(n));
                 } else if app.debug.breakpoints.get(n as usize - 1) == Some(&b) {
                     app.debug.breakpoints.remove(n as usize - 1);
@@ -1514,7 +1523,7 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
             Ok(if pass { d.line("Also", "gives the exception to the program") } else { d })
         }
         "pause" => {
-            if alive(app)?.stopped() {
+            if debugged(app)?.stopped() {
                 return Err("The program is stopped already".into());
             }
             Ok(runs("Pause the program", Duration::from_secs(5), || Command::Pause))
@@ -1551,7 +1560,7 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
         }
         "select_thread" => {
             let n = a.number("thread").unwrap_or_default() as u32;
-            let v = alive(app)?;
+            let v = debugged(app)?;
             v.threads.iter().find(|t| t.id == n).ok_or(format!("There is no thread {n}. `threads` lists them"))?;
             Ok(Deed::new(format!("Select thread {n}"), move |app, _| {
                 app.send(Command::SelectThread(n));
@@ -1577,7 +1586,9 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
             .change("Value", format!("{old:X}{}", meaning(app, old as u64)), format!("{new:X}{}", meaning(app, new as u64))))
         }
         "write_memory" => {
-            alive(app)?;
+            if alive(app)?.readonly {
+                return Err("Windows does not let hexed write to this program".into());
+            }
             let s = spot(app, a.text("at"))?;
             let va = s.va.ok_or("This place has no address in the program")?;
             let m = app.debug.memory().ok_or("The memory of the program cannot be read")?;
@@ -1700,7 +1711,10 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
             let v = alive(app)?;
             let name = v.program.file_name().map_or("the program".into(), |n| clean(&n.to_string_lossy()));
             let end = tool.name == "stop_program";
-            Ok(Deed::new(if end { format!("End {name}") } else { format!("Let {name} go") }, move |app, _| {
+            if end && v.looks {
+                return Err("The program is only looked at, and hexed does not end what it has not got. `detach` stops looking".into());
+            }
+            Ok(Deed::new(if end { format!("End {name}") } else if v.looks { format!("Stop looking at {name}") } else { format!("Let {name} go") }, move |app, _| {
                 app.send(if end { Command::Stop } else { Command::Detach });
                 until(|app| app.debug.view().is_none_or(|v| !v.alive()), |app| Ok(situation(app, false)))
             }))

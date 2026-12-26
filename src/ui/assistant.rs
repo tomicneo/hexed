@@ -17,7 +17,7 @@ pub use setup::{Setup, show as setup};
 
 use super::{
     app::App,
-    commands::Cmd,
+    commands::{Cmd, NEEDS},
     doc::Action,
     panes::View,
 };
@@ -252,7 +252,7 @@ fn about(app: &App) -> String {
         all.push(places::called(app, &s));
     }
     if let Some(v) = app.debug.view().filter(|v| v.alive()) {
-        all.push(if v.stopped() { "stopped program".into() } else { "running program".into() });
+        all.push(if v.stopped() { "stopped program" } else if v.looks { "program that is looked at" } else { "running program" }.into());
     }
     all.join(", ")
 }
@@ -579,6 +579,7 @@ pub fn possible(app: &App, cmd: Cmd) -> Result<(), &'static str> {
         Cmd::Assistant | Cmd::Explain | Cmd::WhyStopped if app.docs.is_empty() => Err("Open a file first"),
         Cmd::Explain if app.doc().is_none_or(|d| d.is_empty()) => Err("There is nothing here to explain"),
         Cmd::AllowOnce | Cmd::Deny if app.assistant.question().is_none() => Err("The assistant asks nothing"),
+        Cmd::WhyStopped if app.debug.looks() => Err(NEEDS),
         Cmd::WhyStopped if app.debug.view().is_none_or(|v| v.alive() && !v.stopped()) => Err("The program is not stopped"),
         _ => Ok(()),
     }

@@ -442,8 +442,18 @@ impl View {
     pub fn alive(&self) -> bool {
         matches!(self.status, Status::Starting | Status::Running | Status::Stopped(_))
     }
+    /// Whether the debugger has it: it is there, and not only looked at.
+    pub fn debugged(&self) -> bool {
+        self.alive() && !self.looks
+    }
     pub fn stopped(&self) -> bool {
         matches!(self.status, Status::Stopped(_))
+    }
+    /// Whether nothing can stop at a place, because the program it is in is only looked at. What names no file
+    /// can only be about the program that runs.
+    pub fn only_looks_at(&self, place: &Place) -> bool {
+        let loaded = |n: &str| self.modules.iter().any(|m| m.name.eq_ignore_ascii_case(n));
+        self.looks && self.alive() && !matches!(place, Place::Module(n, _) | Place::Export(n, _) if !loaded(n))
     }
     pub fn register(&self, name: &str) -> Option<u64> {
         self.registers.iter().find(|r| r.name.eq_ignore_ascii_case(name)).map(|r| r.value as u64)

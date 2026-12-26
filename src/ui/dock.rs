@@ -258,7 +258,7 @@ pub fn inspector(ui: &mut Ui, doc: &mut Doc, look: &Look, actions: &mut Vec<Acti
 
 /// What the program was asked for last is still true of the last stop, but no longer of the program.
 fn stale(ui: &mut Ui, look: &Look) {
-    if look.phase == Phase::Running && look.moment.is_some() {
+    if look.phase == Phase::Running && look.moment.is_some() && !look.looks() {
         ui.multiply_opacity(0.6);
     }
 }
@@ -326,7 +326,7 @@ fn operand_row(ui: &mut Ui, doc: &Doc, look: &Look, i: &Insn, n: usize, o: Optio
     }
     let resp = if to.is_some() { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
     let mut lines = if near(&resp) { card::of(&ev, i, Some(n)) } else { vec![] };
-    if look.phase == Phase::Running && ev.moment.is_some() && let Some(l) = lines.first_mut() {
+    if look.phase == Phase::Running && !look.looks() && ev.moment.is_some() && let Some(l) = lines.first_mut() {
         l.push(Word::new(", a moment ago", Tone::Quiet));
     }
     beside(ui, &doc.rows.calm, &resp, &lines, actions);

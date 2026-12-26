@@ -366,6 +366,11 @@ pub mod game {
     /// A program that stands in `hurt`, with eight players of 48 bytes. The memory is opened as when a
     /// program stops for the first time.
     pub fn program() -> (H, Arc<Fake>) {
+        with(|_| {})
+    }
+
+    /// The same with something else about it from the start.
+    pub fn with(change: impl FnOnce(&mut State)) -> (H, Arc<Fake>) {
         let mut code = vec![0xCC; 0x1000];
         code[..18].copy_from_slice(&HURT);
         // push rbx; mov rbx,rcx; movzx edx,word [rbx+1C]; call hurt; mov rax,[rbx+20]; pop rbx; ret
@@ -387,7 +392,7 @@ pub mod game {
             .map(|n| Register { name: n, group: Group::General, value: if n == "rcx" { HEAP as u128 + 0x100 } else { 0 }, size: 8, changed: false })
             .into();
         registers.push(Register { name: "rip", group: Group::General, value: CODE as u128, size: 8, changed: true });
-        let view = State {
+        let mut view = State {
             revision: 1,
             stop: 1,
             status: Status::Stopped(Reason::Step),
@@ -401,6 +406,7 @@ pub mod game {
             regions: vec![region(CODE, 0x1000, RegionKind::Image, false, true), region(DATA, 0x1000, RegionKind::Image, true, false), region(HEAP, 0x4000, RegionKind::Heap, true, false)].into(),
             ..Default::default()
         };
+        change(&mut view);
         let mut h = blank([1100.0, 860.0]);
         h.state_mut().panes.edit(|l| {
             l.show(View::Search);

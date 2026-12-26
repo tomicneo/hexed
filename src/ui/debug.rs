@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     dbg::{
-        Batch, Breakpoint, Command, Entry, Launch, Module, Place, Session, SharedMemory, Status, Then, Trigger, View,
+        Batch, Breakpoint, Command, Entry, Launch, Module, Place, Session, SharedMemory, Status, Then, Trigger, View, What,
         journal::{self, Journal},
         moment::{Moment, When},
         recording::Recording,
@@ -27,7 +27,7 @@ use crate::{
     },
 };
 use eframe::egui::{Context, Id};
-use std::{path::PathBuf, sync::Arc};
+use std::{path::{Path, PathBuf}, sync::Arc};
 
 mod bar;
 pub mod kept;
@@ -58,7 +58,16 @@ pub enum Start {
 pub struct Debugger {
     pub session: Option<Session>,
     pub start: Option<Start>,
-    /// Kept between runs. While a session is alive its `View::breakpoints` are the truth.
+    /// The debugger on its way to a program that is looked at. That goes on until it is there, or for good if
+    /// Windows refuses.
+    pub(super) joining: Option<Session>,
+    /// Why the last one could not attach, for whoever waits for it.
+    pub(super) refused: Option<String>,
+    /// What hexed had to say about a program that is only looked at, such as that it could not write somewhere.
+    /// There is no log one would read then, so the app says it.
+    pub(super) remarks: Vec<String>,
+    /// Kept between runs. While a program is debugged its `View::breakpoints` are the truth. While one is only
+    /// looked at these are, since it has none.
     pub breakpoints: Vec<Breakpoint>,
     /// Id of the document showing the program's memory.
     pub memory_doc: Option<u64>,
@@ -97,6 +106,8 @@ pub struct Controls<'a> {
     pub state: &'a mut State,
     pub start: &'a mut Option<Start>,
     pub session: Option<&'a Session>,
+    /// Breakpoints that are kept while no debugger has them.
+    pub waiting: usize,
     pub kept: &'a mut kept::State,
     pub unpack: &'a mut unpack::State,
 }
@@ -129,6 +140,8 @@ const PATIENCE: f64 = 0.15;
 pub enum Origin {
     Launch(Launch),
     Attach(u32),
+    /// It is looked at, and does not notice.
+    Look(u32),
 }
 
 #[derive(Default)]
@@ -140,6 +153,9 @@ pub struct State {
     pub line: Option<(u64, String)>,
     /// How the current or last session was started. `start` sets it.
     pub origin: Option<Origin>,
+    /// The program that was started before another one was looked at. Breakpoints that name no file still belong
+    /// to that one.
+    lent: Option<PathBuf>,
     /// Edits to the program that are not on disk, and so not part of what runs.
     pub unsaved: bool,
 
@@ -197,9 +213,9 @@ enum Part {
     Filter,
 }
 
-/// While it starts, nothing is armed yet.
+/// While it starts, nothing is armed yet. What is only looked at never has anything.
 fn armed(view: &View) -> bool {
-    matches!(view.status, Status::Running | Status::Stopped(_))
+    !view.looks && matches!(view.status, Status::Running | Status::Stopped(_))
 }
 
 /// The breakpoints that are kept between runs.
@@ -269,7 +285,28 @@ impl State {
         Some(match self.origin.clone()? {
             Origin::Launch(l) => Action::Launch(l),
             Origin::Attach(pid) => Action::Attach(pid),
+            Origin::Look(pid) => Action::LookAt(pid),
         })
+    }
+
+    /// Whether hexed did not start the program itself, so that it cannot do that again.
+    pub(super) fn attached(&self) -> bool {
+        matches!(self.origin, Some(Origin::Attach(_) | Origin::Look(_)))
+    }
+
+    /// The program that hexed started last, not counting what was only looked at since.
+    pub(super) fn launched(&self) -> Option<&Path> {
+        match &self.origin {
+            Some(Origin::Launch(l)) => Some(&l.program),
+            Some(Origin::Look(_)) => self.lent.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// From now on another program is looked at.
+    pub(super) fn looks_at(&mut self, pid: u32) {
+        self.lent = self.launched().map(Path::to_path_buf);
+        self.origin = Some(Origin::Look(pid));
     }
 }
 
@@ -286,13 +323,24 @@ impl Debugger {
 
     /// For the panel, which changes the controls while it reads the rest.
     pub fn split(&mut self) -> (Look<'_>, Controls<'_>) {
-        let Self { session, start, state, told, past, learn, kept, unpack, .. } = self;
-        (told.look(past, learn), Controls { state, start, session: session.as_ref(), kept, unpack })
+        let Self { session, start, state, told, past, learn, kept, unpack, breakpoints, .. } = self;
+        (told.look(past, learn), Controls { state, start, session: session.as_ref(), waiting: breakpoints.iter().filter(|b| !b.quiet).count(), kept, unpack })
     }
 
     /// The latest state of the session, if there is one.
     pub fn view(&self) -> Option<Arc<View>> {
         self.state.stand_in.as_ref().map(|s| s.view.clone()).or_else(|| self.session.as_ref().map(Session::view))
+    }
+
+    /// Whether the debugger has a program, so that it can be stopped and told what to do. One that is only
+    /// looked at is alive as well.
+    pub fn debugged(&self) -> bool {
+        self.view().is_some_and(|v| v.debugged())
+    }
+
+    /// Whether a program is looked at without the debugger.
+    pub fn looks(&self) -> bool {
+        self.view().is_some_and(|v| v.alive() && v.looks)
     }
 
     pub fn memory(&self) -> Option<SharedMemory> {
@@ -354,7 +402,11 @@ impl Debugger {
             (told.moment, self.past.when) = (told.present.take(), When::Now);
         }
         let last_stop = if self.past.when == When::Now { &mut told.moment } else { &mut told.present };
-        if view.stopped() {
+        if view.looks && view.status == Status::Running {
+            // It never stands, so what there is now is all there is to show. Nothing of it belongs to a stop.
+            (told.moment, told.present) = (Some(Moment::now(view.clone(), memory.unwrap_or_else(|| Arc::new(())))), None);
+            told.story = None;
+        } else if view.stopped() {
             let same = last_stop.as_ref().filter(|m| m.view.stop == view.stop && m.view.thread == view.thread);
             let frame = same.map_or(0, |m| m.frame);
             if same.is_none() {
@@ -371,21 +423,23 @@ impl Debugger {
             };
             *last_stop = Some(Moment { frame, last, ..Moment::now(view.clone(), memory.unwrap_or_else(|| Arc::new(()))) });
         }
-        if view.status == Status::Running {
+        // A clock says how long nothing has stopped it, and nothing can stop what is only looked at.
+        if view.status == Status::Running && !view.looks {
             s.running_since.get_or_insert(now);
         } else {
             s.running_since = None;
         }
         // What was set just before it ended counts as well.
-        if armed(&view) || !view.alive() && told.now.as_ref().is_some_and(|v| armed(v) && v.pid == view.pid) {
+        if armed(&view) || !view.looks && !view.alive() && told.now.as_ref().is_some_and(|v| armed(v) && v.pid == view.pid) {
             self.breakpoints = lasting(&view);
         }
         told.now = Some(view);
     }
 
     /// End the program before another one starts, which gets its breakpoints. The last of them may have been
-    /// set this very moment.
+    /// set this very moment. One that is only looked at goes on, and has none.
     pub fn end(&mut self) {
+        self.joining = None;
         let Some(s) = self.session.take() else { return };
         let set = armed(&s.view());
         let last = s.end();
@@ -428,6 +482,9 @@ impl Debugger {
         if b.is_empty() {
             return;
         }
+        if view.looks {
+            self.remarks.extend(b.entries.iter().filter_map(|e| if let What::Remark(t) = &e.what { Some(t.clone()) } else { None }));
+        }
         self.told.journal.push(&b);
         self.fold(&b, view, false, field);
         self.past.push(b.stops);
@@ -462,7 +519,7 @@ impl Debugger {
         if self.past.when != When::Now {
             return;
         }
-        let Some((m, d)) = self.told.moment.as_ref().zip(doc) else { return };
+        let Some((m, d)) = self.told.moment.as_ref().filter(|m| m.view.stopped()).zip(doc) else { return };
         let key = (m.view.pid, m.view.stop, m.view.thread, d.revision);
         match self.state.told_for {
             // Another thread is looked at, which has nothing to do with why the program stopped. The
@@ -512,7 +569,7 @@ impl Debugger {
     pub fn toggle(&mut self, place: Place, trigger: Trigger) -> Option<Command> {
         let view = self.view();
         let alike = |t: Trigger| t.runs() == trigger.runs();
-        if let Some(v) = view.as_ref().filter(|v| v.alive()) {
+        if let Some(v) = view.as_ref().filter(|v| v.debugged()) {
             if let Some(b) = v.breakpoints.iter().find(|b| !b.spec.quiet && alike(b.spec.trigger) && same(&b.spec.place, &place, Some(v))) {
                 return Some(Command::RemoveBreakpoint(b.id));
             }
@@ -525,7 +582,7 @@ impl Debugger {
 
     /// Keep a breakpoint, or return the command that sets it in the program.
     pub fn add(&mut self, b: Breakpoint) -> Option<Command> {
-        if self.view().is_some_and(|v| v.alive()) {
+        if self.debugged() {
             return Some(Command::AddBreakpoint(b));
         }
         self.breakpoints.push(b);
@@ -535,7 +592,9 @@ impl Debugger {
     /// Breakpoints to draw beside a document, by address as `space` counts.
     pub fn marks(&self, space: Space) -> Vec<Mark> {
         let view = self.view();
-        let mut out: Vec<Mark> = match view.as_ref().filter(|v| v.alive()) {
+        // Those of a program that is only looked at wait for the debugger. Its modules say where they will be.
+        let looked = view.as_ref().filter(|v| v.alive() && v.looks).map(|v| &**v);
+        let mut out: Vec<Mark> = match view.as_ref().filter(|v| v.debugged()) {
             Some(v) => {
                 let there = !space.replaced(v);
                 v.breakpoints
@@ -547,7 +606,8 @@ impl Debugger {
             None => self
                 .breakpoints
                 .iter()
-                .filter_map(|b| Some(Mark { va: address(space, &b.place, None)?, trigger: b.trigger, on: b.enabled, conditional: !b.condition.is_empty(), logs: b.then == Then::Log }))
+                .filter(|b| !b.quiet)
+                .filter_map(|b| Some(Mark { va: address(space, &b.place, looked)?, trigger: b.trigger, on: b.enabled && !looked.is_some_and(|v| v.only_looks_at(&b.place)), conditional: !b.condition.is_empty(), logs: b.then == Then::Log }))
                 .collect(),
         };
         out.sort_by_key(|m| m.va);
@@ -654,7 +714,7 @@ pub fn height(ctx: &Context, dbg: &mut Debugger) -> f32 {
     if !on && bar == 0.0 && dbg.told.now.is_some() {
         // Closed for good: forget the session, keep what the user arranged.
         let old = std::mem::take(&mut dbg.state);
-        dbg.state = State { origin: old.origin, unfolded: old.unfolded, dialog: old.dialog, unsaved: old.unsaved, ..Default::default() };
+        dbg.state = State { origin: old.origin, lent: old.lent, unfolded: old.unfolded, dialog: old.dialog, unsaved: old.unsaved, ..Default::default() };
         (dbg.told.now, dbg.told.moment, dbg.told.present, dbg.told.story) = (None, None, None, None);
         dbg.past.when = When::Now;
     }
