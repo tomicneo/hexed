@@ -32,6 +32,7 @@ use crate::{
         app::App,
         commands::NEEDS,
         debug::{
+            describe,
             names::Eyes,
             panel::{cell, child, gap, hex, item, quiet, ring},
         },
@@ -1213,7 +1214,8 @@ fn remarks(f: &Seen, x: &Looked, s: &Pane, st: &State) -> Vec<Remark> {
         Some(Why::Stands) if f.look.looks() => say(NEEDS.into(), false, f.look.now.map(|v| ("Attach", Way::Go(Action::Attach(v.pid)))).into_iter().collect()),
         Some(Why::Stands) => say("Known only while the program stands".into(), false, vec![]),
         Some(Why::Ended) => say("The program has ended".into(), false, vec![]),
-        Some(Why::Left) => say("Detached. The program runs on by itself".into(), false, vec![]),
+        // In the words of the bar, which tells the debugger that let go from one that only looked.
+        Some(Why::Left) => say(f.app.debug.look().now.map_or_else(String::new, |v| describe(v, false).0), false, vec![]),
         Some(Why::Starting) => say("The program is starting".into(), false, vec![]),
         Some(Why::Earlier) => {
             let now = f.look.now.filter(|_| f.live()).map(|v| Object { pid: Some(v.pid), ..x.o.clone() });

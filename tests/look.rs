@@ -486,5 +486,25 @@ fn classes_are_laid_over_a_program_that_runs() {
         key(&mut h, Key::Enter);
         until(&mut h, "it is refused", |h| h.state().messages().last() == Some(&"Windows does not let hexed write there"));
         assert_eq!(number(&h, address(&h.state().debug.view().unwrap(), &f.at("question"))), 0);
+
+        // Let go, it runs on, and neither a bare address nor a way through a pointer is called a mistake.
+        let mut block = [0; 8];
+        let at = address(&h.state().debug.view().unwrap(), &f.at("block"));
+        assert_eq!(h.state().debug.memory().unwrap().read(at, &mut block[..ptr]), ptr);
+        let (bare, way) = (format!("{:X}", u64::from_le_bytes(block)), format!("[{}]", place("block")));
+        h.state_mut().open(&ctx, f.path.clone());
+        until(&mut h, "its file is open", |h| !h.state().busy());
+        open(&mut h, &bare);
+        open(&mut h, &way);
+        h.state_mut().run(&ctx, Cmd::DebugDetach);
+        until(&mut h, "it is let go", |h| h.state().debug.view().is_none_or(|v| !v.alive()) && !h.state().busy());
+        for (at, name) in [(way, "way"), (bare, "bare")] {
+            h.state_mut().act(&ctx, Action::Class(Act::Open { at, ty: String::new() }));
+            // Once in the bar and once above the rows.
+            until(&mut h, "both say so", |h| labels(h).iter().filter(|l| *l == "No longer looking. The program runs on by itself").count() == 2);
+            assert!(!labels(&h).iter().any(|l| l.contains("cannot be read") || l == "The program has ended"), "{:#?}", labels(&h));
+            (0..60).for_each(|_| h.step());
+            window::shot(&mut h, &format!("look-class-gone-{name}-{}", ptr * 8));
+        }
     });
 }
