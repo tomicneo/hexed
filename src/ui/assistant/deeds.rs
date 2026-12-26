@@ -1093,14 +1093,59 @@ fn said_of(app: &App, t: &Touched) -> Option<(&'static str, String, String)> {
     })
 }
 
-/// What to say of a change of the classes, once there is something to say. `made`: the text is as it was agreed
-/// to. `busy`: names and types are still being put together. `late`: nobody waits any longer.
+/// What a change of the classes says once it is there, and while names and types are still being put together.
+const DONE: &str = "Done. It shows everywhere";
+const SOON: &str = "It is changed. Names and types are still being put together, so other views and tools may not know of it yet";
+
+/// What to say of a change of the classes, once there is something to say. `made`: it is in the text. `busy`: names
+/// and types are still being put together. `late`: nobody waits any longer.
 fn ended(made: bool, busy: bool, late: bool) -> Option<Result<&'static str, &'static str>> {
     match (made, busy) {
-        (true, false) => Some(Ok("Done. It shows everywhere")),
-        (true, true) if late => Some(Ok("It is changed. Names and types are still being put together, so other views and tools may not know of it yet")),
-        (false, _) if late => Some(Err("The classes are not as you wanted them. Somebody else may have changed them at the same time. Look again")),
+        (true, false) => Some(Ok(DONE)),
+        (true, true) if late => Some(Ok(SOON)),
+        (false, _) if late => Some(Err("This is still being worked out, so it is not there yet. It will be there or be refused later. Look again before you go on")),
         _ => None,
+    }
+}
+
+/// Nobody waits longer than that for a change of the classes.
+const LONG: Duration = Duration::from_secs(20);
+
+/// Change the classes, and answer once it is known what came of it. In a long text, or behind another change, it is
+/// only worked out later, and until then nobody may be told that it is done, nor that it is not. `ready` is asked
+/// when nothing else is being changed any more: whether it can begin, or the answer if it must not. `no` puts a
+/// refusal into words, and `done` what is there afterwards.
+fn carried(app: &mut App, ctx: &Context, id: u64, act: classes::Act, ready: impl Fn(&App) -> Option<Result<(), String>> + 'static, no: impl Fn(String) -> String + 'static, done: impl Fn(&App, &'static str) -> String + 'static) -> Next {
+    let (mut start, mut act, mut n) = (Instant::now(), Some(act), 0);
+    let mut go = move |app: &mut App, ctx: &Context| {
+        if act.is_some() {
+            if app.classes.history.busy() {
+                again(ctx);
+                return (start.elapsed() > LONG).then(|| Answer::error(unchanged("Another change of the classes is still being worked out. Try again later".into())));
+            }
+            match ready(app) {
+                None => {
+                    again(ctx);
+                    return None;
+                }
+                Some(Err(why)) => return Some(Answer::error(why)),
+                Some(Ok(())) => (n, start) = (commit::begin(app, ctx, act.take()?), Instant::now()),
+            }
+        }
+        let made = match app.classes.history.came_of(n) {
+            Some(Err(why)) => return Some(Answer::error(no(why.clone()))),
+            how => how.is_some(),
+        };
+        let busy = app.docs.iter().any(|d| d.id == id && d.describing());
+        let Some(end) = ended(made, busy, start.elapsed() > LONG) else {
+            again(ctx);
+            return None;
+        };
+        Some(end.map(|t| done(app, t)).map_err(String::from).into())
+    };
+    match go(app, ctx) {
+        Some(a) => Next::Done(a),
+        None => Next::Wait(Box::new(go)),
     }
 }
 
@@ -1111,38 +1156,23 @@ fn classed(app: &App, w: &Written, title: String, names: (&str, &str), act: clas
     if sources.is_empty() {
         return Err("There is nothing to change, all of this is so already".into());
     }
-    let (id, said) = (w.id, p.said.clone());
-    let (after, wanted) = (names.1.to_string(), sources.clone());
+    let (id, said, after, seen) = (w.id, p.said.clone(), names.1.to_string(), sources.clone());
     let mut d = Deed::new(title, move |app, ctx| {
-        let there = move |app: &App| wanted.iter().all(|(h, _, is)| app.project_at(h).is_some_and(|p| p.source == *is));
-        commit::act(app, ctx, act.clone());
-        // Refused at once, so there is a reason and nothing to wait for.
-        if !there(app) && let Err(why) = commit::planned(app, id, &act) {
-            return Next::Done(Answer::error(unchanged(why)));
-        }
-        let start = Instant::now();
-        let mut made = false;
-        Next::Wait(Box::new(move |app, ctx| {
-            // In a long text it takes a moment, and whoever types there meanwhile comes first.
-            made |= there(app);
-            let busy = app.docs.iter().any(|d| d.id == id && d.describing());
-            // What is not worked out any longer and not there either has been refused.
-            let late = start.elapsed() > Duration::from_secs(20) || !made && !app.classes.history.busy();
-            let Some(end) = ended(made, busy, late) else {
-                again(ctx);
-                return None;
-            };
-            let is = looks::written_in(app, id).ok().filter(|_| made).and_then(|w| looks::layout(&w.yours, &after).ok()).unwrap_or_default();
-            Some(end.map(|t| [t, &*said, &*is].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n")).map_err(String::from).into())
-        }))
+        // What was asked for before may have come in between, and then this is not what was agreed to.
+        let same = move |app: &App| seen.iter().all(|(h, was, _)| app.project_at(h).is_some_and(|p| p.source == *was));
+        let ready = move |app: &App| Some(if same(app) { Ok(()) } else { Err(unchanged("The classes were changed meanwhile. Look again".into())) });
+        let done = move |app: &App, t: &str| {
+            let is = looks::written_in(app, id).ok().and_then(|w| looks::layout(&w.yours, &after).ok()).unwrap_or_default();
+            [t, &*said, &*is].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n")
+        };
+        carried(app, ctx, id, act, ready, unchanged, done)
     });
     let read = |source: &str| Yours::read(source, &amend::others(w.yours.types()), w.yours.types().ptr());
-    let (mut also, mut all) = (vec![], vec![]);
+    let mut also = vec![];
     for (home, was, is) in &sources {
         let (old, new) = (read(was), read(is));
         d = text_changed(d, &old, &new, names);
         if *home != w.home {
-            all.push(kept_with(app, home));
             continue;
         }
         match (old.class(names.0), new.class(names.1)) {
@@ -1163,9 +1193,29 @@ fn classed(app: &App, w: &Written, title: String, names: (&str, &str), act: clas
     if !also.is_empty() {
         d = d.line("Also", also.join("\n"));
     }
-    // What is said elsewhere about the class, one line for each kind.
+    let mut homes = vec![&w.home];
+    for (h, _) in &p.touched {
+        if !homes.contains(&h) {
+            homes.push(h);
+        }
+    }
+    let kept = |h: &Home| match h {
+        // Two files can be called the same.
+        Home::File(path) if homes.iter().filter(|x| kept_with(app, x) == kept_with(app, h)).count() > 1 => self::path(path),
+        h => kept_with(app, h),
+    };
+    // What is said elsewhere about the class, one line for each kind. Notes of other files are named after theirs,
+    // since each file has a place of the same number.
     let mut more: Vec<(&'static str, Vec<String>, Vec<String>)> = vec![];
-    for (label, was, is) in p.touched.iter().filter_map(|t| said_of(app, &t.1)) {
+    for (label, was, is) in p.touched.iter().filter_map(|(h, t)| said_of(app, t).map(|s| (h, s))).map(|(h, (label, was, is))| {
+        let front = match h {
+            h if *h == w.home => String::new(),
+            Home::Own(_) => "memory of no file, ".into(),
+            h => format!("{}, ", kept(h)),
+        };
+        let named = |t: String| if t.is_empty() { t } else { format!("{front}{t}") };
+        (label, named(was), named(is))
+    }) {
         match more.iter_mut().find(|m| m.0 == label) {
             Some(m) => _ = (m.1.push(was), m.2.push(is)),
             None => more.push((label, vec![was], vec![is])),
@@ -1175,7 +1225,7 @@ fn classed(app: &App, w: &Written, title: String, names: (&str, &str), act: clas
         let one = |all: Vec<String>| whole(&all.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"));
         d = d.change(label, one(was), one(is));
     }
-    all.insert(0, kept_with(app, &w.home));
+    let all: Vec<String> = homes.iter().map(|h| kept(h)).collect();
     // `Touched` is said in full by its fields, whatever of it is shown.
     Ok(d.line("Kept with", all.join(", ")).exact(format!("{:?}", p.touched)))
 }
@@ -1198,12 +1248,11 @@ fn add_object(app: &App, a: &Args) -> Result<Deed, String> {
         Some((_, Touched::Object(was, is))) => (was.clone(), is.clone()),
         _ => (None, None),
     };
-    let (home, id) = (w.home.clone(), w.id);
-    let done = now.clone();
-    let d = Deed::now(if ty.is_empty() { "Open an object in Classes".into() } else { format!("Open {} in Classes", clean(&ty)) }, move |app, ctx| {
-        commit::act(app, ctx, act);
-        let open = app.project_at(&home).is_some_and(|p| done.as_ref().is_none_or(|o| p.objects.contains(o)));
-        if open && app.docs.iter().any(|d| d.id == id) { Ok("It is open in Classes. `read_class` reads it, and `show_view` brings the view up".into()) } else { Err("It was not opened. Look again".into()) }
+    let id = w.id;
+    let title = if ty.is_empty() { "Open an object in Classes".into() } else { format!("Open {} in Classes", clean(&ty)) };
+    let d = Deed::new(title, move |app, ctx| {
+        let done = |_: &App, _: &str| "It is open in Classes. `read_class` reads it, and `show_view` brings the view up".into();
+        carried(app, ctx, id, act, |_| Some(Ok(())), |why| format!("It was not opened: {why}"), done)
     })
     .line("At", whole(&at));
     let d = d.line("Now", there.unwrap_or("nowhere, as this cannot be worked out now".into()));
@@ -1393,33 +1442,46 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
             let source = |app: &App, home: &Home| app.project_at(home).map(|p| p.source.clone()).unwrap_or_default();
             let (new, replace) = (a.text("source").unwrap_or_default().trim().to_string(), a.flag("replace") == Some(true));
             let was = Some(source(app, &home)).filter(|s| replace && !s.trim().is_empty());
-            let (lost, kept, exact) = (was.is_some(), kept_with(app, &home), (new.clone(), was, format!("{home:?}")));
+            let (lost, kept, agreed) = (was.is_some(), kept_with(app, &home), was.clone());
+            let exact = (new.clone(), was, format!("{home:?}"));
             let (title, shown) = (if replace { "Replace the declared types" } else { "Declare types" }, whole(&new));
-            let unread = |why: &str| Answer::error(format!("Not declared, since they cannot be read: {why}"));
+            let unread = |why: String| format!("Not declared, since they cannot be read: {why}");
             let deed = Deed::new(title, move |app, ctx| {
-                // Another one may have its place by now.
-                let Some(i) = app.docs.iter().position(|d| d.id == id) else { return Next::Done(Answer::error("The file was closed")) };
-                let mut old = Some(source(app, &home));
-                let mut more = (!replace).then(|| classes::Act::Append { doc: Some(id), text: new.clone() });
-                if replace {
-                    app.correct_in(i, ctx, Action::SetSource(new.clone()));
+                if !replace {
+                    let act = classes::Act::Append { doc: Some(id), text: new };
+                    let trial = act.clone();
+                    // They are read at once, and may stand on types of Windows or a PDB that are only there now.
+                    let ready = move |app: &App| match app.docs.iter().find(|d| d.id == id) {
+                        Some(d) if d.describing() => None,
+                        Some(_) => Some(commit::planned(app, id, &trial).map(|_| ()).map_err(&unread)),
+                        None => Some(Err("The file was closed".into())),
+                    };
+                    let done = |_: &App, t: &str| format!("Declared. Use them with `read_type`, `set_type` and `edit_class`{}", if t == SOON { ". Names and types are still being put together, so not every tool may know them yet" } else { "" });
+                    return carried(app, ctx, id, act, ready, |why| format!("Not declared: {why}"), done);
                 }
+                let (start, mut old) = (Instant::now(), None);
                 Next::Wait(Box::new(move |app, ctx| {
+                    // Another one may have its place by now.
                     let Some(i) = app.docs.iter().position(|d| d.id == id) else { return Some(Answer::error("The file was closed")) };
+                    if old.is_none() {
+                        // A change that is on its way would be lost, or come into the new ones.
+                        if app.classes.history.busy() {
+                            again(ctx);
+                            return (start.elapsed() > LONG).then(|| Answer::error(unchanged("Another change of the classes is still being worked out. Try again later".into())));
+                        }
+                        let now = source(app, &home);
+                        if agreed.as_ref().is_some_and(|a| *a != now) || agreed.is_none() && !now.trim().is_empty() {
+                            return Some(Answer::error(unchanged("The declarations were changed meanwhile. Look again".into())));
+                        }
+                        old = Some(now);
+                        app.correct_in(i, ctx, Action::SetSource(new.clone()));
+                        return None;
+                    }
                     if app.docs[i].describing() {
                         return None;
                     }
-                    // They are read at once, and may stand on types of Windows or a PDB that are only there now.
-                    if let Some(more) = more.take() {
-                        if let Err(why) = commit::planned(app, id, &more) {
-                            return Some(unread(&why));
-                        }
-                        commit::act(app, ctx, more);
-                        return None;
-                    }
                     let why = app.docs[i].know.error.clone();
-                    // What was added has been read already, and the rest is no fault of it.
-                    if why.is_empty() || !replace {
+                    if why.is_empty() {
                         return Some(Answer::ok("Declared. Use them with `read_type`, `set_type` and `edit_class`"));
                     }
                     // Those that worked before are worth more than those that do not, unless somebody has
@@ -1427,7 +1489,7 @@ pub fn plan(app: &App, tool: &Tool, args: &Map<String, Value>) -> Result<Deed, S
                     if source(app, &home) == new {
                         app.correct_in(i, ctx, Action::SetSource(old.take().unwrap_or_default()));
                     }
-                    Some(unread(&why))
+                    Some(Answer::error(unread(why)))
                 }))
             });
             let deed = deed.line("In C", shown);

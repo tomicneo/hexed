@@ -538,6 +538,23 @@ fn classes_are_about_the_file_in_front() {
     }
 }
 
+/// Another module of the program, in a folder of its own.
+fn with_library(h: &mut H) -> (std::path::PathBuf, std::path::PathBuf) {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let library = dll::Dll::new("own.dll", 2, 0x7FF0_0000_0000);
+    let folder = std::env::temp_dir().join(format!("hexed-assistant-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("own.dll");
+    std::fs::write(&path, &library.file).unwrap();
+    let module = hexed::dbg::Module { path: path.clone(), ..library.module() };
+    let stand_in = h.state_mut().debug.state.stand_in.as_mut().unwrap();
+    let mut v = (*stand_in.view).clone();
+    v.revision += 1;
+    v.modules = v.modules.iter().cloned().chain([module]).collect();
+    stand_in.view = v.into();
+    (folder, path)
+}
+
 /// While a program runs all declarations are kept with it, whichever of its files is in front.
 #[test]
 fn declarations_go_where_the_classes_are() {
@@ -549,17 +566,7 @@ fn declarations_go_where_the_classes_are() {
         Say::Text("Done."),
     ];
     let (mut h, s) = playing(says, Preset::Everything);
-    let library = dll::Dll::new("own.dll", 2, 0x7FF0_0000_0000);
-    let folder = std::env::temp_dir().join(format!("hexed-assistant-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let path = folder.join("own.dll");
-    std::fs::write(&path, &library.file).unwrap();
-    let module = hexed::dbg::Module { path: path.clone(), ..library.module() };
-    let stand_in = h.state_mut().debug.state.stand_in.as_mut().unwrap();
-    let mut v = (*stand_in.view).clone();
-    v.revision += 1;
-    v.modules = v.modules.iter().cloned().chain([module]).collect();
-    stand_in.view = v.into();
+    let (folder, path) = with_library(&mut h);
     h.state_mut().add(Buffer::open(&path).unwrap());
     settle(&mut h, 20);
     run(&mut h, Cmd::Assistant);
@@ -629,6 +636,110 @@ fn classes_are_made_renamed_and_removed() {
     println!("{r:#?}\n{now}");
     assert!(now.contains("typedef struct Hero {") && now.contains("struct Hero *target;") && !now.contains("Player") && !now.contains("Party") && now.contains("} Room;"), "{now}");
     assert!(r[0].contains("Node, 0x28 bytes") && r[0].contains("void **vtable") && r[0].contains("+15   unknown, 0x13 bytes") && r[4].contains("Party holds it") && r[6].contains("There is a Node already") && r[7].contains("There is no class Player"), "{r:#?}");
+}
+
+/// So much of the user's own that a change is worked out beside the window.
+fn much() -> String {
+    (0..6000).map(|i| format!("struct Filler_{i} {{\n    int first; // one of many\n    int second;\n}};\n")).collect()
+}
+
+/// In a long text a change takes a moment. Until it is there nobody is told that it is, nor that it is not.
+#[test]
+fn what_takes_a_moment_is_waited_for() {
+    let says = vec![
+        Say::Do("", vec![
+            ("declare_types", json!({"source": "struct Fresh {\n    int one;\n    int two;\n};"})),
+            ("read_class", json!({"class": "Fresh"})),
+            ("edit_class", json!({"class": "Fresh", "changes": "+8 int three"})),
+            ("declare_types", json!({"source": "struct Around {\n    Fresh inside;\n    int more;\n};"})),
+            ("add_object", json!({"at": "rcx", "class": "Fresh"})),
+            ("declare_types", json!({"source": "struct Fresh {\n    int other;\n};"})),
+            ("rename_class", json!({"class": "Fresh", "name": "Old"})),
+        ]),
+        Say::Text("Done."),
+    ];
+    let (mut h, s) = playing(says, Preset::Everything);
+    class(&mut h, Act::Append { doc: None, text: much() });
+    until(&mut h, "the long text", |a| !a.busy());
+    assert!(source(&h).len() > 256 << 10);
+    send(&mut h, "Declare it");
+    done(&mut h);
+    let r = s.results();
+    println!("{r:#?}");
+    assert!(r[0].starts_with("Declared") && r[1].starts_with("Fresh, 0x8 bytes"), "{r:#?}");
+    assert!(r[2].starts_with("Done. It shows everywhere\nFresh is 0xC bytes now") && r[2].contains("+8    int32_t three"), "{}", r[2]);
+    assert!(r[3].starts_with("Declared") && r[4].starts_with("It is open in Classes"), "{r:#?}");
+    assert!(r[5].contains("Not declared") && r[5].ends_with("There is a Fresh already"), "{}", r[5]);
+    assert!(r[6].starts_with("Done"), "{}", r[6]);
+    let p = &h.state().settings.projects[std::path::Path::new("C:/samples/game.exe")];
+    assert!(p.source.contains("int three;") && p.source.contains("Old inside;") && !p.source.contains("Fresh") && !p.source.contains("int other;"));
+    assert_eq!(p.objects.iter().map(|o| (&*o.ty, &*o.at)).collect::<Vec<_>>(), [("Old", "rcx")]);
+}
+
+/// The user goes on while the question is there, and that change is still being worked out when they say yes.
+#[test]
+fn a_yes_waits_for_what_the_user_does() {
+    let says = vec![
+        Say::Do("", vec![("add_object", json!({"at": "rcx", "class": "Player"}))]),
+        Say::Do("", vec![("edit_class", json!({"class": "Player", "changes": "+C float speed"}))]),
+        Say::Do("", vec![("declare_types", json!({"source": "struct Only {\n    int x;\n};", "replace": true}))]),
+        Say::Text("Done."),
+    ];
+    let (mut h, s) = playing(says, Preset::AskFirst);
+    let own = |h: &mut H, n: u32| {
+        class(h, Act::Append { doc: None, text: much().replace("Filler", &format!("Mine{n}")) });
+        assert!(h.state().classes.history.busy(), "it is worked out beside the window");
+    };
+    let yes = |h: &mut H| {
+        let ctx = h.ctx.clone();
+        h.state_mut().run(&ctx, Cmd::AllowOnce);
+    };
+    send(&mut h, "Watch the player");
+    assert_eq!(asks(&mut h), "Open Player in Classes");
+    own(&mut h, 1);
+    yes(&mut h);
+    assert_eq!(asks(&mut h), "Change the class Player");
+    let objects = |h: &H| h.state().settings.projects[std::path::Path::new("C:/samples/game.exe")].objects.len();
+    assert_eq!((s.results()[0].starts_with("It is open in Classes"), objects(&h)), (true, 1), "{:?}", s.results());
+    // What was agreed to is not done to another text.
+    own(&mut h, 2);
+    yes(&mut h);
+    assert_eq!(asks(&mut h), "Replace the declared types");
+    assert!(s.results()[1].contains("changed meanwhile") && !source(&h).contains("speed") && source(&h).contains("Mine2_7 "), "{:?}", s.results());
+    own(&mut h, 3);
+    yes(&mut h);
+    done(&mut h);
+    assert!(s.results()[2].contains("changed meanwhile") && source(&h).contains("Mine3_7 ") && source(&h).contains("Player"), "{:?}", s.results());
+}
+
+/// The notes of other modules speak of the same classes, and each has a place of the same number.
+#[test]
+fn the_question_names_every_file_that_changes() {
+    let (mut h, _s) = playing(vec![Say::Do("", vec![("rename_class", json!({"class": "Player", "name": "Hero"}))]), Say::Text("Done.")], Preset::AskFirst);
+    let (folder, path) = with_library(&mut h);
+    let game = std::path::Path::new("C:/samples/game.exe");
+    let note = |h: &mut H, p: &std::path::Path, at: u64, name: &str| {
+        let p = h.state_mut().settings.projects.entry(p.into()).or_default();
+        p.types.insert(at, ("Player".into(), name.into()));
+        p.protos.insert(0x1230, "void hurt(Player *who, int by)".into());
+    };
+    note(&mut h, game, 0x3010, "first");
+    note(&mut h, &path, 0x3010, "boss");
+    settle(&mut h, 20);
+    send(&mut h, "Call it a hero");
+    assert_eq!(asks(&mut h), "Rename the class Player to Hero");
+    let q = question(&h);
+    println!("{q:#?}");
+    shot(&mut h, "asks-class-files");
+    let find = |l: &str| q.iter().find(|x| x.0 == l).map(|x| (&*x.1, &*x.2)).unwrap();
+    assert_eq!(find("Marks"), ("0x3010: Player first\nown.dll, 0x3010: Player boss", "0x3010: Hero first\nown.dll, 0x3010: Hero boss"));
+    assert!(find("Functions").1.contains("\nown.dll, 0x1230: void hurt(Hero *who, int by)"), "{:?}", find("Functions"));
+    assert_eq!(find("Kept with").1, "game.exe, own.dll");
+    click(&mut h, "Allow");
+    done(&mut h);
+    assert_eq!(h.state().settings.projects[&path].types[&0x3010].0, "Hero");
+    drop(h);
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// A file of somebody else can say something in letters that the user does not see.

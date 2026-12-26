@@ -104,6 +104,9 @@ pub struct History {
     typed: Option<(Home, f64)>,
     /// What was asked for while a change is worked out, in that order. The first one is that change.
     waiting: VecDeque<Waiting>,
+    /// How many changes were asked for so far, and what came of the last ones by their number.
+    count: u64,
+    over: VecDeque<(u64, Result<(), String>)>,
     job: Option<Job<(String, Result<Made, Refusal>)>>,
     /// Values that nobody has seen to be there yet.
     written: Vec<value::Written>,
@@ -122,6 +125,7 @@ struct Asked {
 }
 
 struct Waiting {
+    n: u64,
     doc: u64,
     /// Shared with the job, since one of thousands of rows is large.
     act: Arc<Act>,
@@ -132,6 +136,20 @@ impl History {
     /// Whether a change is still being worked out.
     pub fn busy(&self) -> bool {
         !self.waiting.is_empty()
+    }
+
+    /// Whether a change is there by now, or why it never will be. `None` as long as it waits or is worked out.
+    pub fn came_of(&self, n: u64) -> Option<&Result<(), String>> {
+        self.over.iter().find(|o| o.0 == n).map(|o| &o.1)
+    }
+
+    fn ended(&mut self, n: u64, how: Result<(), String>) {
+        /// Whoever wants to know looks in each frame.
+        const LAST: usize = 64;
+        self.over.push_back((n, how));
+        if self.over.len() > LAST {
+            self.over.pop_front();
+        }
     }
 
     /// The same for people, such as "Changing Player".
@@ -145,7 +163,9 @@ impl History {
     fn give_up(&mut self) -> bool {
         let last = self.waiting.iter().rposition(|w| !matches!(*w.act, Act::Open { .. } | Act::Object { .. } | Act::Show(_)));
         let Some(last) = last.filter(|i| *self.waiting[*i].act != Act::Undo) else { return false };
-        self.waiting.remove(last);
+        if let Some(w) = self.waiting.remove(last) {
+            self.ended(w.n, Err("The user stopped it. Nothing was changed".into()));
+        }
         if last == 0 {
             // Which stops the work as well.
             self.job = None;
@@ -207,6 +227,28 @@ fn about(act: &Act) -> Option<&str> {
 /// Do something on the subject, or on the document that the act names. Actions of a message arrive with
 /// the active document, so nobody else can say which one is meant.
 pub fn act(app: &mut App, ctx: &Context, act: Act) {
+    begin(app, ctx, act);
+}
+
+/// The same for somebody who has to know what came of it, which `History::came_of` tells by this number.
+pub fn begin(app: &mut App, ctx: &Context, act: Act) -> u64 {
+    app.classes.history.count += 1;
+    let n = app.classes.history.count;
+    if let Some(how) = take(app, ctx, act, n) {
+        app.classes.history.ended(n, how);
+    }
+    n
+}
+
+/// Say why something is not done.
+fn no(app: &mut App, ctx: &Context, why: impl Into<String>) -> Result<(), String> {
+    let why = why.into();
+    app.say(ctx, why.clone(), true);
+    Err(why)
+}
+
+/// What came of it, unless it has to wait.
+fn take(app: &mut App, ctx: &Context, act: Act, n: u64) -> Option<Result<(), String>> {
     app.classes.pane.choice = None;
     let asked = app.classes.history.asked.take();
     let doc = match &act {
@@ -214,23 +256,26 @@ pub fn act(app: &mut App, ctx: &Context, act: Act) {
         Act::Write(p) => Some(p.doc),
         _ => subject(app),
     };
-    let Some(doc) = doc else { return app.say(ctx, "Open a file or start a program first", true) };
+    let Some(doc) = doc else { return Some(no(app, ctx, "Open a file or start a program first")) };
     if asked.is_some_and(|a| a.ways.contains(&act) && (a.doc != doc || home(app, doc) != Some(a.home))) {
-        return app.say(ctx, "That was about another file. Nothing was changed", true);
+        return Some(no(app, ctx, "That was about another file. Nothing was changed"));
     }
     if let Act::Show(class) = &act {
-        return show(app, ctx, doc, class);
+        show(app, ctx, doc, class);
+        return Some(Ok(()));
     }
     if act == Act::Undo && app.classes.history.give_up() {
         app.say(ctx, "Stopped. Nothing was changed", false);
-        return go_on(app, ctx);
+        go_on(app, ctx);
+        return Some(Ok(()));
     }
     // One after the other, as they were asked for.
     if app.classes.history.busy() || heavy(app, doc, &act) {
-        app.classes.history.waiting.push_back(Waiting { doc, act: act.into(), tries: 0 });
-        return go_on(app, ctx);
+        app.classes.history.waiting.push_back(Waiting { n, doc, act: act.into(), tries: 0 });
+        go_on(app, ctx);
+        return None;
     }
-    at_once(app, ctx, doc, &act);
+    Some(at_once(app, ctx, doc, &act))
 }
 
 /// Bring the document that the classes are about to the front. What is shown elsewhere is always of the active
@@ -252,21 +297,20 @@ fn show(app: &mut App, ctx: &Context, doc: u64, class: &str) {
     app.act(ctx, Action::Reveal(View::Types));
 }
 
-fn at_once(app: &mut App, ctx: &Context, doc: u64, act: &Act) {
+fn at_once(app: &mut App, ctx: &Context, doc: u64, act: &Act) -> Result<(), String> {
     match act {
-        Act::Undo | Act::Redo => turn(app, ctx, *act == Act::Redo),
-        Act::Write(p) => {
-            if let Err(why) = value::write(app, ctx, p) {
-                app.say(ctx, why, true);
-            }
+        Act::Undo | Act::Redo => {
+            turn(app, ctx, *act == Act::Redo);
+            Ok(())
         }
+        Act::Write(p) => value::write(app, ctx, p).or_else(|why| no(app, ctx, why)),
         Act::Open { .. } | Act::Object { .. } => match planned(app, doc, act) {
             Ok(p) => carry(app, ctx, doc, act, p, None),
-            Err(why) => app.say(ctx, why, true),
+            Err(why) => no(app, ctx, why),
         },
         _ => {
             let made = read(app, doc).ok_or_else(gone).and_then(|y| edited(&y, act, &called(app, doc, act), &|| true));
-            finish(app, ctx, doc, act, made);
+            finish(app, ctx, doc, act, made)
         }
     }
 }
@@ -301,14 +345,15 @@ fn heavy(app: &App, doc: u64, act: &Act) -> bool {
 /// Work through what waits.
 fn go_on(app: &mut App, ctx: &Context) {
     while let Some(first) = app.classes.history.waiting.front() {
-        let (doc, tries, act) = (first.doc, first.tries, first.act.clone());
+        let (n, doc, tries, act) = (first.n, first.doc, first.tries, first.act.clone());
         let source = |app: &App| home(app, doc).and_then(|h| app.project_at(&h).map(|p| p.source.clone()));
         let made = match app.classes.history.job.take() {
             None if heavy(app, doc, &act) => {
                 let d = app.docs.iter().find(|d| d.id == doc);
                 let (Some(source), Some(d)) = (source(app), d) else {
                     app.classes.history.waiting.pop_front();
-                    app.say(ctx, gone().to_string(), true);
+                    let how = no(app, ctx, gone().to_string());
+                    app.classes.history.ended(n, how);
                     continue;
                 };
                 let (others, ptr, name) = (amend::others(&d.know.types), d.know.types.ptr(), called(app, doc, &act));
@@ -334,28 +379,32 @@ fn go_on(app: &mut App, ctx: &Context) {
             },
         };
         app.classes.history.waiting.pop_front();
-        match made {
+        let how = match made {
             Some(made) => finish(app, ctx, doc, &act, made),
             None => at_once(app, ctx, doc, &act),
+        };
+        app.classes.history.ended(n, how);
+    }
+}
+
+fn finish(app: &mut App, ctx: &Context, doc: u64, act: &Act, made: Result<Made, Refusal>) -> Result<(), String> {
+    let made = made.and_then(|m| Ok((whole(app, doc, act, &m)?, m)));
+    match made {
+        Ok((p, m)) => carry(app, ctx, doc, act, p, Some(m.yours)),
+        Err(no) => {
+            refused(app, ctx, doc, act, &no);
+            Err(no.to_string())
         }
     }
 }
 
-fn finish(app: &mut App, ctx: &Context, doc: u64, act: &Act, made: Result<Made, Refusal>) {
-    let made = made.and_then(|m| Ok((whole(app, doc, act, &m)?, m)));
-    match made {
-        Ok((p, m)) => carry(app, ctx, doc, act, p, Some(m.yours)),
-        Err(no) => refused(app, ctx, doc, act, &no),
-    }
-}
-
-fn carry(app: &mut App, ctx: &Context, doc: u64, act: &Act, p: Planned, yours: Option<Yours>) {
+fn carry(app: &mut App, ctx: &Context, doc: u64, act: &Act, p: Planned, yours: Option<Yours>) -> Result<(), String> {
     let (before, was) = (shown(app, doc), nth(app, doc));
     let named = names(app);
     if !app.edit_classes(ctx, &p.touched, false) {
-        return app.say(ctx, Refusal::Stale.to_string(), true);
+        return no(app, ctx, Refusal::Stale.to_string());
     }
-    let Some(home) = home(app, doc) else { return };
+    let Some(home) = home(app, doc) else { return Ok(()) };
     if let Some(y) = yours {
         app.classes.pane.yours = Some((home.clone(), Arc::new(y)));
     }
@@ -393,6 +442,7 @@ fn carry(app: &mut App, ctx: &Context, doc: u64, act: &Act, p: Planned, yours: O
     if !p.said.is_empty() {
         app.say(ctx, p.said, false);
     }
+    Ok(())
 }
 
 /// The tab that is in front, if any is open.

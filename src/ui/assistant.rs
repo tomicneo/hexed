@@ -520,8 +520,9 @@ fn gate(app: &mut App, ctx: &Context, mut p: Pending) -> bool {
         return true;
     }
     // What is shown may be an earlier stop, and names of a place that was just reached come a little later.
+    // So does a change of the classes in a long text, and whatever is worked out before it is about the old ones.
     let past = app.debug.past.when != When::Now && deeds::about_now(tool);
-    let describing = tool.area != Area::Start && app.docs.iter().enumerate().any(|(i, d)| (i == app.active || d.live.is_some()) && d.describing());
+    let describing = tool.area != Area::Start && (app.classes.history.busy() || app.docs.iter().enumerate().any(|(i, d)| (i == app.active || d.live.is_some()) && d.describing()));
     if (past || describing) && since.elapsed() < Duration::from_secs(10) {
         if past {
             app.debug.look_at(When::Now);
