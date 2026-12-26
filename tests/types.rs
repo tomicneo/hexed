@@ -299,6 +299,33 @@ fn msvc_layout_quirks() {
     assert_eq!(layout("struct D { char a; void *p; __int64 q; };", "D", 4, &[("p", 4), ("q", 8)]), 16);
 }
 
+/// The fields behind a table of functions are moved by all of what they are aligned to. From cl.exe as well.
+#[test]
+fn fields_make_room_for_a_table() {
+    const S: &str = "struct __declspec(align(16)) S { int s; }; ";
+    type Laid<'a> = (u64, &'a [(&'a str, u32)]);
+    let all: [(&str, [Laid; 2]); 13] = [
+        ("struct D { virtual void f(); int a; double b; };", [(24, &[("a", 8), ("b", 16)]), (24, &[("a", 8), ("b", 16)])]),
+        ("struct D { virtual void f(); int a; };", [(16, &[("a", 8)]), (8, &[("a", 4)])]),
+        ("struct D { virtual void f(); int a; __declspec(align(16)) int b; };", [(48, &[("a", 16), ("b", 32)]), (48, &[("a", 16), ("b", 32)])]),
+        ("struct __declspec(align(32)) D { virtual void f(); int a; };", [(32, &[("a", 8)]), (32, &[("a", 4)])]),
+        ("#pragma pack(push,4)\nstruct D { virtual void f(); int a; double b; };\n#pragma pack(pop)", [(20, &[("a", 8), ("b", 12)]), (16, &[("a", 4), ("b", 8)])]),
+        ("#pragma pack(push,1)\nstruct D { virtual void f(); char a; double b; };\n#pragma pack(pop)", [(17, &[("a", 8), ("b", 9)]), (13, &[("a", 4), ("b", 5)])]),
+        ("struct P { char p; double q; }; struct D : P { virtual void f(); int a; };", [(32, &[("p", 8), ("q", 16), ("a", 24)]), (32, &[("p", 8), ("q", 16), ("a", 24)])]),
+        ("struct A { virtual void f(); int a; double b; }; struct D : A { int c; };", [(32, &[("a", 8), ("c", 24)]), (32, &[("a", 8), ("c", 24)])]),
+        ("struct A { virtual void f(); char a; }; struct D : A { double c; };", [(24, &[("a", 8), ("c", 16)]), (16, &[("a", 4), ("c", 8)])]),
+        ("struct D { virtual void f(); long long a : 3; int b; };", [(24, &[("b", 16)]), (24, &[("b", 16)])]),
+        (&format!("{S}struct D {{ virtual void f(); char c; S s; }};"), [(48, &[("c", 16), ("s", 32)]), (48, &[("c", 16), ("s", 32)])]),
+        (&format!("{S}struct D : S {{ virtual void f(); char c; }};"), [(32, &[("s", 16), ("c", 20)]), (32, &[("s", 16), ("c", 20)])]),
+        ("struct D { virtual void f(); };", [(8, &[]), (4, &[])]),
+    ];
+    for (src, both) in all {
+        for (ptr, (size, fields)) in [8, 4].into_iter().zip(both) {
+            assert_eq!(layout(src, "D", ptr, fields), size, "{ptr}: {src}");
+        }
+    }
+}
+
 /// What people paste: IDA, Ghidra, headers with annotations, C++.
 #[test]
 fn reads_what_people_paste() {

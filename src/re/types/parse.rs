@@ -2239,10 +2239,11 @@ impl<'a, 'k> Parser<'a, 'k> {
                 // The bitfield being filled: unit size, its offset, bits used.
                 let mut unit: Option<(u64, u64, u64)> = None;
                 let mut end = 0u64;
-                if vtable && !bases.first().is_some_and(|(t, _)| self.polymorphic(t)) {
-                    let p = self.ptr as u32;
+                // What is in it demands, other than the class itself.
+                let mut inside = 1;
+                let table = vtable && !bases.first().is_some_and(|(t, _)| self.polymorphic(t));
+                if table {
                     out.push(Field { name: "__vfptr".into(), ty: Type::Pointer(Box::new(Type::Pointer(Box::new(Type::Function)))), offset: 0, bits: None });
-                    (at, align, end) = (p as u64, p.min(pack), p as u64);
                 }
                 for (mut ty, line) in std::mem::take(bases) {
                     self.resolve(&mut ty, line, false)?;
@@ -2250,7 +2251,7 @@ impl<'a, 'k> Parser<'a, 'k> {
                     // Packing lowers a base like any field.
                     let firm = self.forced(&ty);
                     let a = natural.min(pack.max(firm));
-                    demanded = demanded.max(firm);
+                    inside = inside.max(firm);
                     align = align.max(a);
                     if self.empty(&ty) {
                         continue;
@@ -2271,7 +2272,7 @@ impl<'a, 'k> Parser<'a, 'k> {
                     let (size, natural) = self.measure(&ty, f.line)?;
                     let firm = self.forced(&ty);
                     let a = natural.min(pack.max(firm)).max(f.align);
-                    demanded = demanded.max(firm).max(f.align);
+                    inside = inside.max(firm).max(f.align);
                     let start = if union { 0 } else { at };
                     if let Some(width) = f.bits {
                         if !matches!(size, 1 | 2 | 4 | 8) || matches!(ty, Type::Array(..) | Type::Pointer(_)) {
@@ -2313,6 +2314,14 @@ impl<'a, 'k> Parser<'a, 'k> {
                         return Err(format!("line {}: '{name}' is too large", f.line));
                     }
                     out.push(Field { name: f.name.into(), ty, offset: offset as u32, bits: None });
+                }
+                demanded = demanded.max(inside);
+                if table {
+                    // MSVC lays out everything else first and then moves it out of the way of the pointer, by as much as
+                    // keeps it aligned. With 4-byte pointers and a double that is 8.
+                    let by = round(self.ptr as u64, align.max(inside));
+                    out[1..].iter_mut().for_each(|f| f.offset += by as u32);
+                    (end, align) = (end + by, align.max((self.ptr as u32).min(pack)));
                 }
                 for f in &out {
                     self.lengths(&f.ty, &out, own)?;

@@ -2,7 +2,7 @@
 use super::{keys, memory::Pages};
 use crate::{
     core::ask::{Ask, Func, Mistake, Scope, Value},
-    dbg::{Memory, moment::When},
+    dbg::{Memory, Status, moment::When},
     re::{know::Object, types::{Kind, Type}},
     ui::{
         app::App,
@@ -70,7 +70,29 @@ pub(super) enum Why {
     /// It was an address of another run, which means nothing in this one.
     Earlier,
     Ended,
+    /// hexed has let go of the program, which runs on.
+    Left,
     Starting,
+}
+
+/// The program that was looked at last, if that is over for hexed.
+#[derive(Clone, Copy)]
+pub(super) struct Gone {
+    pid: u32,
+    /// It was only let go.
+    left: bool,
+    /// It was made of the file that is looked at now.
+    here: bool,
+}
+
+impl Gone {
+    pub fn of(last: &Look, doc: &Doc) -> Option<Self> {
+        let v = last.now.filter(|_| last.phase == Phase::Ended)?;
+        Some(Self { pid: v.pid, left: v.status == Status::Detached, here: doc.live.is_none() && doc.buffer.path.as_ref().is_some_and(|p| session::same_path(p, &v.program)) })
+    }
+    fn why(self) -> Why {
+        if self.left { Why::Left } else { Why::Ended }
+    }
 }
 
 /// What a question was understood as, and what that depends on.
@@ -123,13 +145,12 @@ impl Scope for Through<'_> {
 }
 
 impl Finder {
-    /// Where an object is now. Without a reason and without an address it is about to be known. `ended` is the
-    /// process that was looked at last, if that is over.
-    pub fn find(&mut self, ctx: &Context, doc: &Doc, look: &Look, ended: Option<u32>, o: &Object, pages: &Pages) -> (Option<u64>, Option<Why>) {
+    /// Where an object is now. Without a reason and without an address it is about to be known.
+    pub fn find(&mut self, ctx: &Context, doc: &Doc, look: &Look, over: Option<Gone>, o: &Object, pages: &Pages) -> (Option<u64>, Option<Why>) {
         self.links.clear();
         let pid = look.now.map_or(0, |v| v.pid);
         if doc.live.is_none() && o.pid.is_some() {
-            return (None, Some(if ended == o.pid { Why::Ended } else { Why::Earlier }));
+            return (None, Some(over.filter(|x| Some(x.pid) == o.pid).map_or(Why::Earlier, Gone::why)));
         }
         if doc.live.is_some() && o.pid.is_some_and(|p| p != pid) {
             return (None, Some(Why::Earlier));
@@ -165,7 +186,11 @@ impl Finder {
             return (a.va, None);
         }
         let mistake = |text: String| Some(Why::Mistake(Mistake { at: 0..o.at.len(), text }));
+        // A way through pointers that the program had set leads nowhere in its file, which is nobody's mistake.
+        let over = over.filter(|x| x.here && !self.links.is_empty());
         match value {
+            Ok(Value::Number { v, .. }) if over.is_some() && doc.image.as_ref().is_none_or(|i| i.va_to_offset(v as u64).is_none()) => (None, over.map(Gone::why)),
+            Err(_) if over.is_some() => (None, over.map(Gone::why)),
             Ok(Value::Number { v, .. }) => {
                 let now = ctx.input(|i| i.time);
                 let left = a.at + MOVES - now;
