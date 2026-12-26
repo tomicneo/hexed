@@ -34,7 +34,7 @@ use crate::{
         debug::{
             describe,
             names::Eyes,
-            panel::{cell, child, gap, hex, item, quiet, ring},
+            panel::{cell, child, gap, hex, item, menu as row_menu, quiet, ring},
         },
         doc::{Action, Doc},
         look::{Look, Phase},
@@ -145,6 +145,9 @@ pub struct State {
     /// By its address and its type, since a structure may begin with another one.
     left: HashMap<(Home, String, String), Left>,
     typing: Option<Typing>,
+    /// The object whose tab gets another name, and what was typed of it.
+    naming: Option<(Object, String)>,
+    menu: Menu,
     finder: Finder,
     told: Told,
     /// Sizes of the blocks behind pointers that were just unfolded.
@@ -260,6 +263,34 @@ fn alone(types: &Types, name: &str, ty: Type) -> Arc<Class> {
     Arc::new(Class { name: name.into(), size, align: 1, union: false, packed: false, range: 0..0, pieces: vec![field], locked: Some(LOCKED) })
 }
 
+/// Whether a menu that was opened in the pane has just closed.
+#[derive(Default)]
+struct Menu {
+    open: bool,
+    /// The last press was in the pane.
+    here: bool,
+    /// For how many frames after it is closed the keyboard may still be on its way out of it.
+    after: u8,
+}
+
+impl Menu {
+    fn closed(&mut self, ctx: &Context, pane: Rect, open: bool) -> bool {
+        if !self.open && let Some(p) = ctx.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.any_pressed())) {
+            self.here = pane.contains(p);
+        }
+        if open && !self.open {
+            self.after = if self.here { 4 } else { 0 };
+        }
+        self.open = open;
+        let closed = !open && self.after > 0;
+        if closed {
+            self.after -= 1;
+            ctx.request_repaint();
+        }
+        closed
+    }
+}
+
 /// Only reads the app. What is to change goes into `actions`.
 pub(in crate::ui) fn show(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, actions: &mut Vec<Action>) {
     s.watching = None;
@@ -271,9 +302,15 @@ pub(in crate::ui) fn show(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, acti
     // A click takes the keyboard from whoever has it. After a button or a word nobody would have it, although one
     // goes on with the same row, unless it has led somewhere else.
     let ctx = ui.ctx();
+    let popup = Popup::is_any_open(ctx);
+    // Nor does a menu that was opened here give it back, whether something was chosen there or not.
+    let busy = s.editing.is_some() || s.rows.wants.is_some() || app.classes.share.is_some() || s.rows.draw.typing.is_some() || s.rows.draw.naming.is_some();
+    if s.rows.draw.menu.closed(ctx, rect, popup) && !busy && ctx.memory(|m| m.focused().is_none()) {
+        (s.entered, s.rows.draw.menu.after) = (true, 0);
+    }
     let clicked = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| rect.contains(p)));
     let stays = actions.iter().all(|a| matches!(a, Action::Class(a) if !matches!(a, Act::Show(_))));
-    if clicked && stays && !Popup::is_any_open(ctx) && ctx.memory(|m| m.focused().is_none()) && let Some(k) = &s.focus {
+    if clicked && stays && !popup && ctx.memory(|m| m.focused().is_none()) && let Some(k) = &s.focus {
         ctx.memory_mut(|m| m.request_focus(row_id(k)));
     }
 }
@@ -309,8 +346,13 @@ fn content(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, st: &mut State, act
         let list = rect.with_max_x(rect.left() + LIST);
         ui.painter().vline(list.right() + 0.5, list.y_range(), Stroke::new(1.0, LINE()));
         let mut u = child(ui, list.shrink2(vec2(6.0, 6.0)), list, "classes-list");
-        if let Some(name) = choose(&mut u, &f, st, "classes-list-filter") {
-            chosen(&ctx, &f, st, name, actions);
+        if let Some(name) = choose(&mut u, &f, st, "classes-list-filter", true) {
+            // An object of it that is open is what one looks for here. Another click goes on to the next one.
+            let mut open = (1..=project.objects.len()).map(|i| (n + i) % project.objects.len()).filter(|i| project.objects[*i].ty == name);
+            match open.next().filter(|_| st.typing.as_ref().is_none_or(|t| t.new.is_none())) {
+                Some(i) => bring(&f, s, st, i),
+                None => chosen(&ctx, &f, st, name, actions),
+            }
         }
         rect.min.x = list.right() + 1.0;
     }
@@ -547,8 +589,9 @@ fn another(ui: &mut Ui, rect: Rect, f: &Seen, s: &mut Pane, st: &mut State, acti
 
 // ---------------------------------------------------------------- The list of classes
 
-/// Every class of the user, and with a filter those of others. Returns the one that was chosen.
-fn choose(ui: &mut Ui, f: &Seen, st: &mut State, id: &str) -> Option<String> {
+/// Every class of the user, and with a filter those of others. Returns the one that was chosen. `goes`: it leads
+/// to an object of the class, if one is open.
+fn choose(ui: &mut Ui, f: &Seen, st: &mut State, id: &str, goes: bool) -> Option<String> {
     let id = panes::id(id);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
     let resp = input(ui, r, id, &mut st.search, "Find a class", ph::MAGNIFYING_GLASS, false, None);
@@ -596,7 +639,14 @@ fn choose(ui: &mut Ui, f: &Seen, st: &mut State, id: &str) -> Option<String> {
             let open = f.opened(name);
             let left = if open > 0 { text_right(ui, pos2(left - 7.0, y), &format!("{open} open"), theme::ui(10.5), FAINT()) } else { left };
             text_at(ui, pos2(r.left() + 6.0, y), name, theme::ui(12.0), mix(DIM(), TEXT(), 0.7), left - r.left() - 12.0);
-            if resp.on_hover_text(format!("{name}, {}", plural(size as u64, "byte", "bytes"))).clicked() {
+            let new = st.typing.as_ref().is_some_and(|t| t.new.is_some());
+            let does = match open {
+                _ if new => "\nClick to open one of these",
+                n if goes && n > (shown == Some(name)) as usize => "\nClick to go to its object",
+                _ if shown.is_none() || shown == Some(name) => "",
+                _ => "\nClick to show this object as one",
+            };
+            if resp.on_hover_text(format!("{name}, {}{does}", plural(size as u64, "byte", "bytes"))).clicked() {
                 out = Some(name.to_string());
             }
         }
@@ -642,7 +692,7 @@ fn picker(ui: &mut Ui, left: Pos2, ty: &str, tip: &str, f: &Seen, st: &mut State
                 st.search.clear();
                 ui.memory_mut(|m| m.request_focus(panes::id("classes-picker-filter")));
             }
-            name = choose(ui, f, st, "classes-picker-filter");
+            name = choose(ui, f, st, "classes-picker-filter", false);
             if name.is_some() {
                 ui.close();
             }
@@ -660,11 +710,81 @@ fn title(o: &Object) -> &str {
     if !o.name.is_empty() { &o.name } else if !o.ty.is_empty() { &o.ty } else { &o.at }
 }
 
+/// Where each object is, as far as the tabs need it to be told apart: those with the title of another one.
+fn wheres(all: &[Object]) -> Vec<String> {
+    let alike = |i: usize| all.iter().enumerate().filter(move |(j, o)| *j != i && title(o) == title(&all[i]));
+    let one = |(i, o): (usize, &Object)| {
+        // Without a class the title is the address.
+        if alike(i).next().is_none() || title(o) == o.at {
+            return String::new();
+        }
+        let short = moduleless(&o.at);
+        if alike(i).any(|(_, x)| moduleless(&x.at) == short) { o.at.clone() } else { short }
+    };
+    all.iter().enumerate().map(one).collect()
+}
+
+/// An address without the names of modules, which are mostly the same one and longer than all the rest.
+fn moduleless(at: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.');
+    let (mut out, mut rest) = (String::new(), at);
+    while let Some(c) = rest.chars().next() {
+        let quoted = rest.strip_prefix('"').and_then(|r| r.find('"')).map(|i| i + 2);
+        let n = quoted.unwrap_or_else(|| rest.find(|c| !word(c)).unwrap_or(rest.len()).max(c.len_utf8()));
+        let (one, behind) = rest.split_at(n);
+        let module = behind.starts_with('+') && (quoted.is_some() || one.contains('.'));
+        if !module {
+            out += one;
+        }
+        rest = behind;
+    }
+    out
+}
+
+/// Bring the tab of another object to the front, and remember this one.
+fn bring(f: &Seen, s: &mut Pane, st: &mut State, i: usize) {
+    st.typing = None;
+    // The row that had the keyboard belongs to the other object.
+    st.enters = true;
+    if i != f.n {
+        s.back.extend(f.object().cloned());
+        s.forward.clear();
+        s.tab.insert(f.home.clone(), i);
+    }
+}
+
+/// The field for what a tab is called. Its class has a name already, and this is that of the object alone.
+fn naming(ui: &mut Ui, rect: Rect, f: &Seen, st: &mut State, actions: &mut Vec<Action>) {
+    let Some((was, text)) = &mut st.naming else { return };
+    let id = panes::id("classes-tab-name");
+    let resp = input(ui, rect, id, text, if was.ty.is_empty() { "Name" } else { &was.ty }, "", false, None);
+    resp.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Name of the object"));
+    if !resp.lost_focus() {
+        return;
+    }
+    let (enter, escape) = ui.input(|i| (i.key_pressed(eframe::egui::Key::Enter), i.key_pressed(eframe::egui::Key::Escape)));
+    if enter
+        && let Some(n) = f.project.objects.iter().position(|o| o == was)
+        && text.trim() != was.name
+    {
+        actions.push(Action::Class(Act::Object { n, was: was.clone(), now: Some(Object { name: text.trim().into(), ..was.clone() }) }));
+    }
+    st.enters |= enter || escape;
+    st.naming = None;
+}
+
 fn tabs(ui: &mut Ui, rect: Rect, f: &Seen, s: &mut Pane, st: &mut State, actions: &mut Vec<Action>) {
     let new = st.typing.as_ref().is_some_and(|t| t.new.is_some());
     let p = ui.painter().clone();
     p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, LINE()));
-    let widths: Vec<f32> = f.project.objects.iter().map(|o| galley(ui, title(o), medium(11.5), TEXT(), 130.0).size().x + 32.0).collect();
+    let wheres = wheres(&f.project.objects);
+    if st.naming.as_ref().is_some_and(|x| !f.project.objects.contains(&x.0)) {
+        st.naming = None;
+    }
+    let named = |st: &State, o: &Object| st.naming.as_ref().is_some_and(|x| x.0 == *o);
+    let behind = |ui: &Ui, i: usize| if wheres[i].is_empty() { 0.0 } else { galley(ui, &wheres[i], mono(10.5), FAINT(), 130.0).size().x + 6.0 };
+    let width = |(i, o): (usize, &Object)| if named(st, o) { 150.0 } else { galley(ui, title(o), medium(11.5), TEXT(), 130.0).size().x + behind(ui, i) + 32.0 };
+    let widths: Vec<f32> = f.project.objects.iter().enumerate().map(width).collect();
     let all: f32 = widths.iter().sum();
     let room = rect.with_max_x(rect.right() - 32.0);
     let mut u = child(ui, room, room, "classes-tabs");
@@ -675,10 +795,14 @@ fn tabs(ui: &mut Ui, rect: Rect, f: &Seen, s: &mut Pane, st: &mut State, actions
         for (i, (o, w)) in f.project.objects.iter().zip(&widths).enumerate() {
             let r = Rect::from_min_size(pos2(x, line.top() + 4.0), vec2(w - 3.0, TABS - 8.0));
             x += w;
+            if named(st, o) {
+                naming(ui, r, f, st, actions);
+                continue;
+            }
             let on = i == f.n && !new;
             let id = panes::id(("classes-tab", i));
             let resp = ui.interact(r, id, Sense::click());
-            resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, format!("Object {}", title(o))));
+            resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, format!("Object {} {}", title(o), wheres[i]).trim_end()));
             let close = Rect::from_center_size(pos2(r.right() - 11.0, r.center().y), vec2(16.0, 16.0));
             let c = ui.interact(close, id.with("close"), Sense::CLICK);
             c.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Close {}", title(o))));
@@ -691,18 +815,30 @@ fn tabs(ui: &mut Ui, rect: Rect, f: &Seen, s: &mut Pane, st: &mut State, actions
             }
             ring(ui, r, &resp);
             let color = if on { TEXT() } else { mix(DIM(), TEXT(), t) };
-            text_at(ui, pos2(r.left() + 8.0, r.center().y), title(o), medium(11.5), color, w - 32.0);
+            let end = text_at(ui, pos2(r.left() + 8.0, r.center().y), title(o), medium(11.5), color, w - 32.0 - behind(ui, i));
+            text_at(ui, pos2(end + 6.0, r.center().y), &wheres[i], mono(10.5), FAINT(), 130.0);
             if over || on {
                 let h = anim::hover(ui.ctx(), c.id, c.hovered());
                 ui.painter().rect_filled(close, 4.0, fade(LINE_STRONG(), h));
                 ui.painter().text(close.center(), Align2::CENTER_CENTER, ph::X, icon(9.5), mix(FAINT(), TEXT(), h));
             }
-            if c.clicked() || resp.middle_clicked() {
+            let mut closes = c.clicked() || resp.middle_clicked();
+            let mut names = resp.double_clicked();
+            row_menu(&resp, |ui| {
+                names |= item(ui, ph::TAG, "Rename", "", None);
+                closes |= item(ui, ph::X, "Close", "", None);
+            });
+            if names {
+                st.naming = Some((o.clone(), o.name.clone()));
+                begin(ui.ctx(), panes::id("classes-tab-name"), &o.name);
+                ui.scroll_to_rect(r.with_max_x(r.left() + 150.0), None);
+            }
+            if closes {
                 actions.push(Action::Class(Act::Object { n: i, was: o.clone(), now: None }));
                 // The ones behind it move up.
                 s.tab.insert(f.home.clone(), f.n - (i < f.n) as usize);
                 st.enters = true;
-            } else if resp.clicked() {
+            } else if resp.clicked() && !names {
                 to = Some(i);
             }
             resp.on_hover_text(if o.ty.is_empty() { o.at.clone() } else { format!("{} at {}", o.ty, o.at) });
@@ -712,14 +848,7 @@ fn tabs(ui: &mut Ui, rect: Rect, f: &Seen, s: &mut Pane, st: &mut State, actions
         }
     });
     if let Some(i) = to {
-        st.typing = None;
-        // The row that had the keyboard belongs to the other object.
-        st.enters = true;
-        if i != f.n {
-            s.back.extend(f.object().cloned());
-            s.forward.clear();
-            s.tab.insert(f.home.clone(), i);
-        }
+        bring(f, s, st, i);
         ui.ctx().request_repaint();
     }
     let add = Rect::from_center_size(pos2((rect.left() + all + 18.0).min(rect.right() - 16.0), rect.center().y), vec2(22.0, 22.0));
@@ -1136,9 +1265,21 @@ fn head(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, s: &mut Pane, st: &mut St
     if let Some(c) = s.editing.as_ref().map(|e| e.cell.clone()).filter(|c| c.key == Key::default() || matches!(c.what, Part::Size | Part::Address)) {
         let row = s.rows.plan.find(&c.key).map(|i| s.rows.plan.row(i)).unwrap_or_else(Row::nobody);
         let (from, to) = if c.what == Part::Name { (rect.left() + PAD - 6.0, (left + 40.0).max(rect.left() + 200.0)) } else {
-            // Where there is no room for it beside the number, that has to go.
-            let from = if end + 100.0 <= right { end + 10.0 } else { (behind + 8.0).min(right - 90.0) };
-            (from, (from + 90.0).max(end))
+            // There may be three of them, and none says by itself what it is for.
+            let what = match c.what {
+                Part::Address => "Go to".to_string(),
+                _ if c.key == Key::default() => "Class size".into(),
+                _ => format!("Insert bytes at {:X}", row.offset),
+            };
+            let g = galley(ui, &what, theme::ui(11.5), DIM(), (right - left - 96.0).max(0.0));
+            let wide = g.size().x + 96.0;
+            // Where there is no room for it beside the number, that has to go, and then the address as well.
+            let from = [end, behind].into_iter().map(|x| x + 10.0).find(|x| x + wide <= right).unwrap_or(left + 4.0);
+            let line = Rect::from_min_max(pos2(from - 4.0, y - 11.0), pos2(from + wide, y + 11.0));
+            ui.painter().rect_filled(Rect::from_min_max(line.min, pos2(line.right().max(end), line.bottom())), 0.0, BG());
+            ui.interact(line, panes::id("classes-box-of"), Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::Label, true, &what));
+            ui.painter().galley(pos2(from, y - g.size().y / 2.0), g, DIM());
+            (from + wide - 90.0, from + wide)
         };
         let r = Rect::from_min_max(pos2(from, y - 10.0), pos2(to.min(right), y + 10.0));
         ui.painter().rect_filled(r, 5.0, BG());

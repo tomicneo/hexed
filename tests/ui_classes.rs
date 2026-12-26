@@ -1712,3 +1712,76 @@ fn a_virtual_function_gets_a_name() {
     settle(&mut h, 60);
     assert_ne!(doc(&h).image.as_ref().unwrap().name_at(CODE + 0x40), Some("strike"));
 }
+
+/// Three keys open the same small field in the head, which says what it is for.
+#[test]
+fn a_field_in_the_head_says_what_it_is_for() {
+    let (mut h, _) = player();
+    goto(&mut h, "18");
+    let field = |h: &H, what: &str, name: &str| {
+        says(h, what);
+        let r = |id: Id| h.ctx.read_response(id).unwrap().rect;
+        let (label, field) = (h.get_by_label(what).rect(), r(Id::unique("classes-cell")));
+        assert!(label.contains_rect(field.shrink(1.0)) && field.left() - label.left() > 30.0, "{name}: {label:?} {field:?}");
+    };
+    keys(&mut h, "g");
+    field(&h, "Go to", "goto");
+    shot(&mut h, "classes-box-goto");
+    key(&mut h, Key::Escape);
+    key(&mut h, Key::Insert);
+    field(&h, "Insert bytes at 18", "insert");
+    shot(&mut h, "classes-box-insert");
+    key(&mut h, Key::Escape);
+    click(&mut h, "More about the class");
+    click_part(&mut h, "Size…");
+    settle(&mut h, 6);
+    field(&h, "Class size", "size");
+    shot(&mut h, "classes-box-size");
+    key(&mut h, Key::Escape);
+    assert_eq!(focus(&h), "18");
+}
+
+/// The menu of the class and what it opens take the keyboard, and it comes back to the row.
+#[test]
+fn the_menu_of_the_class_gives_the_keyboard_back() {
+    let (mut h, _) = player();
+    goto(&mut h, "18");
+    let choose = |h: &mut H, what: &str| {
+        click(h, "More about the class");
+        settle(h, 6);
+        click_part(h, what);
+        settle(h, 10);
+    };
+    for what in ["Work out its fields", "Show addresses", "Duplicate"] {
+        choose(&mut h, what);
+        assert_eq!(focus(&h), "18", "after {what}");
+        keys(&mut h, "n");
+        assert!(h.state().classes.pane.editing.is_some(), "the next key is one of the row, after {what}");
+        key(&mut h, Key::Escape);
+    }
+    // Nothing was chosen.
+    click(&mut h, "More about the class");
+    key(&mut h, Key::Escape);
+    settle(&mut h, 10);
+    assert_eq!(focus(&h), "18");
+    click(&mut h, "Class: Player");
+    key(&mut h, Key::Escape);
+    settle(&mut h, 10);
+    assert_eq!(focus(&h), "18");
+    // The dialog has all keys while it is there.
+    choose(&mut h, "Export");
+    assert!(h.state().classes.share.is_some(), "{}", said(&h));
+    let before = kept(&h);
+    keys(&mut h, "f");
+    assert_eq!(kept(&h), before);
+    key(&mut h, Key::Escape);
+    settle(&mut h, 30);
+    assert!(h.state().classes.share.is_none());
+    assert_eq!(focus(&h), "18");
+    // What opens a field of its own keeps the keyboard there.
+    choose(&mut h, "Rename the class");
+    text(&mut h, "Hero");
+    key(&mut h, Key::Enter);
+    assert!(kept(&h).source.contains("struct Hero"), "{}", kept(&h).source);
+    assert_eq!(focus(&h), "18");
+}

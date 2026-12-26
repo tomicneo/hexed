@@ -223,6 +223,9 @@ pub(super) fn show(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
     let closing = *phase == Phase::Closing;
     let t = anim::open(ctx, id, !closing, if closing { 0.09 } else { 0.13 });
     if closing && t <= 0.0 {
+        // Whoever asked for it from Classes goes on with the same row. Before, it would not have let the keyboard go.
+        app.classes.pane.entered |= ctx.memory(|m| m.focused().is_none()) && app.panes.focused().is_some_and(|p| p.view == View::Classes);
+        ctx.request_repaint();
         return;
     }
     // Something has to have the keys, or those behind would.

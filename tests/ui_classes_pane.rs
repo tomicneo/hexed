@@ -725,3 +725,85 @@ fn a_class_is_chosen_for_a_new_object() {
     }
     says(&h, "health 100");
 }
+
+fn shown(h: &H) -> (usize, usize) {
+    let p = &h.state().classes.pane;
+    (p.tab.values().copied().next().unwrap_or(0), kept(h).objects.len())
+}
+
+/// A class of the list leads to its object if one is open, to the next one with every click. Only one that is
+/// open nowhere is laid over what is shown, and the class in the head always is.
+#[test]
+fn the_list_leads_to_an_object_that_is_open() {
+    let source = format!("{PLAYER}\nstruct Other {{\n    int a;\n}};");
+    let (mut h, _) = pane(&source, &[("rcx", "Item"), ("[game.exe+3010]", "Player"), ("rcx+100", "Player")]);
+    fill(&mut h);
+    click(&mut h, "Object Item");
+    settle(&mut h, 10);
+    let before = kept(&h);
+    assert_eq!(shown(&h), (0, 3));
+    for wanted in [1, 2, 1] {
+        click(&mut h, "Class Player");
+        settle(&mut h, 10);
+        assert_eq!((shown(&h), kept(&h)), ((wanted, 3), before.clone()), "nothing is changed");
+        // The keyboard goes along.
+        assert!(h.ctx.memory(|m| m.focused()).is_some_and(|f| h.state().classes.pane.focus.as_ref().is_some_and(|k| f == draw::row_id(k))));
+    }
+    shot(&mut h, "classes-pane-list");
+    click(&mut h, "Class Other");
+    settle(&mut h, 10);
+    assert_eq!((shown(&h), &*kept(&h).objects[1].ty), ((1, 3), "Other"));
+    // In the head it is what this object is.
+    click(&mut h, "Class: Other");
+    settle(&mut h, 10);
+    let r = h.query_all_by(|n| n.label().is_some_and(|l| l == "Class Item")).map(|n| n.rect()).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap();
+    click_at(&mut h, r.center(), PointerButton::Primary);
+    settle(&mut h, 10);
+    assert_eq!((shown(&h), &*kept(&h).objects[1].ty), ((1, 3), "Item"));
+}
+
+/// Several objects of one class are told apart by where they are, or by a name of their own.
+#[test]
+fn tabs_of_one_class_are_told_apart() {
+    let (mut h, _) = pane(PLAYER, &[("[game.exe+3010]", "Player"), ("[game.exe+3018]", "Player"), ("rcx", "Item")]);
+    for t in ["Object Player [+3010]", "Object Player [+3018]", "Object Item"] {
+        says(&h, t);
+    }
+    shot(&mut h, "classes-pane-tabs");
+    let r = h.get_by_label("Object Player [+3018]").rect();
+    click_at(&mut h, r.left_center() + vec2(12.0, 0.0), PointerButton::Secondary);
+    settle(&mut h, 10);
+    shot(&mut h, "classes-pane-tab-menu");
+    click(&mut h, "Rename");
+    settle(&mut h, 5);
+    typed(&mut h, "Second");
+    shot(&mut h, "classes-pane-tab-name");
+    press(&mut h, Key::Enter);
+    settle(&mut h, 10);
+    assert_eq!(kept(&h).objects.iter().map(|o| &*o.name).collect::<Vec<_>>(), ["", "Second", ""]);
+    // The first one is the only one left without a name, and needs no address any more.
+    for t in ["Object Player", "Object Second", "Object Item"] {
+        says(&h, t);
+    }
+    shot(&mut h, "classes-pane-tabs-named");
+    // Escape leaves it as it was, and undoing takes the name back.
+    let r = h.get_by_label("Object Second").rect();
+    click_at(&mut h, r.left_center() + vec2(12.0, 0.0), PointerButton::Secondary);
+    settle(&mut h, 10);
+    click(&mut h, "Rename");
+    settle(&mut h, 5);
+    typed(&mut h, "Third");
+    press(&mut h, Key::Escape);
+    settle(&mut h, 10);
+    assert_eq!(kept(&h).objects[1].name, "Second");
+    act(&mut h, Act::Undo);
+    settle(&mut h, 10);
+    says(&h, "Object Player [+3018]");
+    // The menu closes it as well.
+    let r = h.get_by_label("Object Player [+3018]").rect();
+    click_at(&mut h, r.left_center() + vec2(12.0, 0.0), PointerButton::Secondary);
+    settle(&mut h, 10);
+    click(&mut h, "Close");
+    settle(&mut h, 10);
+    assert_eq!(kept(&h).objects.len(), 2);
+}
