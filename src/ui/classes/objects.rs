@@ -35,7 +35,8 @@ pub fn lasting(app: &App, doc: &Doc, at: &str) -> Result<Object, String> {
     if let Ok(va) = u64::from_str_radix(text.trim().trim_start_matches("0x"), 16) {
         let module = match look.now.filter(|_| doc.live.is_some()) {
             Some(v) => v.module_at(va).map(|m| (&m.name, m.base)),
-            None => doc.image.as_ref().filter(|i| doc.live.is_none() && i.base > 0 && i.base <= va).map(|i| (&doc.name, i.base)),
+            // The heap of a program that has ended lies above it as well, and is no place in the file.
+            None => doc.image.as_ref().filter(|i| doc.live.is_none() && i.base > 0 && i.span().is_some_and(|s| (i.base..s.end).contains(&va))).map(|i| (&doc.name, i.base)),
         };
         let within = module.and_then(|(name, base)| asking.lasting(&format!("\"{name}\"+0x{:X}", va - base)).ok());
         if let Some((t, a)) = within.filter(|w| matches!(asking.value(&w.1), Ok(Value::Number { v, .. }) if v == va as u128)) {
