@@ -224,7 +224,7 @@ fn pin(app: &App, site: &keys::Site, row: &Row) -> Result<Pinned, String> {
     if d.live.is_some() {
         pid = Some(app.debug.view().filter(|v| v.alive()).ok_or("The program has ended")?.pid);
         if app.debug.past.when != When::Now {
-            return Err("Back to now first".into());
+            return Err("Go back to now first".into());
         }
     }
     let va = row.va.ok_or("There is nothing there")?;

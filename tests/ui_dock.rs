@@ -266,32 +266,56 @@ fn a_number_is_offered_in_every_way_it_can_be_read() {
         typed(h, text);
         settle(h, 20);
     };
-    // Enter does what it always did, which here is to take it for an offset.
+    // Exactly what the listing draws is the place that it is drawn at.
     let end = format!("{:X}", va & 0xFFFFFFF);
     ask(&mut h, &end);
     let chosen = |h: &H, label: &str| h.query_by(|n| n.toggled() == Some(egui::accesskit::Toggled::True) && n.label().is_some_and(|l| l == label)).is_some();
-    assert!(chosen(&h, &format!("Offset {end}")));
-    h.get_by_label(&format!("Address {va:X}"));
+    assert!(chosen(&h, &format!("Address {va:X}")));
+    h.get_by_label(&format!("Offset {end}"));
     shot(&mut h, "goto-readings");
     press(&mut h, Key::Enter);
-    assert_eq!(doc(&h).view.cursor, va & 0xFFFFFFF);
+    assert_eq!(doc(&h).view.cursor, e);
     // The arrow keys choose, and so does the mouse.
     ask(&mut h, &end);
     for _ in 0..3 {
-        if chosen(&h, &format!("Address {va:X}")) {
+        if chosen(&h, &format!("Offset {end}")) {
             break;
         }
         press(&mut h, Key::ArrowDown);
         settle(&mut h, 5);
     }
     press(&mut h, Key::Enter);
-    assert_eq!(doc(&h).view.cursor, e);
+    assert_eq!(doc(&h).view.cursor, va & 0xFFFFFFF);
     assert!(!h.state().palette.open);
     go(&mut h, 0..1, true);
     ask(&mut h, &end);
-    h.get_by_label(&format!("Address {va:X}")).click();
+    h.get_by_label(&format!("Offset {end}")).click();
     settle(&mut h, 10);
-    assert_eq!(doc(&h).view.cursor, e);
+    assert_eq!(doc(&h).view.cursor, va & 0xFFFFFFF);
+    // Where nothing speaks for an address, Enter does what it always did, which is to take a number for an offset.
+    let d = doc(&h);
+    let (img, starts) = (d.image.clone().unwrap(), d.know.starts.clone());
+    let text = img.sections.iter().find(|s| s.name == ".text").unwrap();
+    let named = |va: u64| img.name_at(va).is_some() || starts.binary_search(&va).is_ok();
+    let short = |va: u64| format!("{:X}", va - img.base);
+    let middle = (text.va + 1..text.va + 0x4000).find(|&va| !named(va)).unwrap();
+    let start = (text.va + 1..text.va + 0x4000).find(|&va| named(va)).unwrap();
+    go(&mut h, 0..1, true);
+    ask(&mut h, &short(middle));
+    assert!(chosen(&h, &format!("Offset {}", short(middle))));
+    press(&mut h, Key::Escape);
+    // A function begins there.
+    ask(&mut h, &short(start));
+    assert!(chosen(&h, &format!("Address {start:X}")), "{start:X}");
+    press(&mut h, Key::Escape);
+    // Somebody is in the listing.
+    go(&mut h, e..e + 1, false);
+    let ctx = h.ctx.clone();
+    h.state_mut().act(&ctx, Action::Reveal(hexed::ui::panes::View::Disassembly));
+    settle(&mut h, 10);
+    ask(&mut h, &short(middle));
+    assert!(chosen(&h, &format!("Address {middle:X}")), "{middle:X}");
+    press(&mut h, Key::Escape);
     // What can only be one thing is drawn as before.
     ask(&mut h, &format!("{va:X}"));
     h.get_by_label(&format!("Go to {e:X}"));

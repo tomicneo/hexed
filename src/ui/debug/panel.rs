@@ -127,7 +127,7 @@ pub fn area(ui: &mut Ui, rect: Rect, tab: Tab, dbg: &mut Debugger, doc: Option<&
         memory: look.moment.map(|m| m as &dyn Memory),
         bytes: doc.filter(|_| past.is_none()).map(|d| d.buffer.view()),
         session: own.session.filter(|_| past.is_none()),
-        locked: if past.is_some() { "Back to now first" } else { "Pause the program first" },
+        locked: if past.is_some() { "Go back to now first" } else { "Pause the program first" },
         missing: if past.is_some() { "not kept" } else if view.alive() { "not readable" } else { "" },
     };
     // The memory of a program that has ended is gone. What was read of it stays.

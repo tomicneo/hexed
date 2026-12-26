@@ -98,7 +98,7 @@ pub static ALL: &[Tool] = &[
         need("at", Text, "Address, name such as `main` or \"kernel32!CreateFileW\", or expression"),
         may("kind", OneOf(&["execute", "hardware", "write", "access"]), "`write` and `access` watch data"),
         may("size", Number, "For watching data: how many bytes, 4 if left out"),
-        may("condition", Text, "Stop only when this holds, such as `rcx == 5 && [rsp+8] != 0`. Numbers are hexadecimal"),
+        may("condition", Text, "Stop only when this is true, such as `rcx == 5 && [rsp+8] != 0`. Numbers are hexadecimal"),
         may("log", Text, "Do not stop but write this into the log, with expressions in braces: `key={text(rcx)} n={edx}`. `auto` writes the call with its arguments"),
         may("once", Flag, "Remove it when it is reached"),
     ]),
@@ -109,7 +109,7 @@ pub static ALL: &[Tool] = &[
     tool("pause", "pause the program", Area::Run, "Stop the running program where it is.", &[]),
     tool("step", "step", Area::Run, "Step the stopped program. `into` follows calls, `over` does not, `out` runs until the function returns.", &[may("how", OneOf(&["into", "over", "out"]), "`over` if left out"), may("count", Number, "How many steps, at most 200. Ends early at a breakpoint or exception"), WAIT]),
     tool("run_to", "run to an address", Area::Run, "Let the program run until it gets to an address.", &[need("at", Text, AT), WAIT]),
-    tool("run_until", "run until something holds", Area::Run, "Step the program, fast but far slower than running, until an expression holds.", &[need("expression", Text, "Such as `eax == 0` or `changed([rsp+28])`"), WAIT]),
+    tool("run_until", "run until something is true", Area::Run, "Step the program, fast but far slower than running, until an expression is true.", &[need("expression", Text, "Such as `eax == 0` or `changed([rsp+28])`"), WAIT]),
     tool("run_to_own_code", "run back to the program's own code", Area::Run, "Let it run until it is back in the code of the program itself, out of the libraries of Windows.", &[WAIT]),
     tool("select_thread", "select a thread", Area::Run, "Choose the thread that registers, stack and steps are about.", &[need("thread", Number, "Its id")]),
     // ---- Change

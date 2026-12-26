@@ -629,14 +629,14 @@ fn until_it_holds() {
         assert_eq!(v.status, Status::Stopped(Reason::Until), "{:?}", r.log());
         assert_ne!(r.read::<1>(room + 0x13), [0]);
         assert!(r.session.recording().is_none(), "it keeps nothing");
-        assert!(r.log().iter().any(|l| l.contains("It holds after")), "{:#?}", r.log());
+        assert!(r.log().iter().any(|l| l.contains("It was true after")), "{:#?}", r.log());
 
         // One that never does ends by F6.
         let (r, _) = at(f, "spin", "spin");
         r.session.send(ask("1 == 2".into()));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(r.next(Do::Pause).status, Status::Stopped(Reason::Pause));
-        assert!(r.log().iter().any(|l| l.contains("It did not hold in")), "{:#?}", r.log());
+        assert!(r.log().iter().any(|l| l.contains("It was not true in")), "{:#?}", r.log());
         r.session.send(Do::Stop);
         r.end();
     });

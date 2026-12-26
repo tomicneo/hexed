@@ -28,7 +28,7 @@ use eframe::egui::{self, Align2, Context, Id, Key, Modifiers, Popup, Rect, Role,
 use rayon::prelude::*;
 use std::sync::{Arc, OnceLock};
 
-const ROW: f32 = 38.0;
+pub(super) const ROW: f32 = 38.0;
 /// Fewer names than this are filtered on the spot; more go to a job.
 const AT_ONCE: usize = 20_000;
 /// Best known first, as the filter menu lists them.
@@ -57,7 +57,7 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, _settings: &mut Settings, a
     let s = &mut doc.symbols;
     filter(ui, "symbol-filter", &mut s.filter, "Filter by name, library or address");
     ui.add_space(6.0);
-    segmented(ui, "kind", &[(0usize, "All"), (1, "Imports"), (2, "Exports"), (3, "Symbols")], &mut s.kind);
+    segmented(ui, "kind", &[(0usize, "All"), (1, "Imports"), (2, "Exports"), (3, "Local")], &mut s.kind);
     let ran = ran_filter(ui, look, &known);
     refresh(ui, doc, &img, ran, &known);
     count(ui, doc);
@@ -503,7 +503,7 @@ pub(super) fn stop_menu(ui: &mut Ui, stop: Option<Stop>, actions: &mut Vec<Actio
 /// takes it for the place of the cursor.
 pub fn does(app: &mut App, ctx: &Context, view: View, cmd: Cmd) -> bool {
     let then = match cmd {
-        Cmd::ToggleBreakpoint => Then::Stop,
+        Cmd::ToggleBreakpoint | Cmd::Xrefs => Then::Stop,
         Cmd::LogHere => Then::Log,
         _ => return false,
     };
@@ -514,6 +514,16 @@ pub fn does(app: &mut App, ctx: &Context, view: View, cmd: Cmd) -> bool {
     };
     let Some(row) = ctx.data(|d| d.get_temp::<usize>(picked_id(filter))) else { return false };
     let Some(d) = app.docs.get(app.active) else { return false };
+    if cmd == Cmd::Xrefs {
+        let va = if view == View::Strings {
+            d.strings.shown.get(row).and_then(|i| d.va(d.strings.hits.get(*i as usize)?.offset))
+        } else {
+            d.symbols.shown.get(row).and_then(|i| Some(d.symbols.image.as_ref()?.symbols.get(*i as usize)?.va)).filter(|va| *va != 0)
+        };
+        let Some(va) = va else { return false };
+        app.act(ctx, Action::FindRefs(va));
+        return true;
+    }
     let look = app.debug.look();
     let stop = if view == View::Strings {
         strings::stop_at(d, &look, row)
@@ -590,7 +600,8 @@ fn visit(img: &Image, y: &Symbol) -> Action {
     }
 }
 
-fn symbol(ui: &mut Ui, doc: &mut Doc, look: &Look, img: &Image, y: &Symbol, (here, picked): (bool, bool), actions: &mut Vec<Action>) {
+/// A name with its menu, here and in Marks.
+pub(super) fn symbol(ui: &mut Ui, doc: &mut Doc, look: &Look, img: &Image, y: &Symbol, (here, picked): (bool, bool), actions: &mut Vec<Action>) {
     let (rect, resp) = named_row(ui, ROW, here, &y.name);
     if picked && !here {
         ui.painter().rect_filled(rect, 6.0, HOVER());
@@ -631,7 +642,10 @@ fn symbol(ui: &mut Ui, doc: &mut Doc, look: &Look, img: &Image, y: &Symbol, (her
     menu(&resp, |ui| {
         ui.set_width(230.0);
         ui.add_enabled_ui(y.va != 0, |ui| {
-            if menu_item(ui, ph::PENCIL_SIMPLE, "Rename…", &keys_for(Cmd::Rename)) {
+            if menu_item(ui, ph::GIT_BRANCH, "Find references", &commands::menu_keys(Cmd::Xrefs)) {
+                actions.push(Action::FindRefs(y.va));
+            }
+            if menu_item(ui, ph::PENCIL_SIMPLE, "Rename…", &commands::menu_keys(Cmd::Rename)) {
                 actions.push(Action::AskName(y.va));
             }
         });
@@ -656,9 +670,6 @@ fn symbol(ui: &mut Ui, doc: &mut Doc, look: &Look, img: &Image, y: &Symbol, (her
         ui.add_enabled_ui(y.va != 0, |ui| {
             if menu_item(ui, ph::HASH, "Copy address", "") {
                 actions.push(Action::CopyText(format!("{:X}", y.va), "Address copied"));
-            }
-            if menu_item(ui, ph::GIT_BRANCH, "Find references", "") {
-                actions.push(Action::FindRefs(y.va));
             }
         });
     });

@@ -1230,7 +1230,7 @@ fn a_recording_has_a_track() {
         h.state_mut().actions.clear();
         click(&mut h, "Step over");
         click(&mut h, "Step out");
-        assert!(matches!(&h.state().actions[..], [Action::Run(Cmd::StepOver), Action::Error(why)] if why == "Back to now first"), "{:?}", h.state().actions);
+        assert!(matches!(&h.state().actions[..], [Action::Run(Cmd::StepOver), Action::Error(why)] if why == "Go back to now first"), "{:?}", h.state().actions);
         h.state_mut().actions.clear();
         let track = at(&h, "Step of the recording");
         h.hover_at(track.center());
@@ -1680,7 +1680,8 @@ fn the_bar_says_that_it_learns() {
         steps(&mut h, 10);
         typed(&mut h, word);
         steps(&mut h, 10);
-        h.get_by_label_contains("Stop learning");
+        // This program has the words in its strings too.
+        h.get_by_label("Stop learning");
         press(&mut h, Key::Escape);
         steps(&mut h, 10);
     }

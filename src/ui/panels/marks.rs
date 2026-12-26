@@ -1,8 +1,9 @@
-//! What the user left in a file: bookmarks, notes, breakpoints, and every byte that differs from the original.
-use super::common::*;
+//! What the user left in a file: bookmarks, notes, names, breakpoints, and every byte that differs from the original.
+use super::{common::*, symbols};
 use crate::{
     core::buffer::Patch,
     dbg::{Breakpoint, Place, Then},
+    re::sym::Source,
     ui::{
         anim,
         commands::{Cmd, keys_for},
@@ -19,6 +20,7 @@ use crate::{
     },
 };
 use eframe::egui::{self, Key, Margin, Rect, Role, Sense, TextEdit, Ui, WidgetInfo, pos2, vec2};
+use rayon::prelude::*;
 use std::sync::Arc;
 
 const PATCH_LIMIT: usize = 50_000;
@@ -38,6 +40,7 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, _settings: &mut Settings, a
         ui.spacing_mut().item_spacing.y = 0.0;
         bookmarks(ui, doc, actions);
         notes(ui, doc, actions);
+        names(ui, doc, look, actions);
         breakpoints(ui, doc, look, actions);
         patch_list(ui, doc, &patches, actions);
         ui.add_space(16.0);
@@ -176,6 +179,26 @@ fn notes(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
         if edit {
             actions.push(Action::Run(Cmd::AddNote));
         }
+    });
+}
+
+/// The names the user gave to functions and data. Those that come from elsewhere are in Symbols.
+fn names(ui: &mut Ui, doc: &mut Doc, look: &Look, actions: &mut Vec<Action>) {
+    let Some(img) = doc.image.clone() else { return };
+    // There can be hundreds of thousands to look through, so that is done once for all that is known.
+    let (key, of) = (panes::id(("names", doc.id)), (doc.revision, Arc::as_ptr(&img) as usize));
+    let kept = ui.data(|d| d.get_temp::<((u64, usize), Arc<Vec<u32>>)>(key)).filter(|k| k.0 == of);
+    let yours = kept.map_or_else(|| Arc::new((0..img.symbols.len() as u32).into_par_iter().filter(|&i| img.symbols[i as usize].source == Source::User).collect::<Vec<_>>()), |k| k.1);
+    ui.data_mut(|d| d.insert_temp(key, (of, yours.clone())));
+    part(ui, "Names", yours.len(), |_| {});
+    if yours.is_empty() {
+        note(ui, &format!("Press {} to name what is at the cursor.", keys_for(Cmd::Rename)), FAINT());
+        return;
+    }
+    let here = img.offset_to_va(doc.view.cursor);
+    inline_rows(ui, "names", symbols::ROW, yours.len(), |ui, i| {
+        let y = &img.symbols[yours[i] as usize];
+        symbols::symbol(ui, doc, look, &img, y, (here == Some(y.va), false), actions);
     });
 }
 

@@ -54,6 +54,15 @@ fn top(h: &H, row: &str) -> f32 {
     h.get_all_by_role(Role::ListBoxOption).find(|n| n.accesskit_node().label().as_deref() == Some(row)).unwrap_or_else(|| panic!("{row}: {:?}", rows(h).0)).rect().top()
 }
 
+/// The texts that are drawn within a rectangle.
+fn painted(h: &H, within: egui::Rect) -> Vec<String> {
+    let texts = h.output().shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Text(t) if within.contains(t.pos) && s.clip_rect.intersects(within) => Some(t.galley.text().to_string()),
+        _ => None,
+    });
+    texts.collect()
+}
+
 #[test]
 fn a_name_never_loses_to_a_command_that_only_resembles_it() {
     let mut h = with(&["tgl", "tglx_begin", "app::rvrt_all", "_ndns"]);
@@ -66,6 +75,24 @@ fn a_name_never_loses_to_a_command_that_only_resembles_it() {
         assert_eq!(chosen(&h), name, "{text}: {:?}", rows(&h).0);
         press(&mut h, Key::Enter);
         assert_eq!(doc(&h).view.cursor, at(&h, name), "{text}");
+    }
+}
+
+/// A symbol has the address here that it has in Symbols, and a string its offset, as in Strings.
+#[test]
+fn a_symbol_is_shown_with_its_address() {
+    let mut h = with(&["tglx_begin"]);
+    let to = at(&h, "tglx_begin");
+    let va = format!("{:X}", doc(&h).va(to).unwrap());
+    for text in ["tglx", "@tglx"] {
+        open(&mut h, text);
+        settle(&mut h, 20);
+        shot(&mut h, if text == "tglx" { "find-address" } else { "find-address-symbols" });
+        assert_eq!(chosen(&h), "tglx_begin");
+        let row = h.get_all_by_role(Role::ListBoxOption).find(|n| n.accesskit_node().label().as_deref() == Some("tglx_begin")).unwrap().rect();
+        assert!(painted(&h, row).iter().any(|t| *t == va), "{text}: {:?}, not {va}", painted(&h, row));
+        press(&mut h, Key::Escape);
+        press(&mut h, Key::Escape);
     }
 }
 

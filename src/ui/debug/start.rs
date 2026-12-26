@@ -297,8 +297,8 @@ fn footer(ui: &mut Ui, go: &str, no: Option<&str>) -> (bool, bool) {
     (yes, cancel)
 }
 
-/// The same with another way beside the first one: its label, and what it is like.
-fn choice(ui: &mut Ui, go: &str, other: Option<(&str, &str)>, no: Option<&str>) -> (bool, bool, bool) {
+/// The same with another way beside the first one: its label, and what there is to know about it besides.
+fn choice(ui: &mut Ui, go: &str, other: Option<(&str, Option<&str>)>, no: Option<&str>) -> (bool, bool, bool) {
     let (mut yes, mut also, mut cancel) = (false, false, false);
     ui.add_space(20.0);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::right_to_left(Align::Center), |ui| {
@@ -308,7 +308,10 @@ fn choice(ui: &mut Ui, go: &str, other: Option<(&str, &str)>, no: Option<&str>) 
             r.response.on_hover_text(why);
         }
         if let Some((label, tip)) = other {
-            let r = ui.add_enabled_ui(no.is_none(), |ui| button(ui, label, Tone::Quiet).on_hover_text(tip).clicked());
+            let r = ui.add_enabled_ui(no.is_none(), |ui| {
+                let b = button(ui, label, Tone::Quiet);
+                tip.map_or(b.clone(), |t| b.on_hover_text(t)).clicked()
+            });
             also = r.inner;
             if let Some(why) = no {
                 r.response.on_hover_text(why);
@@ -622,7 +625,8 @@ fn attach(ui: &mut Ui, filter: &mut String, d: &mut Dialog, running: bool) -> Ou
         None => Some("Pick a program first"),
         Some(p) => wrong_arch(p),
     };
-    let tip = if running { "Reads its memory. It keeps running and does not notice a debugger. What is debugged now ends first" } else { "Reads its memory. It keeps running and does not notice a debugger" };
+    // The line above says what it does.
+    let tip = running.then_some("What is debugged now ends first");
     let (yes, look, cancel) = choice(ui, if running { "End the current one and debug it" } else { "Debug it" }, Some(("Look at it", tip)), no);
     if cancel {
         return Outcome::Close;

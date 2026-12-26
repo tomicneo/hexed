@@ -161,6 +161,8 @@ pub struct Palette {
     prompt: Option<Prompt>,
     /// The user last worked in a text, so a question begins in its words.
     pub in_text: bool,
+    /// The disassembly had the keyboard, so a number is rather an address.
+    pub in_code: bool,
     /// The question is in the words of the program and not in hexed's.
     own: bool,
     /// The question last read, and what it was read for: names are looked up only once.
@@ -280,6 +282,8 @@ struct Item<'a> {
     kind: &'static str,
     detail: &'a str,
     offset: Option<u64>,
+    /// 0 where it has none, as an export that is only forwarded.
+    va: u64,
 }
 
 /// The best `MAX_SHOWN` of `found`, in order.
@@ -298,7 +302,7 @@ fn item_name(img: &Image, i: usize) -> &str {
 
 fn item(img: &Image, i: usize) -> Option<Item<'_>> {
     if let Some(s) = img.sections.get(i) {
-        return Some(Item { name: &s.name, icon: ph::ROWS, kind: "section", detail: "", offset: (s.size > 0).then_some(s.offset) });
+        return Some(Item { name: &s.name, icon: ph::ROWS, kind: "section", detail: "", offset: (s.size > 0).then_some(s.offset), va: s.va });
     }
     let s = img.symbols.get(i - img.sections.len())?;
     let (icon, kind) = match s.kind {
@@ -306,7 +310,7 @@ fn item(img: &Image, i: usize) -> Option<Item<'_>> {
         SymbolKind::Export => (ph::ARROW_UP_RIGHT, "export"),
         SymbolKind::Symbol => (ph::FUNCTION, if s.source == Source::User { "yours" } else { "symbol" }),
     };
-    Some(Item { name: &s.name, icon, kind, detail: &s.detail, offset: img.va_to_offset(s.va) })
+    Some(Item { name: &s.name, icon, kind, detail: &s.detail, offset: img.va_to_offset(s.va), va: s.va })
 }
 
 /// A type on offer. Row 0 is what was typed, if that is a type of its own; then come the
@@ -619,7 +623,7 @@ impl Palette {
             return;
         }
         if self.mode == Mode::Goto {
-            let all = doc.map(|d| readings(d, look, &self.query)).unwrap_or_default();
+            let all = doc.map(|d| readings(d, look, &self.query, self.in_code)).unwrap_or_default();
             if !all.is_empty() {
                 let step = key(Key::ArrowDown) as isize - key(Key::ArrowUp) as isize;
                 self.selected = (self.selected.min(all.len() - 1) as isize + step).rem_euclid(all.len() as isize) as usize;
@@ -1049,12 +1053,12 @@ impl Palette {
             Mode::Ask => (ph::EQUALS, "Registers, names, [memory] and what to do with them"),
             Mode::Prompt => match self.prompt {
                 Some(Prompt::Log(..)) if self.own => (ph::SCROLL, "What to log, such as pass {i}"),
-                Some(Prompt::Condition(..)) if self.own => (ph::FUNNEL_SIMPLE, "Stop only when this holds, such as i == 12"),
+                Some(Prompt::Condition(..)) if self.own => (ph::FUNNEL_SIMPLE, "Stop only when this is true, such as i == 12"),
                 Some(Prompt::Log(..)) => (ph::SCROLL, "What to log, such as key = {text(rcx)}"),
                 Some(Prompt::Returned { .. }) => (ph::SKIP_FORWARD, "What should it have returned?"),
-                Some(Prompt::Until) if self.own => (ph::HOURGLASS, "Run until this holds, such as i == 12"),
-                Some(Prompt::Until) => (ph::HOURGLASS, "Run until this holds, such as rax == 0"),
-                _ => (ph::FUNNEL_SIMPLE, "Stop only when this holds, such as rcx == 5"),
+                Some(Prompt::Until) if self.own => (ph::HOURGLASS, "Run until this is true, such as i == 12"),
+                Some(Prompt::Until) => (ph::HOURGLASS, "Run until this is true, such as rax == 0"),
+                _ => (ph::FUNNEL_SIMPLE, "Stop only when this is true, such as rcx == 5"),
             },
         };
         ui.painter().text(pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, icon, theme::icon(18.0), LINK());
@@ -1120,13 +1124,13 @@ impl Palette {
             Mode::Prompt => match self.prompt {
                 Some(Prompt::Condition(..)) => "Enter keeps the condition. Empty stops every time",
                 Some(Prompt::Log(..)) => "Enter logs here and goes on. Empty logs the arguments",
-                Some(Prompt::Until) => "Enter runs the program until this holds",
+                Some(Prompt::Until) => "Enter runs the program until this is true",
                 _ => "Enter skips the call",
             },
             Mode::Ask if self.query.trim().is_empty() => "Evaluate an expression. Backspace returns to commands",
             Mode::Ask if self.hits.is_empty() => "Backspace returns to commands",
             Mode::Ask => "Enter does what is selected",
-            Mode::Goto if doc.is_some_and(|d| readings(d, look, &self.query).len() > 1) => "Enter goes there. The arrow keys choose another reading",
+            Mode::Goto if doc.is_some_and(|d| readings(d, look, &self.query, self.in_code).len() > 1) => "Enter goes there. The arrow keys choose another reading",
             Mode::Goto | Mode::Symbols if !self.query.is_empty() => "Enter goes there",
             Mode::Goto | Mode::Symbols | Mode::Files => "Backspace returns to commands",
             Mode::Types => &chosen().map_or("Backspace returns to commands".into(), |o| match &o.ty {
@@ -1448,7 +1452,7 @@ impl Palette {
             self.examples(ui, &all, 112.0);
             return None;
         }
-        let all = readings(doc, look, &self.query);
+        let all = readings(doc, look, &self.query, self.in_code);
         if !all.is_empty() {
             return self.read_as(ui, &all, actions);
         }
@@ -1507,15 +1511,16 @@ fn address(doc: &Doc, look: &Look, text: &str) -> Option<Name> {
     let q = text.trim();
     let looks = q.starts_with(|c: char| c.is_ascii_digit()) || q.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("va:"));
     let at = looks.then(|| evaluate(doc, look, q).ok()).flatten()?;
-    let ways = readings(doc, look, q).len();
+    let ways = readings(doc, look, q, false).len();
     let name = format!("Go to {}", if q.chars().all(|c| c.is_ascii_hexdigit()) { q.to_uppercase() } else { q.into() });
     let (leads, kind) = if ways > 1 { (Leads::On(Mode::Goto, q.into()), format!("can be read in {ways} ways")) } else { (Leads::To(Action::Goto(at)), String::new()) };
     Some(Name { name, icon: ph::ARROW_BEND_DOWN_RIGHT, kind, leads, ..Default::default() })
 }
 
 /// What a number by itself can mean, if that is more than one place with bytes. First what `evaluate` makes of it,
-/// so that Enter does what it always did. The listing draws only the end of an address, so a number may also be that.
-fn readings(doc: &Doc, look: &Look, query: &str) -> Vec<Reading> {
+/// unless something speaks for an address: the disassembly draws only the end of one, and whoever types just that
+/// has read it there. So does a function or a name at the address, or that somebody is in the code, as `code` says.
+fn readings(doc: &Doc, look: &Look, query: &str, code: bool) -> Vec<Reading> {
     let q = query.trim();
     let Some(n) = expr::number(q).filter(|_| !q.starts_with(['#', '+', '-'])) else { return vec![] };
     let (img, asking) = (doc.image.as_deref(), Asking::new(doc, look));
@@ -1544,17 +1549,32 @@ fn readings(doc: &Doc, look: &Look, query: &str) -> Vec<Reading> {
         let start = links::module::base(&doc.env(), doc.view.cursor).or_else(|| links::module::base(&doc.env(), doc.code())).unwrap_or(img.base);
         img.span().map(|s| ("Address".into(), start..s.end))
     };
+    // The place whose address is drawn exactly as this was typed.
+    let mut drawn = None;
     if let Some((what, range)) = module {
         let slide = asking.ev.slide;
         let mut one = |va: u64| if range.contains(&va) { add(what.clone(), va, address(va.wrapping_add(slide))) };
         one(range.start.wrapping_add(n));
         // As the listing draws it: only the last digits, with those before them left out.
-        let shown = super::dock::digits(doc, &asking.ev).max(format!("{n:X}").len()) as u32 * 4;
+        let digits = super::dock::digits(doc, &asking.ev);
+        let shown = digits.max(format!("{n:X}").len()) as u32 * 4;
         if shown < 64 {
             let end = (range.start >> shown << shown) | n;
-            one(if end < range.start { end.wrapping_add(1 << shown) } else { end });
+            let end = if end < range.start { end.wrapping_add(1 << shown) } else { end };
+            one(end);
+            drawn = Some(end).filter(|va| q.len() == digits && range.contains(va)).and_then(|va| address(va.wrapping_add(slide)));
         }
     }
+    let speaks = |r: &Reading| {
+        let va = img.offset_to_va(r.at);
+        match r.what != "Offset" {
+            true if drawn == Some(r.at) && va.and_then(|va| img.section_of(va)).is_some_and(|s| s.exec) => 3,
+            true if va.is_some_and(|va| img.name_at(va).is_some() || doc.know.starts.binary_search(&va).is_ok()) => 2,
+            true if code => 1,
+            _ => 0,
+        }
+    };
+    all.sort_by_key(|r| -speaks(r));
     all.truncate(3);
     if all.len() < 2 && first.is_some() { vec![] } else { all }
 }
@@ -1672,10 +1692,10 @@ fn own_deeds(doc: &Doc, look: &Look, typed: &str) -> Vec<Entry> {
     if let Some(ask) = ask.filter(|_| truth) {
         if let Some((place, Trigger::Execute, _)) = session::stop_here(doc, look, doc.focus()).filter(|s| stops(&s.0)) {
             let condition = session::bare(&stored).to_string();
-            v.push(Entry::new("Stop here when it holds", ph::FUNNEL_SIMPLE, Action::SetPoint(None, None, Breakpoint { condition, ..Breakpoint::at(place) })));
+            v.push(Entry::new("Stop here when it is true", ph::FUNNEL_SIMPLE, Action::SetPoint(None, None, Breakpoint { condition, ..Breakpoint::at(place) })));
         }
         if commands::possible(Cmd::RunUntil, look, false).is_ok() {
-            v.push(Entry::new("Run until it holds", ph::HOURGLASS, Action::Debug(Command::RunUntil(ask))));
+            v.push(Entry::new("Run until it is true", ph::HOURGLASS, Action::Debug(Command::RunUntil(ask))));
         }
     }
     if let Some((va, size)) = at.and_then(|a| a.at)
@@ -1754,10 +1774,10 @@ fn deeds(doc: &Doc, look: &Look, typed: &str, ask: &Ask) -> Vec<Entry> {
     if !matches!(value, Ok(Value::Text(_)))
         && let Some((place, Trigger::Execute, _)) = session::stop_here(doc, look, doc.focus()).filter(|s| stops(&s.0))
     {
-        v.push(Entry::new("Stop here when it holds", ph::FUNNEL_SIMPLE, Action::SetPoint(None, None, Breakpoint { condition: bare, ..Breakpoint::at(place) })));
+        v.push(Entry::new("Stop here when it is true", ph::FUNNEL_SIMPLE, Action::SetPoint(None, None, Breakpoint { condition: bare, ..Breakpoint::at(place) })));
     }
     if commands::possible(Cmd::RunUntil, look, false).is_ok() && !matches!(value, Ok(Value::Text(_))) {
-        v.push(Entry::new("Run until it holds", ph::HOURGLASS, Action::Debug(Command::RunUntil(ask.clone()))));
+        v.push(Entry::new("Run until it is true", ph::HOURGLASS, Action::Debug(Command::RunUntil(ask.clone()))));
     }
     if let Some(places) = session::changes(&asking, ask, look).filter(|all| all.iter().all(|p| stops(&p.0))) {
         v.push(Entry::new("Stop when it is written", ph::PENCIL_SIMPLE_LINE, Action::Stop { places, then: Then::Stop }));
@@ -1855,9 +1875,9 @@ fn told(doc: &Doc, look: &Look, prompt: &Prompt, typed: &str, own: bool) -> Resu
             };
             Ok(vec![Action::Debug(Command::Skip { value, pops })])
         }
-        Prompt::Until if typed.is_empty() => Err("Type what has to hold first".into()),
+        Prompt::Until if typed.is_empty() => Err("Type what has to be true first".into()),
         Prompt::Until => {
-            const TEXT: &str = "A text neither holds nor fails to. Compare it with something";
+            const TEXT: &str = "A text is neither true nor false. Compare it with something";
             let said = if own {
                 if let Some(e) = asking.place().and_then(|at| source::say::wrong(doc, at, typed, false)) {
                     return Err(e);

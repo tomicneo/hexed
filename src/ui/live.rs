@@ -93,7 +93,7 @@ pub fn keep_loose(p: &mut Project, said: Loose) {
 }
 
 /// What tells the tab of a program from that of its file.
-pub const RUNNING: &str = ", running";
+pub const IN_MEMORY: &str = ", in memory";
 
 /// A document showing the program's memory.
 pub fn open(id: u64, view: &View, memory: SharedMemory, options: Options, chosen: Option<PathBuf>, ctx: &Context) -> std::io::Result<Doc> {
@@ -101,7 +101,7 @@ pub fn open(id: u64, view: &View, memory: SharedMemory, options: Options, chosen
     let buffer = Buffer::live(layout.bytes(memory.clone())?);
     let mut doc = Doc::new(id, buffer, ctx.input(|i| i.time));
     let name = view.program.file_name().map_or("Program".into(), |n| n.to_string_lossy().into_owned());
-    doc.name = format!("{name}{RUNNING}");
+    doc.name = format!("{name}{IN_MEMORY}");
     doc.symbols_from = options;
     doc.live = Some(Live {
         memory,

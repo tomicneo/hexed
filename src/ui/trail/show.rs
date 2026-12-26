@@ -305,9 +305,7 @@ pub fn columns(ui: &mut Ui, rect: Rect, doc: &Doc, show_va: bool, actions: &mut 
             ui.set_width(250.0);
             ui.spacing_mut().item_spacing.y = 1.0;
             let tick = |on: bool| if on { ph::CHECK } else { "" };
-            // Some have a single letter instead.
-            let single = |c: Cmd| ('!'..='~').find(|&k| commands::single(k) == Some(c)).map_or(String::new(), |k| k.to_uppercase().to_string());
-            let keys = |c: Cmd| commands::all().into_iter().find(|d| d.cmd == c).map(|d| d.keys()).filter(|k| !k.is_empty()).unwrap_or_else(|| single(c));
+            let keys = commands::menu_keys;
             for (name, va) in [("Offset in the file", false), ("Address", true)] {
                 // Memory has no other, and without a map there are none.
                 if if va { doc.image.is_none() } else { live } {

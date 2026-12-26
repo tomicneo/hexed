@@ -319,7 +319,11 @@ pub fn status(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings: &mut Settings, p
     }
 
     // How much is selected matters more than the name of the place, which is cut to what is left.
-    let picked = doc.view.selection(len).map(|s| s.end - s.start).map(|n| ui.painter().layout_no_wrap(format!("{} selected ({n:X})", plural(n, "byte", "bytes")), small.clone(), TEXT()));
+    let picked = doc.view.selection(len).map(|s| s.end - s.start).map(|n| {
+        // Below ten both ways to write it are the same.
+        let hex = if n < 10 { String::new() } else { format!(" (0x{n:X})") };
+        ui.painter().layout_no_wrap(format!("{} selected{hex}", plural(n, "byte", "bytes")), small.clone(), TEXT())
+    });
     let mut x = rect.left() + 16.0;
     let limit = right_end - 14.0 - picked.as_ref().map_or(0.0, |g| g.size().x + 18.0);
     let mut item = |ui: &Ui, key: &str, text: String, font: egui::FontId, color, tip: &str, copy: Option<String>, actions: &mut Vec<Action>| {

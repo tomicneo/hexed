@@ -123,7 +123,7 @@ fn the_icons_of_the_disassembly_answer() {
     h.state_mut().add(Buffer::from_vec(PDB.to_vec()));
     settle(&mut h, 40);
     click(&mut h, "Disassemble from the cursor");
-    assert_eq!(said(&h), "The listing starts at the cursor already");
+    assert_eq!(said(&h), "The disassembly starts at the cursor already");
     click(&mut h, "Show pseudocode");
     assert!(said(&h).starts_with("A PDB has names and types but no code"), "{}", said(&h));
     let mut h = blank([1500.0, 900.0]);

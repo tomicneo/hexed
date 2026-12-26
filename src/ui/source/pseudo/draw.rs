@@ -266,7 +266,7 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, sto
     let doc = &app.docs[i];
     let picked = pane::menu(ui, &resp, actions, |t| {
         let mut m = Menu::default();
-        m.go = vec![t.row(Cmd::Follow), t.named(Cmd::Xrefs, "Find references"), t.row(Cmd::Definition), t.named(Cmd::Pseudocode, "Show in the listing")];
+        m.go = vec![t.row(Cmd::Follow), t.named(Cmd::Xrefs, "Find references"), t.row(Cmd::Definition), t.named(Cmd::Pseudocode, "Show in the disassembly")];
         if runs {
             m.go.push(t.named(Cmd::SamePlace, commands::same_place(doc.live.is_some())));
         }

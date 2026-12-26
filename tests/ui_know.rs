@@ -706,6 +706,7 @@ fn offers_fit_the_moment() {
     assert!(probe(&offered(&h), Probe::Learn));
     click(&mut h, "More");
     shot(&mut h, "offers");
+    assert!(h.query_by_label_contains("Learn while it runs").is_none(), "it is the same");
     click(&mut h, "Learn what runs from here");
     assert!(h.state().debug.learn.on);
     // Something has been learned, so that offer is gone and what is new can be recorded.

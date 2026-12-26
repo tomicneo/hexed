@@ -510,6 +510,70 @@ fn a_template_that_was_written_is_kept_with_its_file() {
     std::fs::remove_file(&path).unwrap();
 }
 
+/// What the user called functions and data stands in Marks, and is changed there as in Symbols.
+#[test]
+fn names_of_the_user_are_listed() {
+    let mut h = app(Panel::Marks, own());
+    let ctx = h.ctx.clone();
+    let img = doc(&mut h).image.clone().unwrap();
+    let va = |name: &str, by: u64| img.sections.iter().find(|s| s.name == name).unwrap().va + by;
+    let (code, data) = (va(".text", 0x90), va(".rdata", 0x40));
+    h.get_by_label("Press F2 to name what is at the cursor.");
+    let give = |h: &mut Harness<'static, App>, all: &[(u64, &str)]| {
+        all.iter().for_each(|(va, name)| h.state_mut().act(&ctx, Action::Rename(*va, (*name).into())));
+        until(h, |d| all.iter().all(|(va, name)| name.is_empty() || d.image.as_ref().unwrap().name_at(*va) == Some(name)) && !d.working());
+        settle(h, 10);
+    };
+    give(&mut h, &[(data, "zq_table"), (code, "zq_check")]);
+    shot(&mut h, "app-marks-names");
+    // By address, below the notes and above the breakpoints.
+    let top = |h: &Harness<'static, App>, label: &str| h.get_by_label(label).rect().top();
+    let row = |h: &Harness<'static, App>, name: &str| h.query_all_by_label(name).map(|n| n.rect()).filter(|r| r.left() < 340.0).map(|r| r.top()).next();
+    let (first, second) = (row(&h, "zq_check").unwrap(), row(&h, "zq_table").unwrap());
+    assert!(first < second && top(&h, "Press F4 to write a note.") < first && second < top(&h, "Press F9 to stop there."));
+    press_at(&mut h, "zq_table", PointerButton::Primary);
+    assert_eq!(doc(&mut h).view.cursor, img.va_to_offset(data).unwrap());
+    // The menu is the one of Symbols, with the references first.
+    press_at(&mut h, "zq_check", PointerButton::Secondary);
+    settle(&mut h, 20);
+    shot(&mut h, "app-marks-names-menu");
+    let of = |h: &Harness<'static, App>, label: &str| h.get_all_by_label_contains(label).map(|n| n.rect().top()).fold(f32::INFINITY, f32::min);
+    assert!(of(&h, "Find references") < of(&h, "Rename…"));
+    let keys = hexed::ui::commands::keys_for(Cmd::Xrefs);
+    assert!(h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == keys)), "{keys}");
+    let menu = h.get_by_label_contains("Restore automatic name").rect().center();
+    click(&mut h, menu);
+    until(&mut h, |d| d.image.as_ref().unwrap().name_at(code) != Some("zq_check") && !d.working());
+    settle(&mut h, 10);
+    assert!(row(&h, "zq_check").is_none() && row(&h, "zq_table").is_some());
+
+    // However many there are.
+    let many: Vec<_> = (0..300_000u64).map(|n| hexed::re::image::Symbol { name: format!("mine_{n}"), va: code + n, source: hexed::re::sym::Source::User, ..Default::default() }).collect();
+    let image = Arc::new(img.with_symbols(many));
+    let d = doc(&mut h);
+    let mut know = (*d.know).clone();
+    know.image = Some(image.clone());
+    (d.know, d.image) = (Arc::new(know), Some(image));
+    settle(&mut h, 5);
+    let mut all: Vec<Duration> = (0..21).map(|_| { let t = std::time::Instant::now(); h.step(); t.elapsed() }).collect();
+    all.sort();
+    println!("a frame with 300,000 names: {:?}", all[10]);
+    assert!(all[10].as_millis() < 100, "{all:?}");
+    h.get_by_label("mine_0");
+}
+
+/// Click the row in the panel that carries this label.
+fn press_at(h: &mut Harness<'_, App>, label: &str, button: PointerButton) {
+    let p = h.query_all_by_label(label).map(|n| n.rect().center()).find(|p| p.x < 340.0).unwrap();
+    h.hover_at(p);
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: p, button, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    settle(h, 3);
+}
+
 #[test]
 fn notes_and_breakpoints_are_listed_before_a_start() {
     let mut h = app(Panel::Marks, own());

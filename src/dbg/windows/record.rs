@@ -546,7 +546,7 @@ impl Engine {
             Job::Keep(tape) => tape,
             Job::Until { steps, held, .. } => {
                 let steps = format!("{steps} {}", if steps == 1 { "step" } else { "steps" });
-                return self.remark(if held { format!("It holds after {steps}") } else { format!("It did not hold in {steps}") });
+                return self.remark(if held { format!("It was true after {steps}") } else { format!("It was not true in {steps}") });
             }
         };
         // It was held before it got to run the next one.

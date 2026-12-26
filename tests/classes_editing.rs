@@ -659,7 +659,7 @@ fn a_value_is_taken_back_only_now() {
     let (n, sent) = (steps(&h), writes(&h).len());
     act(&mut h, Act::Undo);
     settle(&mut h, 5);
-    assert_eq!((said(&h).as_str(), steps(&h), writes(&h).len()), ("Back to now first", n, sent));
+    assert_eq!((said(&h).as_str(), steps(&h), writes(&h).len()), ("Go back to now first", n, sent));
     assert_eq!(h.state().debug.past.when, When::Stop(1), "one goes on looking");
     h.state_mut().debug.look_at(When::Now);
     settle(&mut h, 5);
@@ -671,7 +671,7 @@ fn a_value_is_taken_back_only_now() {
     assert!(h.state_mut().debug.look_at(When::Stop(1)));
     settle(&mut h, 5);
     act(&mut h, Act::Redo);
-    assert_eq!((said(&h).as_str(), h.state().classes.history.undone.len()), ("Back to now first", 1));
+    assert_eq!((said(&h).as_str(), h.state().classes.history.undone.len()), ("Go back to now first", 1));
 }
 
 /// These bytes, after all that was sent to the program.

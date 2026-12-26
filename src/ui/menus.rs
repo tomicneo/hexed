@@ -63,7 +63,7 @@ impl Table {
     /// Looks like the command, and does this.
     pub fn act(&self, cmd: Cmd, label: &str, act: Action) -> Item {
         let d = self.0.iter().find(|d| d.cmd == cmd);
-        Item::Row { icon: d.map_or("", |d| d.icon), label: label.into(), keys: d.map(Def::keys).unwrap_or_default(), act: Does::Act(act) }
+        Item::Row { icon: d.map_or("", |d| d.icon), label: label.into(), keys: d.map(Def::menu_keys).unwrap_or_default(), act: Does::Act(act) }
     }
 
     /// The breakpoint of an instruction, or of the bytes at the cursor.

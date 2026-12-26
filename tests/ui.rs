@@ -227,11 +227,15 @@ fn nothing_in_the_status_bar_touches() {
         settle(&mut h, 60);
         shot(&mut h, &format!("status-{width}"));
         let bar = texts(&h, 520.0 - 26.0);
-        assert!(bar.iter().any(|t| t.0.contains("selected")), "{width}: {bar:?}");
+        assert!(bar.iter().any(|t| t.0 == "4,660 bytes selected (0x1234)"), "{width}: {bar:?}");
         assert!(bar.iter().any(|t| t.0 == "Overwrite"), "{width}: {bar:?}");
         for w in bar.windows(2) {
             assert!(w[1].1.left() - w[0].1.right() >= 4.0, "{width}: {w:?}");
         }
+        // So few are the same in both.
+        h.state_mut().act(&ctx, Action::Select(entry..entry + 9));
+        settle(&mut h, 20);
+        assert!(texts(&h, 520.0 - 26.0).iter().any(|t| t.0 == "9 bytes selected"), "{width}");
     }
 }
 

@@ -407,7 +407,7 @@ impl App {
         let dir = doc.and_then(|d| d.buffer.path.as_ref()).or(self.settings.recent.first()).and_then(|p| p.parent()).map(Path::to_path_buf);
         let name = match &purpose {
             Purpose::SaveAs(id) => self.docs.iter().find(|d| d.id == *id).map(|d| d.name.clone()),
-            Purpose::SaveBytes(_) => doc.map(|d| format!("{}_{:X}.bin", d.name.trim_end_matches(super::live::RUNNING), d.focus().start)),
+            Purpose::SaveBytes(_) => doc.map(|d| format!("{}_{:X}.bin", d.name.trim_end_matches(super::live::IN_MEMORY), d.focus().start)),
             _ => None,
         };
         let (saving, folder) = (name.is_some(), matches!(purpose, Purpose::SymbolFolder));

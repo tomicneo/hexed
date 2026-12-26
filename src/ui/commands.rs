@@ -222,6 +222,11 @@ impl Def {
     pub fn keys(&self) -> String {
         self.shortcut().as_ref().map(keys).unwrap_or_default()
     }
+    /// The same for a menu, with the single letter where it has no others.
+    pub fn menu_keys(&self) -> String {
+        let letter = || SINGLE.iter().find(|s| s.2 == self.cmd).map(|s| s.1.to_uppercase());
+        self.shortcut().as_ref().map(keys).or_else(letter).unwrap_or_default()
+    }
     /// What other programs call it, for those who look for that.
     pub fn also(&self) -> &'static [&'static str] {
         use Cmd::*;
@@ -232,7 +237,8 @@ impl Def {
             DebugStop => &["kill", "terminate", "end", "quit"],
             RunToCursor => &["run to selection"],
             ToggleBreakpoint => &["breakpoint", "bp", "bpx", "int3"],
-            Condition => &["conditional breakpoint"],
+            Condition => &["conditional breakpoint", "stop here when it holds", "stop when it is true"],
+            RunUntil => &["run until it holds", "run until it is true"],
             BreakOnWrite => &["stop when it changes", "stop when these bytes are written", "changes", "who writes it", "break", "watch", "memory breakpoint", "hardware breakpoint", "data breakpoint"],
             BreakOnUse => &["stop when these bytes are used", "break", "watch", "memory breakpoint", "hardware breakpoint", "data breakpoint"],
             StopAtThrow => &["break on exceptions", "first chance exceptions", "crash"],
@@ -324,7 +330,7 @@ pub fn possible(cmd: Cmd, look: &Look, attached: bool) -> Result<(), &'static st
         _ if v.looks && v.alive() => debug::allowed(cmd, v, attached, When::Now),
         // These work with what is known already.
         ShowNext | LookBack | LookAhead | WhereFrom | ThisIsInput => Ok(()),
-        FlipBranch | Skip | RunOut | RunToNew if look.moment.is_some_and(|m| m.when != When::Now) => Err("Back to now first"),
+        FlipBranch | Skip | RunOut | RunToNew if look.moment.is_some_and(|m| m.when != When::Now) => Err("Go back to now first"),
         _ => debug::allowed(cmd, v, attached, look.moment.map_or(When::Now, |m| m.when)),
     }
 }
@@ -366,6 +372,10 @@ const SINGLE: &[(&str, &str, Cmd)] = &[
 /// The command behind a single letter.
 pub fn single(c: char) -> Option<Cmd> {
     SINGLE.iter().find(|s| s.1.contains(c)).map(|s| s.2)
+}
+/// The keys of a command as a menu says them.
+pub fn menu_keys(cmd: Cmd) -> String {
+    all().iter().find(|d| d.cmd == cmd).map(Def::menu_keys).unwrap_or_default()
 }
 /// Name and keys of each, for the list of shortcuts.
 pub fn singles() -> Vec<(String, String)> {
@@ -611,7 +621,7 @@ mod tests {
     fn old_names_lead_to_the_new_ones() {
         for (old, cmd) in [
             ("interpret as type", Cmd::InterpretAs), ("ask", Cmd::Ask), ("keep this value", Cmd::KeepValue), ("keep an eye", Cmd::KeepValue), ("stop when these bytes are written", Cmd::BreakOnWrite),
-            ("stop when these bytes are used", Cmd::BreakOnUse), ("explain this", Cmd::Explain), ("go to the assistant", Cmd::Assistant), ("go to classes", Cmd::Classes), ("learn while", Cmd::Learn), ("hold this", Cmd::Hold), ("attach", Cmd::DebugAttach), ("look", Cmd::DebugAttach), ("process", Cmd::DebugAttach),
+            ("stop when these bytes are used", Cmd::BreakOnUse), ("explain this", Cmd::Explain), ("go to the assistant", Cmd::Assistant), ("go to classes", Cmd::Classes), ("learn while", Cmd::Learn), ("hold this", Cmd::Hold), ("run until it holds", Cmd::RunUntil), ("stop here when it holds", Cmd::Condition), ("attach", Cmd::DebugAttach), ("look", Cmd::DebugAttach), ("process", Cmd::DebugAttach),
             ("bookmarks and patches", Cmd::Show(Panel::Marks)), ("insights", Cmd::Show(Panel::Template)), ("script", Cmd::Show(Panel::Template)), ("layout", Cmd::Show(Panel::Template)), ("preset", Cmd::Show(Panel::Template)), ("pattern", Cmd::Show(Panel::Template)),
         ] {
             let d = all().into_iter().find(|d| d.cmd == cmd).unwrap();
@@ -631,6 +641,12 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_menu_shows_the_letter_where_there_is_no_other_key() {
+        set_hands(Hands::Hexed);
+        assert_eq!([Cmd::WhereFrom, Cmd::CountFromHere, Cmd::Rename, Cmd::Xrefs, Cmd::Skip].map(menu_keys), ["W", ".", "F2", "Ctrl Shift X", ""]);
     }
 
     #[test]

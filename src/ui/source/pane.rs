@@ -430,7 +430,7 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, sheet: &Sheet, stop: 
     let calls = || if stopped { keys::callees(app, sheet, s.eye.caret.0) } else { vec![] };
     let mut into = vec![];
     let picked = menu(ui, resp, actions, |t| {
-        let mut m = Menu { go: vec![t.row(Cmd::Definition), menus::item(ph::CODE, "Show in the listing", Action::Reveal(View::Disassembly))], copy: vec![t.row(Cmd::Copy), t.row(Cmd::CopyOffset)], ..Default::default() };
+        let mut m = Menu { go: vec![t.row(Cmd::Definition), menus::item(ph::CODE, "Show in the disassembly", Action::Reveal(View::Disassembly))], copy: vec![t.row(Cmd::Copy), t.row(Cmd::CopyOffset)], ..Default::default() };
         m.know = vec![t.row(Cmd::Bookmark), t.row(Cmd::Explain), menus::own(ph::INFO, "Show what it holds", "Space", 0)];
         let set = marks.iter().any(|m| m.0 == s.eye.caret.0);
         m.stop.push(t.breakpoint(set, true));

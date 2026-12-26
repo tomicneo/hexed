@@ -4,6 +4,7 @@ use crate::{
     dbg::{Trigger, What},
     re::strings::Hit,
     ui::{
+        commands::{self, Cmd},
         doc::{Action, Doc},
         learn,
         look::Look,
@@ -203,19 +204,19 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, _settings: &mut Settings, a
         }
         menu(&resp, |ui| {
             ui.set_width(230.0);
+            let va = image.as_ref().and_then(|i| i.offset_to_va(h.offset));
+            ui.add_enabled_ui(va.is_some(), |ui| {
+                if menu_item(ui, ph::GIT_BRANCH, "Find references", &commands::menu_keys(Cmd::Xrefs)) {
+                    actions.extend(va.map(Action::FindRefs));
+                }
+            });
             symbols::stop_menu(ui, stop(doc, look, &hits, shown[i] as usize), actions);
             if menu_item(ui, ph::COPY, "Copy text", "") {
                 actions.push(Action::CopyText(h.text.clone(), "Text copied"));
             }
-            let va = image.as_ref().and_then(|i| i.offset_to_va(h.offset));
             if menu_item(ui, ph::HASH, "Copy address", "") {
                 actions.push(Action::CopyText(format!("{:X}", va.unwrap_or(h.offset)), "Address copied"));
             }
-            ui.add_enabled_ui(va.is_some(), |ui| {
-                if menu_item(ui, ph::GIT_BRANCH, "Find references", "") {
-                    actions.extend(va.map(Action::FindRefs));
-                }
-            });
         });
         if let Some(n) = times {
             resp.on_hover_text(format!("Seen used {}", plural(*n as u64, "time", "times")));

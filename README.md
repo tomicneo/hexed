@@ -87,7 +87,7 @@ Download the zip from the [latest release](https://github.com/tomicneo/hexed/rel
 | Key | What it does |
 |---|---|
 | `Ctrl+P` | Find anything: commands, symbols, types, strings, addresses |
-| `Ctrl+G` | Go to an offset, an address, or an expression such as `entry+20` |
+| `Ctrl+G` | Go to an offset, an address, also with only the digits that the disassembly shows, or an expression such as `entry+20` |
 | `Enter`, `Alt+Left` | Follow what is at the cursor, and come back |
 | `N`, `;`, `M` | Give a name, write a note, set a bookmark |
 | `Y`, `Ctrl+Shift+K` | Read bytes as a type, mark structures inside the bytes |

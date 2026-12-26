@@ -153,7 +153,7 @@ impl Part {
     }
 }
 
-/// The name of a symbol or section as a line, with where it is.
+/// The name of a symbol or section as a line, with its address, as Symbols and Structure show it.
 pub fn symbol(image: &Image, n: usize, marks: Vec<usize>) -> Option<Name> {
     let it = item(image, n)?;
     let leads = Leads::To(match it.offset {
@@ -161,7 +161,8 @@ pub fn symbol(image: &Image, n: usize, marks: Vec<usize>) -> Option<Name> {
         None => Action::Toast(format!("{} has no bytes in this file", it.name)),
     });
     let kind = if it.detail.is_empty() { it.kind } else { it.detail };
-    Some(Name { name: it.name.into(), icon: it.icon, kind: kind.into(), place: place(it.offset), leads, marks, mono: true })
+    let place = if it.va != 0 { format!("{:X}", it.va) } else { place(it.offset) };
+    Some(Name { name: it.name.into(), icon: it.icon, kind: kind.into(), place, leads, marks, mono: true })
 }
 
 /// What was found as titled parts, and whether the best of each is equal to the text or begins with it.

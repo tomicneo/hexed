@@ -733,7 +733,7 @@ pub(super) fn disassembly_tools(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings
         ui.data_mut(|d| d.insert_temp(exact_id(), true));
         // It may look the same afterwards.
         let same = doc.disasm.anchor == doc.code() && !doc.disasm.insns.is_empty();
-        actions.push(Action::Toast(if same { "The listing starts at the cursor already" } else { "The listing starts at the cursor now" }.into()));
+        actions.push(Action::Toast(if same { "The disassembly starts at the cursor already" } else { "The disassembly starts at the cursor now" }.into()));
         ui.ctx().request_repaint();
     }
     if icon_button(&mut tools, if show_bytes { ph::EYE } else { ph::EYE_SLASH }, if show_bytes { "Hide instruction bytes" } else { "Show instruction bytes" }, 26.0).clicked() {

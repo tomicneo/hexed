@@ -564,6 +564,7 @@ impl App {
             d.start_strings_calmly(ctx);
         }
         self.palette.in_text = self.source.last;
+        self.palette.in_code = self.panes.focused().is_some_and(|p| p.view == View::Disassembly);
         self.palette.show(ctx, self.docs.get(self.active), &self.debug.look(), &mut actions);
         let status = self.presence.status();
         let answer = dialogs::show(ctx, &mut self.dialog, self.docs.get_mut(self.active), &mut self.settings, self.views.map, status, &mut actions);

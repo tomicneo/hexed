@@ -108,7 +108,7 @@ pub fn allowed(cmd: Cmd, v: &View, attached: bool, when: When) -> Result<(), &'s
         // In a recording these walk along its steps.
         (Cmd::DebugRun | Cmd::StepInto | Cmd::StepOver | Cmd::RunToCursor, _) if matches!(when, When::Step(_)) => Ok(()),
         // At an earlier stop their keys lead back to now, and do nothing else.
-        (Cmd::DebugRun | Cmd::StepInto | Cmd::StepOver | Cmd::StepOut | Cmd::RunToCursor | Cmd::RunUntil | Cmd::Record | Cmd::RunOut | Cmd::RunToNew, _) if when != When::Now => Err("Back to now first"),
+        (Cmd::DebugRun | Cmd::StepInto | Cmd::StepOver | Cmd::StepOut | Cmd::RunToCursor | Cmd::RunUntil | Cmd::Record | Cmd::RunOut | Cmd::RunToNew, _) if when != When::Now => Err("Go back to now first"),
         (Cmd::DebugRestart, _) if attached => Err("hexed did not start this program, so it cannot restart it"),
         (Cmd::DebugRestart, Status::Starting) => Err("The program is still starting"),
         (Cmd::DebugRestart, _) => Ok(()),
@@ -552,7 +552,9 @@ fn more_menu(resp: &Response, own: &mut Controls, v: &View, exception: Option<u3
         let more = front.map(|d| offers::now(&look.on(d), look.story)).unwrap_or_default();
         let mut more = more.into_iter().filter(|c| !matches!(c.act, Action::WhereFrom(_)) && !(learns && matches!(c.act, Action::Probe(Probe::Learn)))).peekable();
         let some = more.peek().is_some();
+        let mut learnable = false;
         for c in more {
+            learnable |= matches!(c.act, Action::Probe(Probe::Learn));
             if item(ui, ph::LIGHTBULB, &c.label, "", None) {
                 actions.push(c.act);
             }
@@ -583,7 +585,8 @@ fn more_menu(resp: &Response, own: &mut Controls, v: &View, exception: Option<u3
         gap(ui);
         offer(ui, &[Cmd::Record, Cmd::LookBack, Cmd::LookAhead, Cmd::ShowNext]);
         gap(ui);
-        offer(ui, &[Cmd::Learn, Cmd::NewRound, Cmd::Hold]);
+        // The same as what is offered above, where that is there.
+        offer(ui, if learnable { &[Cmd::NewRound, Cmd::Hold] } else { &[Cmd::Learn, Cmd::NewRound, Cmd::Hold] });
         gap(ui);
         offer(ui, &[Cmd::ModuleAsFile, Cmd::DebugDetach]);
         if let Some(Origin::Launch(l)) = own.state.origin.clone()

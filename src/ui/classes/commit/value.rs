@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 const MOVED: &str = "The object moved. Look again";
 const ENDED: &str = "The program has ended";
-const THEN: &str = "Back to now first";
+const THEN: &str = "Go back to now first";
 const READS: &str = "Windows does not let hexed write there";
 /// Seconds until a written value has to be there.
 const THERE: f64 = 0.2;

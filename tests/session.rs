@@ -141,7 +141,7 @@ impl Fake {
 fn memory_opens_at_the_first_stop_with_the_names_of_the_file() {
     let mut f = Fake::new().start();
     assert_eq!(f.h.state().docs.len(), 2);
-    assert_eq!(f.doc().name, "whoami.exe, running");
+    assert_eq!(f.doc().name, "whoami.exe, in memory");
     assert_eq!(f.at(), Some(f.ip()));
     assert_eq!(f.doc().next, Some(f.doc().view.cursor));
     assert!(f.doc().image.as_ref().unwrap().name_at(f.ip()).is_some(), "the entry point has a name");
@@ -195,7 +195,7 @@ fn the_file_can_be_followed_too() {
     assert_eq!(f.at().map(|va| va.wrapping_add(slide)), Some(ip + 8));
     // Into memory no file is open for.
     f.step_to(STACK + 0x10);
-    assert_eq!((f.doc().name.as_str(), f.at()), ("whoami.exe, running", Some(STACK + 0x10)));
+    assert_eq!((f.doc().name.as_str(), f.at()), ("whoami.exe, in memory", Some(STACK + 0x10)));
 }
 
 #[test]
@@ -640,7 +640,7 @@ fn another_build_of_the_file_is_not_the_program() {
     let was = f.doc().disasm.light.at;
     f.step_to(ip + 4);
     assert_eq!((f.file().next, f.file().disasm.light.at), (None, was));
-    assert_eq!((f.doc().name.as_str(), f.doc().next.and_then(|n| f.doc().va(n))), ("whoami.exe, running", Some(ip + 4)), "the program is shown where it is");
+    assert_eq!((f.doc().name.as_str(), f.doc().next.and_then(|n| f.doc().va(n))), ("whoami.exe, in memory", Some(ip + 4)), "the program is shown where it is");
     // Nothing is set in or run to in a program that has other code there.
     f.act(Action::Activate(0));
     f.act(Action::Goto(f.memory.image.va_to_offset(f.memory.image.entry.unwrap() + 4).unwrap()));
@@ -689,7 +689,7 @@ fn an_address_is_shown_in_a_tab_that_was_not_in_front() {
     f.act(Action::Activate(0));
     f.run(Cmd::ToggleRight);
     f.act(Action::GotoAddress(ip + 0x40));
-    assert_eq!((f.doc().name.as_str(), f.at()), ("whoami.exe, running", Some(ip + 0x40)));
+    assert_eq!((f.doc().name.as_str(), f.at()), ("whoami.exe, in memory", Some(ip + 0x40)));
 }
 
 #[test]
@@ -928,7 +928,7 @@ fn the_same_place_is_found_in_the_other_tab() {
     assert_eq!((f.doc().id, f.at()), (f.file, Some(ip + 0x20 - BASE + base)));
     f.act(Action::Goto(f.memory.image.va_to_offset(ip + 0x40 - BASE + base).unwrap()));
     f.run(Cmd::SamePlace);
-    assert_eq!((f.doc().name.as_str(), f.at()), ("whoami.exe, running", Some(ip + 0x40)));
+    assert_eq!((f.doc().name.as_str(), f.at()), ("whoami.exe, in memory", Some(ip + 0x40)));
     // What is in no file says so, and a file that is not open is offered.
     f.act(Action::GotoAddress(STACK + 0x40));
     f.run(Cmd::SamePlace);
@@ -1054,7 +1054,7 @@ fn the_program_runs_until_something_holds() {
     f.shot("session-until-empty");
     f.press(Key::Enter);
     assert!(f.h.state().program.sent.is_empty() && f.h.state().palette.open && f.has("so this may take a while"), "it is still open");
-    for (text, says) in [("rcx == ", None), ("text(rsp)", Some("neither holds nor fails")), ("rcx + 1A02", Some("True, 1A2C is not 0")), ("rcx - 2A", Some("False, The result is 0")), ("rcx == 2A", Some("True")), ("rcx == 2B", Some("False"))] {
+    for (text, says) in [("rcx == ", None), ("text(rsp)", Some("neither true nor false")), ("rcx + 1A02", Some("True, 1A2C is not 0")), ("rcx - 2A", Some("False, The result is 0")), ("rcx == 2A", Some("True")), ("rcx == 2B", Some("False"))] {
         f.run(Cmd::RunUntil);
         f.typed(text);
         f.settle();
@@ -1187,7 +1187,7 @@ fn a_question_is_answered_while_it_is_typed() {
     f.h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
     f.h.run_steps(6);
     f.typed("[rsp]");
-    assert!(f.has("Go there") && f.has("Stop when it is written") && f.has("Stop here when it holds"));
+    assert!(f.has("Go there") && f.has("Stop when it is written") && f.has("Stop here when it is true"));
     f.shot("session-ask");
     f.press(Key::Enter);
     f.settle();

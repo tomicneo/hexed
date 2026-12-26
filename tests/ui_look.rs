@@ -114,9 +114,10 @@ fn the_dialog_offers_both_ways() {
     ask(&mut h);
     let (first, other) = (h.get_by_label("Debug it").rect(), h.get_by_label("Look at it").rect());
     assert!(first.left() > other.right(), "the first choice is on the right: {first} {other}");
+    // What each of them does is said once, above.
     h.hover_at(other.center());
     settle(&mut h, 60);
-    assert!(h.query_by_label("Reads its memory. It keeps running and does not notice a debugger").is_some());
+    assert_eq!(h.query_all_by_label_contains("not notice a debugger").count(), 1);
     shot(&mut h, "look-dialog");
 
     // Enter is the first choice.
