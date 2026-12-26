@@ -21,7 +21,7 @@ use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     ops::Range,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 /// Bytes shown where nobody knows how many belong together.
@@ -313,6 +313,20 @@ pub enum Loose {
     Again(bool),
 }
 
+/// What is straight below one row, for finding rows by their keys.
+#[derive(Default)]
+struct Below {
+    /// By their number, each with the numbers that the keys of its first and its last row begin with.
+    blocks: Vec<(usize, (u64, u64))>,
+    /// Rows by themselves, such as the one that says how many more there are.
+    single: Vec<usize>,
+    /// They are not in order, as the members of a union, which all have the same place or nearly so.
+    mixed: bool,
+    /// Only for those: every row by its key, and the first one at each place in order.
+    keys: OnceLock<HashMap<Key, usize>>,
+    places: OnceLock<Vec<(u64, usize)>>,
+}
+
 /// Blocks of rows with their counts, so that only what is seen is made.
 #[derive(Default)]
 pub struct Plan {
@@ -325,6 +339,8 @@ pub struct Plan {
     /// What is to be settled of rows that were just unfolded, by its key in `Tree::more`, with the address
     /// they lead to, if that is known and not null.
     pub loose: Vec<(Key, Loose, Option<u64>)>,
+    /// By what the keys of the rows begin with, as soon as somebody looks for one.
+    index: OnceLock<HashMap<Arc<str>, Below>>,
 }
 
 struct Maker<'a> {
@@ -858,17 +874,40 @@ impl Plan {
         h.finish()
     }
 
-    /// The rows straight below a prefix, each with the number that its key begins with.
-    fn below(&self, prefix: &str) -> impl Iterator<Item = (usize, Range<usize>, &Block)> {
-        let starts = std::iter::once(0).chain(self.ends.iter().copied());
-        self.blocks.iter().zip(starts.zip(&self.ends)).enumerate().filter_map(move |(n, (b, (start, end)))| {
-            let own = match b {
-                Block::One(r) => split(&r.key.0).0,
-                Block::Parts(h, _) | Block::Bytes(h, ..) => &h.prefix,
-                Block::Many(m, _) => &m.of.key.0,
-            };
-            (own == prefix).then_some((n, start..*end, b))
-        })
+    /// The blocks straight below a prefix. Who has selected thousands of rows asks for as many keys at once.
+    fn below(&self, prefix: &str) -> Option<&Below> {
+        let index = self.index.get_or_init(|| {
+            let mut index: HashMap<Arc<str>, Below> = HashMap::new();
+            // Those of one structure follow each other, and need not be looked up each time.
+            let mut last: Option<(Arc<str>, Below)> = None;
+            for (n, b) in self.blocks.iter().enumerate() {
+                let own = match b {
+                    Block::One(r) => split(&r.key.0).0.into(),
+                    Block::Parts(h, _) | Block::Bytes(h, ..) => h.prefix.clone(),
+                    Block::Many(m, _) => m.of.key.0.clone(),
+                };
+                if last.as_ref().is_none_or(|l| !Arc::ptr_eq(&l.0, &own)) {
+                    index.extend(last.take());
+                    last = index.remove_entry(&own).or_else(|| Some((own, Below::default())));
+                }
+                let below = &mut last.as_mut().unwrap().1;
+                let range = self.range(n);
+                let Some(ends) = Self::numbered(b, 0).zip(Self::numbered(b, range.len() - 1)).filter(|_| !matches!(b, Block::One(_))) else {
+                    below.single.push(n);
+                    continue;
+                };
+                below.mixed |= matches!(b, Block::Parts(h, _) if h.union) || below.blocks.last().is_some_and(|l| l.1.1 > ends.0);
+                below.blocks.push((n, ends));
+            }
+            index.extend(last);
+            index
+        });
+        index.get(prefix)
+    }
+
+    /// The rows of a block, among all of them.
+    fn range(&self, block: usize) -> Range<usize> {
+        block.checked_sub(1).map_or(0, |b| self.ends[b])..self.ends[block]
     }
 
     /// The number in the key of a row in a block.
@@ -898,23 +937,21 @@ impl Plan {
     /// The number of a row among all of them.
     fn whole(&self, k: &Key) -> Option<usize> {
         let (prefix, seg) = split(&k.0);
-        let n = number(seg);
-        for (_, range, b) in self.below(prefix) {
-            if let Block::One(r) = b {
-                if r.key == *k {
-                    return Some(range.start);
-                }
-                continue;
-            }
-            let Some(n) = n else { continue };
-            let at = |i: usize| Self::numbered(b, i).unwrap_or(0);
-            // They are in order, except for members of a union, which all have the same place or nearly so.
-            let union = matches!(b, Block::Parts(h, _) if h.union);
-            let from = if union { 0 } else { first(range.len(), |i| at(i) >= n) };
-            for i in (from..range.len()).take_while(|i| at(*i) == n || union) {
-                if at(i) == n && self.any(range.start + i).key == *k {
-                    return Some(range.start + i);
-                }
+        let below = self.below(prefix)?;
+        if let Some(n) = below.single.iter().find(|n| matches!(&self.blocks[**n], Block::One(r) if r.key == *k)) {
+            return Some(self.range(*n).start);
+        }
+        let n = number(seg)?;
+        if below.mixed {
+            return below.keys(self).get(k).copied();
+        }
+        let from = below.blocks.partition_point(|b| b.1.1 < n);
+        for (b, _) in below.blocks[from..].iter().take_while(|b| b.1.0 <= n) {
+            let (range, at) = (self.range(*b), |i: usize| Self::numbered(&self.blocks[*b], i).unwrap_or(0));
+            // Several may have the same place, such as bits.
+            let from = first(range.len(), |i| at(i) >= n);
+            if let Some(i) = (from..range.len()).take_while(|i| at(*i) == n).map(|i| range.start + i).find(|i| self.any(*i).key == *k) {
+                return Some(i);
             }
         }
         None
@@ -928,6 +965,9 @@ impl Plan {
 
     /// The row that is there now at the very place where one with this key was.
     pub(super) fn instead(&self, k: &Key) -> Option<Key> {
+        if self.has(k) {
+            return Some(k.clone());
+        }
         let place = |k: &Key| (split(&k.0).0.to_string(), number(split(&k.0).1));
         self.nearest(k).filter(|n| place(n) == place(k))
     }
@@ -937,24 +977,41 @@ impl Plan {
             return Some(i);
         }
         let (prefix, seg) = split(&k.0);
-        let n = number(seg).unwrap_or(0);
-        let mut best: Option<(bool, u64, usize)> = None;
-        for (_, range, b) in self.below(prefix) {
-            let at = |i: usize| Self::numbered(b, i);
-            // The first one at the last place that is not behind it. They are in order, but for a union.
-            let near = if matches!(b, Block::Parts(h, _) if h.union) {
-                (0..range.len()).filter(|i| at(*i).is_some_and(|a| a <= n)).max_by_key(|i| (at(*i), std::cmp::Reverse(*i))).unwrap_or(0)
-            } else {
-                let before = first(range.len(), |i| at(i).is_none_or(|a| a > n)).saturating_sub(1);
-                first(before, |i| at(i) == at(before))
-            };
-            let Some(at) = at(near) else { continue };
-            // Before all else the one at the same place, then the closest one before.
-            if best.is_none_or(|(before, was, _)| (at <= n, before) == (true, false) || at <= n && at > was) {
-                best = Some((at <= n, at, range.start + near));
+        // The first one at the last place that is not behind it, else the first one.
+        let near = self.below(prefix).filter(|b| !b.blocks.is_empty()).map(|below| {
+            let n = number(seg).unwrap_or(0);
+            if below.mixed {
+                let places = below.places(self);
+                return places.partition_point(|p| p.0 <= n).checked_sub(1).map_or(self.range(below.blocks[0].0).start, |i| places[i].1);
             }
-        }
-        best.map(|b| b.2).or_else(|| self.closest(&Key(prefix.strip_suffix('/')?.into()))).or((self.len_all() > 0).then_some(0))
+            let Some(mut b) = below.blocks.partition_point(|b| b.1.0 <= n).checked_sub(1) else { return self.range(below.blocks[0].0).start };
+            let at = |b: usize, i: usize| Self::numbered(&self.blocks[below.blocks[b].0], i).unwrap_or(0);
+            let len = |b: usize| self.range(below.blocks[b].0).len();
+            let place = at(b, first(len(b), |i| at(b, i) > n).saturating_sub(1));
+            while b > 0 && below.blocks[b - 1].1.1 == place {
+                b -= 1;
+            }
+            self.range(below.blocks[b].0).start + first(len(b), |i| at(b, i) >= place)
+        });
+        near.or_else(|| self.closest(&Key(prefix.strip_suffix('/')?.into()))).or((self.len_all() > 0).then_some(0))
+    }
+}
+
+impl Below {
+    fn rows(&self, p: &Plan) -> impl Iterator<Item = (u64, usize)> {
+        self.blocks.iter().flat_map(|(b, _)| p.range(*b).enumerate().map(|(k, i)| (Plan::numbered(&p.blocks[*b], k).unwrap_or(0), i)))
+    }
+    fn keys(&self, p: &Plan) -> &HashMap<Key, usize> {
+        // The first one of those with the same key.
+        self.keys.get_or_init(|| self.rows(p).collect::<Vec<_>>().into_iter().rev().map(|(_, i)| (p.any(i).key, i)).collect())
+    }
+    fn places(&self, p: &Plan) -> &[(u64, usize)] {
+        self.places.get_or_init(|| {
+            let mut all: Vec<_> = self.rows(p).collect();
+            all.sort_unstable();
+            all.dedup_by_key(|p| p.0);
+            all
+        })
     }
 }
 
@@ -1165,6 +1222,71 @@ mod tests {
         assert_eq!((&*y.class, y.at.offset, &*y.at.name, y.va), ("Player", 0x9B4, "pos.y", Some(0x19B4)));
         for (i, r) in all(&p).iter().enumerate() {
             assert_eq!(p.find(&r.key), Some(i), "{:?}", r.key);
+        }
+    }
+
+    /// Every row that has its number, straight below what a key is below of.
+    fn siblings(p: &Plan, k: &Key) -> Vec<(u64, usize)> {
+        let prefix = split(&k.0).0;
+        (0..p.len_all()).filter_map(|i| Some(p.any(i).key).filter(|r| split(&r.0).0 == prefix).and_then(|r| Some((number(split(&r.0).1)?, i)))).collect()
+    }
+
+    /// The same as `Plan::closest`, by looking at every row.
+    fn slowly(p: &Plan, k: &Key) -> usize {
+        if let Some(i) = (0..p.len_all()).find(|i| p.any(*i).key == *k) {
+            return i;
+        }
+        let (n, all) = (number(split(&k.0).1).unwrap_or(0), siblings(p, k));
+        let before = all.iter().filter(|a| a.0 <= n).max_by_key(|a| (a.0, std::cmp::Reverse(a.1)));
+        before.or(all.first()).map_or_else(|| split(&k.0).0.strip_suffix('/').map_or(0, |up| slowly(p, &key(up))), |a| a.1)
+    }
+
+    #[test]
+    fn a_row_is_found_as_if_all_were_looked_at() {
+        const MORE: &str = "union Wide {\n    int whole;\n    BYTE unknown_0[16];\n    struct {\n        short low;\n        short high;\n    };\n    Player *one;\n    int z : 5;\n};\nstruct Loose {\n    BYTE unknown_0[0x30];\n    unsigned a : 3;\n    unsigned b : 5;\n    Wide wide;\n    BYTE unknown_48[5];\n    Item two[2];\n    char empty[0];\n    int last;\n};\n";
+        let source = format!("{SOURCE}{MORE}");
+        let memory: HashMap<u64, u64> = [(0x1008, 0x5000), (0x1998, 0x6000), (0x19C0, 0x7000)].into();
+        let player_open = ["8>", "8>/8>", "10", "10/[2]", "10/[250]", "998>", "9AC", "9B0", "9C0>"];
+        let open = ["30", "38", "38/0", "38/0:#2", "38/0:one>", "50", "50/[1]"];
+        for (root, open) in [("Player", &player_open[..]), ("Player", &[]), ("Loose", &open[..]), ("Loose", &[]), ("Wide", &["0:#2", "0:one>"])] {
+            let set = Set { memory: memory.clone(), widths: [(key("10"), 4), (key("8"), 1), (key("978"), 2)].into(), ..Default::default() }.open(open);
+            let mut p = set.plan_of(&source, Root::Class { name: root.into(), va: Some(0x1000) });
+            let known = all(&p).into_iter().map(|r| r.key).collect::<Vec<_>>();
+            let mut asked: HashSet<Key> = known.iter().cloned().collect();
+            for k in &known {
+                let (prefix, seg) = split(&k.0);
+                let n = number(seg).unwrap_or(0);
+                asked.extend([n + 1, n.saturating_sub(1), n + 0x1000].into_iter().flat_map(|n| [format!("{prefix}{n:X}"), format!("{prefix}{n:X}>"), format!("{prefix}{n:X}:x"), format!("{prefix}[{n}]")]).map(|k| key(&k)));
+                asked.extend(["~", "/5", "/[7]", "/3/4"].map(|t| key(&format!("{}{t}", k.0))));
+            }
+            assert!(asked.len() > 100);
+            for k in &asked {
+                assert_eq!(p.whole(k), known.iter().position(|x| x == k), "{k:?} of {root}");
+                assert_eq!(p.closest(k), Some(slowly(&p, k)), "{k:?} of {root} in {known:?}");
+            }
+            // Those that the filter leaves are counted by themselves.
+            p.leave((0..known.len() as u32).step_by(3).collect());
+            assert!(known.iter().enumerate().all(|(i, k)| p.find(k) == i.is_multiple_of(3).then_some(i / 3)));
+        }
+    }
+
+    /// Thousands of rows may be selected, and each is looked for whenever the rows change.
+    #[test]
+    fn many_rows_are_found_at_once() {
+        let source = |n: usize, what: &str| format!("{what} Many {{\n{}}};\n", (0..n).map(|i| format!("    BYTE unknown_{:X}[4];\n    int field_{i};\n", i * 8)).collect::<String>());
+        for what in ["struct", "union"] {
+            let n = 8000;
+            let p = Set::default().plan_of(&source(n, what), Root::Class { name: "Many".into(), va: None });
+            assert!(p.len() >= 2 * n);
+            let all: Vec<Key> = (0..p.len()).map(|i| p.row(i).key).collect();
+            let (start, made) = (std::time::Instant::now(), MADE.get());
+            for (i, k) in all.iter().enumerate() {
+                assert_eq!(p.find(k), Some(i));
+                // It is another one there by now, or there is none.
+                p.instead(&key(&format!("{}:x", k.0)));
+            }
+            println!("{what}: {:?} and {} rows made", start.elapsed(), MADE.get() - made);
+            assert!(MADE.get() - made <= 6 * all.len(), "{} for {}", MADE.get() - made, all.len());
         }
     }
 
