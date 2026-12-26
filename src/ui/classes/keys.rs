@@ -11,7 +11,7 @@ use super::{
     subject, who,
 };
 use crate::{
-    core::ask::Scope,
+    core::{ask::Scope, inspect::seen},
     dbg::{Breakpoint, Command, Status, Then, Trigger, View as State},
     re::{
         know::Object,
@@ -1109,7 +1109,7 @@ fn lines(app: &App, site: &Site, rows: &[Row]) -> String {
         }
         let bytes = r.va.and_then(|va| site.read(app, va, if matches!(r.what, Shown::Unknown | Shown::Gap) { r.at.len as usize } else { types.size_of(&r.ty) as usize }.min(LONG)));
         let value = bytes.and_then(|b| if matches!(r.what, Shown::Unknown | Shown::Gap) { Some(b.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")) } else { types::spelled_bytes(&types, &(r.ty.clone(), r.bits), &b) });
-        let note = [value.map(|v| format!("// = {}", v.replace(['\r', '\n'], " "))), Some(&*r.comment).filter(|c| !c.is_empty()).map(|c| format!("// {c}"))].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let note = [value.map(|v| format!("// = {}", seen(&v))), Some(&*r.comment).filter(|c| !c.is_empty()).map(|c| format!("// {}", emit::line(c)))].into_iter().flatten().collect::<Vec<_>>().join(" ");
         out += &format!("{text};{}{note}\n", if note.is_empty() { "" } else { " " });
         before = text;
     }

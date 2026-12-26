@@ -1,6 +1,6 @@
 //! Where the assistant's addresses lead, and what is there in words.
 use crate::{
-    core::ask::Value,
+    core::{ask::Value, inspect::unseen},
     dbg::moment,
     re::disasm,
     ui::{app::App, doc::Doc, session::{Asking, same_path}},
@@ -234,9 +234,20 @@ pub fn fit(mut text: String) -> String {
     text
 }
 
-/// What cannot be seen, or changes how the text around it looks.
-fn odd(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{AD}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{E0000}'..='\u{E0FFF}')
+/// The same text with everything that cannot be seen made visible, but for its lines and tabs. What the user cannot
+/// see in a comment or a name must not be said to the assistant behind their back.
+pub fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut all = text.chars().peekable();
+    while let Some(c) = all.next() {
+        match c {
+            '\n' | '\t' => out.push(c),
+            '\r' if all.peek() == Some(&'\n') => out.push(c),
+            c if unseen(c) => out += &format!("\\u{{{:X}}}", c as u32),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// A text to say yes to: all of it, with everything that could hide a part made visible.
@@ -252,7 +263,7 @@ pub fn whole(text: &str) -> String {
             ' ' if n > 16 => out += &format!(" ({n} spaces) "),
             '\n' if n > 2 => out += &format!("\n({n} line breaks)\n"),
             ' ' | '\n' => out.extend(std::iter::repeat_n(c, n)),
-            c if odd(c) || c.is_whitespace() => out += &format!("\\u{{{:X}}}", c as u32),
+            c if unseen(c) || c.is_whitespace() => out += &format!("\\u{{{:X}}}", c as u32),
             c => out.push(c),
         }
     }
@@ -267,7 +278,7 @@ pub fn named(text: &str) -> Result<String, String> {
 
 /// A text by somebody else on one line, without anything that could make it look like something it is not.
 pub fn clean(text: &str) -> String {
-    let mut out: String = text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !odd(*c)).take(300).collect();
+    let mut out: String = text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !unseen(*c)).take(300).collect();
     out.truncate(out.trim_end().len());
     out
 }
@@ -282,6 +293,7 @@ mod tests {
         let t = whole(&format!("--help{}--real", " ".repeat(300)));
         assert_eq!(t, "--help (300 spaces) --real");
         assert_eq!(whole("a\u{202E}b\tc\u{3164}"), "a\\u{202E}b\\u{9}c\\u{3164}");
+        assert_eq!(visible("a\u{202E}b\r\n\tc\rd\u{E0041}"), "a\\u{202E}b\r\n\tc\\u{D}d\\u{E0041}");
         assert_eq!(whole("a\n\n\n\n\nb"), "a\n(5 line breaks)\nb");
         assert!(whole(&"é".repeat(9000)).ends_with("and 1000 more characters that are not shown"));
         assert!(shown(&[0; 300]).ends_with("and 44 more bytes that are not shown") && named(&"x".repeat(301)).is_err());

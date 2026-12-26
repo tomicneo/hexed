@@ -215,7 +215,7 @@ fn send(app: &mut App, ctx: &Context, text: String, more: &str) {
     let about = about(app);
     let a = &mut app.assistant;
     let more = if more.is_empty() { String::new() } else { format!("\n{more}") };
-    a.turns.push(Turn::User(format!("<state>\n{}{}\n</state>\n\n{text}", tame(&state), tame(&more))));
+    a.turns.push(Turn::User(format!("<state>\n{}{}\n</state>\n\n{text}", tame(&places::visible(&state)), tame(&places::visible(&more)))));
     a.items.push(Item::User { text, about });
     (a.calls, a.over, a.since) = (0, (0, 0), Some(Instant::now()));
     a.done.clear();
@@ -432,8 +432,12 @@ fn show(app: &mut App, item: usize, d: &Deed, now: Fate) {
     }
 }
 
-/// The call is over.
-fn finish(app: &mut App, p: Pending, a: Answer, fate: Fate) {
+/// The call is over. Everything that is told of files and programs goes through here. What the user says to it
+/// is no such thing.
+fn finish(app: &mut App, p: Pending, mut a: Answer, fate: Fate) {
+    if fate != Fate::Refused {
+        a.text = places::fit(places::visible(&a.text));
+    }
     if let Some(Item::Did { fate: f, answer, .. }) = app.assistant.items.get_mut(p.item) {
         *f = if a.error && fate == Fate::Done { Fate::Failed } else { fate };
         *answer = a.text.clone();

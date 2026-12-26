@@ -9,7 +9,7 @@ use super::{
     definition::{element, fields, is_enum, settle},
     text::{Ink, is_word, parts},
 };
-use crate::re::types::{Def, Kind, Prim, Type, TypeLib, Types, parse, read};
+use crate::{core::inspect::{seen, unseen}, re::types::{Def, Kind, Prim, Type, TypeLib, Types, parse, read}};
 use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
@@ -509,7 +509,7 @@ fn both(a: &str, b: &str) -> String {
 
 /// A comment as it can stand on one line and be read back.
 fn clean(text: &str) -> String {
-    let mut t: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let mut t = seen(text);
     while t.contains("*/") {
         t = t.replace("*/", "* /");
     }
@@ -648,13 +648,15 @@ pub fn c_name(text: &str) -> String {
     let mut out = String::new();
     let mut apart = false;
     for c in text.chars() {
-        if c.is_alphanumeric() || c == '_' {
+        // Some letters of Korean are empty, and two names would look the same.
+        let letter = c == '_' || c.is_alphanumeric() && !unseen(c);
+        if letter {
             if apart && !out.is_empty() && !out.ends_with('_') && c != '_' {
                 out.push('_');
             }
             out.push(c);
         }
-        apart = !(c.is_alphanumeric() || c == '_');
+        apart = !letter;
     }
     if out.bytes().all(|b| b == b'_') {
         return String::new();

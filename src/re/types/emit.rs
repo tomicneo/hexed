@@ -4,7 +4,7 @@
 //! bits, unions for what shares its bytes, and all bytes that nothing speaks of. After that a language only
 //! has to spell what is there. How it packs and aligns is worked out here and not left to luck.
 use super::*;
-use crate::re::source::amend::{Piece, Yours, c_name};
+use crate::{core::inspect::seen, re::source::amend::{Piece, Yours, c_name}};
 use std::fmt::Write;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -236,11 +236,10 @@ fn listed(words: &str, name: &str) -> bool {
 /// Letters in a name. C# has no more than 511, and others are put behind some.
 const LONGEST: usize = 200;
 
-/// One line of comment, whatever is in the text.
+/// One line of comment, whatever is in the text. Rust takes none that turns the direction of what is around it.
 pub fn line(text: &str) -> String {
-    let flat: String = text.chars().map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c }).collect();
     // A backslash at the end would take the next line with it.
-    flat.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['\\', ' ']).into()
+    seen(text).split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['\\', ' ']).into()
 }
 
 /// A comment as it stands behind something.

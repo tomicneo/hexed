@@ -339,6 +339,30 @@ struct Player {
     }
 }
 
+/// A comment that turns the direction of the text can look like code, and Rust takes none of them.
+#[test]
+fn nothing_in_a_comment_is_hidden() {
+    let hidden = "a \u{202E}} ; tni\u{2066} b\u{200B}\u{FEFF}\u{E0041}c";
+    let read = read(&one(&format!("<node type=\"Int32Node\" name=\"he\u{202E}alth\u{3164}x\" comment=\"{hidden}\"/>")));
+    assert!(read.source.contains("a } ; tni bc"), "{:?}", read.source);
+    let types = Types { libs: vec![win32::lib(8)] };
+    let y = amend::append(&Yours::read("", &types, 8), &read.source).unwrap().new;
+    let class = y.names().next().unwrap().to_string();
+    // The user has a text of their own as well, and one is typed in Classes.
+    let own = Yours::read(&format!("struct Own {{\n    int x; // {hidden}\n    int y;\n}};\n"), &types, 8);
+    let at = amend::At { offset: 4, len: 4, name: "y".into() };
+    let own = amend::amend(&own, "Own", &[amend::Op::Comment { at, text: hidden.into() }], &Default::default()).unwrap().new;
+    assert!(own.source().contains("int y; // a } ; tni bc"), "{:?}", own.source());
+    for (y, class) in [(&y, &*class), (&own, "Own")] {
+        for lang in [Lang::C, Lang::Cpp, Lang::Rust, Lang::CSharp] {
+            let out = emit::own(y, &[class], lang);
+            assert!(out.text.contains("a } ; tni bc") && !out.text.chars().any(|c| c != '\n' && hexed::core::inspect::unseen(c)), "{lang:?} {:?}", out.text);
+            compiled("hidden", &out.text, lang, 8);
+        }
+    }
+    assert_eq!(amend::c_name("a\u{3164}b\u{202E}c"), "a_b_c");
+}
+
 /// What one of them is called means nothing else at the place where it is said.
 #[test]
 fn names_stay_out_of_each_others_way() {

@@ -3,7 +3,7 @@
 //! In them a class is a row of nodes, each as long as its type, and nothing is ever aligned. So the bytes are
 //! laid out here the same way, and `emit` finds what a compiler has to be told for that.
 use super::*;
-use crate::re::know::Object;
+use crate::{core::inspect::unseen, re::know::Object};
 use std::borrow::Cow;
 
 /// The largest file, and what may come out of one that is packed.
@@ -874,7 +874,7 @@ fn address(text: &str) -> Result<Option<String>, &'static str> {
         if c == '<' {
             let (name, after) = rest[1..].split_once('>').ok_or("Its address cannot be read")?;
             let name = name.trim();
-            if name.is_empty() || name.contains(['"', '\\', '/', '<']) || name.chars().any(char::is_control) {
+            if name.is_empty() || name.contains(['"', '\\', '/', '<']) || name.contains(unseen) {
                 return Err("Its address cannot be read");
             }
             out += &format!("\"{name}\"");

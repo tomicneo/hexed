@@ -143,6 +143,17 @@ fn show_char(c: char) -> String {
     if c.is_control() { format!("U+{:04X}", c as u32) } else { format!("{c}   U+{:04X}", c as u32) }
 }
 
+/// Whether a letter cannot be seen, or changes how the text around it looks. In a text by somebody else it can
+/// hide what the text says, or make it read as something that it is not.
+pub fn unseen(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{AD}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// A text on one line, of which all can be seen.
+pub fn seen(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() || c.is_whitespace() { ' ' } else { c }).filter(|c| !unseen(*c)).collect()
+}
+
 /// The value at the start of `b`, with the number of bytes it occupies.
 pub fn decode(kind: Kind, b: &[u8], le: bool) -> Option<(String, usize)> {
     let u = |n| uint(b, n, le);
