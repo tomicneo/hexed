@@ -40,6 +40,12 @@ pub(super) const TABLE: usize = 512;
 /// Said of what is known from a PDB or from Windows.
 pub const THEIRS: &str = "Copy it to your types first";
 const ELEMENT: &str = "It is one of many. Change the array instead";
+/// Said of what a pointer leads to, if that is no class.
+const BEHIND: &str = "It has the type of the pointer that leads here. Change that instead";
+/// Said of the functions of a table, which are named wherever they are seen.
+pub(super) const CALL: &str = "Only the name of the function can be changed here";
+const ABOVE: &str = "It is open above already";
+const NOTHING: &str = "There is nothing to change here";
 
 pub struct Tree<'a> {
     pub types: &'a Types,
@@ -553,7 +559,7 @@ impl<'a> Maker<'a> {
                 if !settled(beside(&r.key, &name), Loose::Again(again)).map_or(again, |s| s > 0) {
                     return self.class(&name, to, prefix, depth);
                 }
-                let row = Row { key: Key(format!("{prefix}=").into()), depth, what: Shown::Again, at: r.at.clone(), offset: 0, va: to, ty: each, bits: None, name: name.clone(), comment: "".into(), locked: Some(ELEMENT), from: None, class: r.class };
+                let row = Row { key: Key(format!("{prefix}=").into()), depth, what: Shown::Again, at: r.at.clone(), offset: 0, va: to, ty: each, bits: None, name: name.clone(), comment: "".into(), locked: Some(ABOVE), from: None, class: r.class };
                 let (open, below) = (self.is_open(&row.key), format!("{}/", row.key.0).into());
                 self.push(Block::One(Box::new(row)), 1);
                 if open {
@@ -574,7 +580,7 @@ impl<'a> Maker<'a> {
         self.elements(Arc::new(many), 0, shown);
         let left = n - shown as u64;
         if left > 0 {
-            let row = Row { key, depth, what: Shown::More(left as usize), class, at, offset: 0, va: None, ty: Type::Prim(Prim::Void), bits: None, name: "".into(), comment: "".into(), locked: Some(ELEMENT), from: None };
+            let row = Row { key, depth, what: Shown::More(left as usize), class, at, offset: 0, va: None, ty: Type::Prim(Prim::Void), bits: None, name: "".into(), comment: "".into(), locked: Some(NOTHING), from: None };
             self.push(Block::One(Box::new(row)), 1);
         }
     }
@@ -746,7 +752,7 @@ impl Plan {
             bits: None,
             name: format!("[{i}]").into(),
             comment: "".into(),
-            locked: m.of.locked.or(Some(ELEMENT)),
+            locked: if within { m.of.locked.or(Some(ELEMENT)) } else if what == Shown::Call { Some(CALL) } else { m.of.locked.or(Some(BEHIND)) },
             from: None,
         }
     }

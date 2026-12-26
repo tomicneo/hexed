@@ -1724,7 +1724,7 @@ fn one(ui: &mut Ui, r: Rect, all: &Rows, p: &Plan, row: &Row, s: &mut Pane, st: 
             match &hint {
                 Some(h) => {
                     line(&h.text, mono(11.5), TEXT());
-                    line(&format!("{} takes it as {}", keys::text(Do::Take), h.ty), theme::ui(11.5), DIM());
+                    line(&format!("{} takes it as {}", keys::text(Do::Take), h.types(" and ")), theme::ui(11.5), DIM());
                 }
                 None => line(&ty, theme::ui(11.5), DIM()),
             }
@@ -1947,13 +1947,14 @@ fn foot(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, over: Option<Row>, p: &Pl
         guess::Readings::default()
     };
     let some = |t: String| (!t.is_empty()).then_some(t);
-    let int = |signed| read::name(&Type::Prim(Prim::Int(n as u8, signed)));
+    // Of more than four bytes the number is that of the first four.
+    let int = |signed| read::name(&Type::Prim(Prim::Int(n.min(4) as u8, signed)));
     let ways = [
         ("int", some(t.int), int(true)),
         ("uint", some(t.uint), int(false)),
         ("float", t.float, "float".into()),
         ("double", t.double, "double".into()),
-        ("text", t.text, format!("char[{n}]")),
+        ("text", t.text, t.letters),
         ("pointer", t.pointer, "void *".into()),
     ];
     // A whole number is wrong if some of it is missing, so where it is narrow the others have to make room.

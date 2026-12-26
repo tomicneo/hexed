@@ -1633,3 +1633,82 @@ fn a_renamed_alternative_keeps_the_keyboard() {
     key(&mut h, Key::Enter);
     assert_eq!(focus(&h), "0/0:last>", "{} {}", kept(&h).source, said(&h));
 }
+
+/// Whoever takes what is said of bytes gets just that, and no other type.
+#[test]
+fn what_is_taken_is_what_was_said() {
+    let (mut h, memory) = begun();
+    memory.put(HEAP + 0x108, &[1, 0, 0, 0, 0, 0, 0xC0, 0x3F]);
+    memory.put(HEAP + 0x128, b"Hello, world\0");
+    text(&mut h, "[game.exe+3010]");
+    key(&mut h, Key::Enter);
+    goto(&mut h, "8");
+    shot(&mut h, "classes-two-numbers");
+    // Of eight bytes the foot reads the first four as a whole number.
+    for (label, ty) in [("Read as int: 1", "int32_t field_8;"), ("Read as uint: 1", "uint32_t field_8;")] {
+        click(&mut h, label);
+        let now = kept(&h).source;
+        assert!(now.contains(&format!(" {ty}")), "{now} {}", said(&h));
+        chord(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!((kept(&h).source.as_str(), focus(&h).as_str()), ("", "8"));
+    }
+    goto(&mut h, "28");
+    click(&mut h, "Read as text: \"Hello, world\"");
+    assert!(kept(&h).source.contains("char text_28[13];") || kept(&h).source.contains("char field_28[13];"), "{} {}", kept(&h).source, said(&h));
+    chord(&mut h, Modifiers::COMMAND, Key::Z);
+
+    // Two numbers are two fields, by the menu and by the key, and one step.
+    menu(&mut h, "8");
+    settle(&mut h, 10);
+    shot(&mut h, "classes-two-numbers-menu");
+    click(&mut h, "Take int 1, float 1.5");
+    let two = kept(&h).source;
+    assert!(two.contains(" int field_8;") && two.contains("float field_C;"), "{two} {}", said(&h));
+    assert_eq!((steps_done(&h), focus(&h).as_str()), (1, "8"));
+    says(&h, "field_C 1.5");
+    chord(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(kept(&h).source, "");
+    keys(&mut h, "a");
+    assert_eq!(kept(&h).source, two);
+}
+
+/// The functions of a table are no fields, but they have names, which every other view knows as well.
+#[test]
+fn a_virtual_function_gets_a_name() {
+    let (mut h, memory) = program();
+    memory.put(DATA + 0x100, &CODE.to_le_bytes());
+    memory.put(DATA + 0x108, &(CODE + 0x40).to_le_bytes());
+    act(&mut h, append(HERO));
+    act(&mut h, Act::Open { at: "[game.exe+3010]".into(), ty: "Player".into() });
+    chord(&mut h, Modifiers::COMMAND, Key::M);
+    settle(&mut h, 30);
+    key(&mut h, Key::Home);
+    key(&mut h, Key::ArrowRight);
+    settle(&mut h, 10);
+    let all: Vec<_> = rows(&h).into_iter().filter(|k| k.starts_with("0>/")).collect();
+    assert_eq!(all.len(), 2, "{:?}", rows(&h));
+    click_row(&mut h, &all[1], Modifiers::NONE);
+    let before = kept(&h);
+    keys(&mut h, "t");
+    assert_eq!(said(&h), "Only the name of the function can be changed here");
+    keys(&mut h, "n");
+    text(&mut h, "strike");
+    shot(&mut h, "classes-function");
+    key(&mut h, Key::Enter);
+    settle(&mut h, 60);
+    assert_eq!((focus(&h), &kept(&h).source), (all[1].clone(), &before.source), "it is no part of the class");
+    let image = doc(&h).image.clone().unwrap();
+    assert_eq!(image.name_at(CODE + 0x40), Some("strike"), "{:?} {}", kept(&h), said(&h));
+    assert!(labels(&h).iter().any(|l| l.contains("strike")), "{:?}", labels(&h));
+    shot(&mut h, "classes-function-named");
+    // The menu has it too, with the name to begin with, and an empty one gives the old one back.
+    menu(&mut h, &all[1]);
+    settle(&mut h, 10);
+    click_part(&mut h, "Name the function");
+    assert_eq!(h.state().classes.pane.editing.as_ref().map(|e| e.text.as_str()), Some("strike"), "{}", said(&h));
+    chord(&mut h, Modifiers::COMMAND, Key::A);
+    key(&mut h, Key::Backspace);
+    key(&mut h, Key::Enter);
+    settle(&mut h, 60);
+    assert_ne!(doc(&h).image.as_ref().unwrap().name_at(CODE + 0x40), Some("strike"));
+}

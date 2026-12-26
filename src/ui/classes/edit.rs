@@ -7,7 +7,7 @@ use super::{
     keys::{self, Do, Rows},
     menu,
     model::{Act, Cell, Key, Pane, Part, Pinned},
-    rows::{Row, Shown},
+    rows::{self, Row, Shown},
     subject,
 };
 use crate::{
@@ -108,11 +108,13 @@ pub(super) fn ask(ctx: &Context, what: Do) {
 pub(super) fn open(app: &mut App, ctx: &Context, row: &Row, part: Part) -> Result<(), String> {
     let site = keys::site(app).ok_or("Open a file or start a program first")?;
     let mut pinned = None;
-    if matches!(part, Part::Name | Part::Type | Part::Comment | Part::Size) {
+    let function = row.locked == Some(rows::CALL) && part == Part::Name;
+    if !function && matches!(part, Part::Name | Part::Type | Part::Comment | Part::Size) {
         // Where nothing can be changed there is nothing to type.
         keys::change(&app.classes.pane, site.object.as_ref().map(|o| &*o.at), std::slice::from_ref(row), vec![], "")?;
     }
     let text = match part {
+        Part::Name if function => keys::function(app, &site, row)?.1,
         Part::Name => name(row).to_string(),
         Part::Comment => row.comment.to_string(),
         Part::Type => written(row),
@@ -567,7 +569,12 @@ fn leave(app: &mut App, ctx: &Context) {
 
 fn answer(app: &mut App, ctx: &Context, t: Typed) {
     let Some(e) = app.classes.pane.editing.clone().filter(|e| e.cell == t.cell) else { return };
-    let made = meant(app, &t, &e).and_then(|act| {
+    let made = if t.row.locked == Some(rows::CALL) && t.cell.what == Part::Name {
+        keys::call_it(app, ctx, &t.row, t.text.trim()).map(|_| None)
+    } else {
+        meant(app, &t, &e)
+    };
+    let made = made.and_then(|act| {
         if let Some(act) = act.as_ref().filter(|a| !matches!(a, Act::Write(_))) {
             commit::trial(app, act)?;
         }

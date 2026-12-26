@@ -5,7 +5,7 @@ use super::{
     edit,
     keys::{self, Do, Group, Keys, TABLE},
     model::{Act, Pane},
-    rows::{Row, Shown},
+    rows::{CALL, Row, Shown},
 };
 use crate::{
     re::{
@@ -109,6 +109,7 @@ fn called(what: Do, label: &'static str, row: &Row, s: &Pane, types: &Types, arm
         Do::Hex if !loose => "Unknown again, by its bytes",
         Do::Hex if !many => "Show fewer bytes in a row",
         Do::Stop if armed => "No longer stop when it changes",
+        Do::Name if row.locked == Some(CALL) => "Name the function",
         Do::Name if row.name.is_empty() || loose => label,
         Do::Name => "Rename it",
         _ => label,
@@ -120,6 +121,7 @@ fn refused(what: Do, row: &Row, s: &Pane, types: &Types) -> Option<&'static str>
     let nothing = matches!(row.what, Shown::More(_) | Shown::Full);
     match what {
         Do::Name if s.selected.len() > 1 && s.selected.contains(&row.key) => Some("Only one field can get a name. Choose one"),
+        Do::Name if row.locked == Some(CALL) => row.va.is_none().then_some("There is nothing there"),
         Do::Hex if row.what == Shown::Unknown => None,
         Do::Name | Do::Comment | Do::Type | Do::Int | Do::Unsigned | Do::Float | Do::Pointer | Do::Text | Do::Bool | Do::Vector | Do::Hex | Do::Array | Do::Take | Do::Unknown | Do::Remove | Do::Insert => {
             let no_class = matches!(what, Do::Remove | Do::Insert) && row.class.is_empty();

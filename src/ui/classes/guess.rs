@@ -54,8 +54,17 @@ pub struct Hint {
     /// The type and name it suggests. The type may be shorter than the bytes, or longer for a text. Without
     /// a name the offset says enough.
     pub ty: String,
+    /// The type of a second number behind the first, if the bytes look like two.
+    pub then: Option<&'static str>,
     pub name: String,
     pub kind: names::Kind,
+}
+
+impl Hint {
+    /// Every type it suggests, in words.
+    pub fn types(&self, between: &str) -> String {
+        self.then.map_or_else(|| self.ty.clone(), |then| format!("{}{between}{then}", self.ty))
+    }
 }
 
 /// Every way to read these bytes, for the foot and the columns. The numbers are those of an `int`, or of
@@ -67,6 +76,8 @@ pub struct Readings {
     pub float: Option<String>,
     pub double: Option<String>,
     pub text: Option<String>,
+    /// The type of that text, which may be longer than these bytes.
+    pub letters: String,
     pub pointer: Option<String>,
 }
 
@@ -313,7 +324,7 @@ impl Guess<'_> {
         if v < 0x1_0000 {
             return None;
         }
-        let hint = |text: String, ty: &str, name: &str, kind| Some(Hint { text, ty: ty.into(), name: name.into(), kind });
+        let hint = |text: String, ty: &str, name: &str, kind| Some(Hint { text, ty: ty.into(), then: None, name: name.into(), kind });
         let region = names::region_at(self.eyes.view, v);
         let code = region.map_or_else(|| self.eyes.image.and_then(|i| i.section_of(v)).is_some_and(|s| s.exec), |r| r.exec);
         if !code && let Some(class) = self.table(v, ptr) {
@@ -364,7 +375,7 @@ impl Guess<'_> {
         let shown: String = s.chars().take(60).map(|c| if c.is_control() { ' ' } else { c }).collect();
         let dots = if more || shown.len() < s.len() { "…" } else { "" };
         let ty = if wide { "WCHAR" } else { "char" };
-        Some(Hint { text: format!("\"{shown}{dots}\""), ty: format!("{ty}[{}]", len + ends(len) as usize), name: String::new(), kind: names::Kind::Text })
+        Some(Hint { text: format!("\"{shown}{dots}\""), ty: format!("{ty}[{}]", len + ends(len) as usize), then: None, name: String::new(), kind: names::Kind::Text })
     }
 
     fn readings(&mut self, va: u64, bytes: &[u8], ptr: u8) -> Readings {
@@ -374,12 +385,14 @@ impl Guess<'_> {
         let first = v << cut;
         let float = (bytes.len() >= 4).then(|| f32::from_bits(v as u32));
         let double = (bytes.len() >= 8).then(|| f64::from_bits(v));
+        let (text, letters) = self.text(va, bytes).map(|h| (h.text, h.ty)).unzip();
         Readings {
             int: ((first as i64) >> cut).to_string(),
             uint: (first >> cut).to_string(),
             float: float.map(|f| spelled(f.into(), f.to_string())),
             double: double.map(|f| spelled(f, f.to_string())),
-            text: self.text(va, bytes).map(|h| h.text),
+            text,
+            letters: letters.unwrap_or_default(),
             pointer: (bytes.len() >= ptr as usize).then(|| wide(&bytes[..ptr as usize])).and_then(|v| self.pointer(v, ptr)).map(|h| h.text),
         }
     }
@@ -390,7 +403,8 @@ fn wide(bytes: &[u8]) -> u64 {
 }
 
 fn numbers(bytes: &[u8]) -> Option<Hint> {
-    let hint = |(text, ty): (String, &str)| Some(Hint { text, ty: ty.into(), name: String::new(), kind: names::Kind::Number });
+    let hint = |(text, ty): (String, &str)| Some(Hint { text, ty: ty.into(), then: None, name: String::new(), kind: names::Kind::Number });
+    let two = |text, ty, then| hint((text, ty)).map(|h| Hint { then: Some(then), ..h });
     let v = wide(bytes);
     match *bytes {
         [a] => hint((format!("int {a}"), "uint8_t")),
@@ -402,9 +416,9 @@ fn numbers(bytes: &[u8]) -> Option<Hint> {
             match (number(low), number(high)) {
                 _ if (-0xFFFF..0).contains(&(v as i64)) => hint((format!("int {}", v as i64), "int64_t")),
                 (None, _) if plausible(f64::from_bits(v)) => hint((format!("double {}", f64::from_bits(v)), "double")),
-                (Some(l), Some(r)) => hint((format!("{}, {}", l.0, r.0), l.1)),
+                (Some(l), Some(r)) => two(format!("{}, {}", l.0, r.0), l.1, r.1),
                 (Some(l), None) => hint((if high == [0; 4] { l.0 } else { format!("{}, …", l.0) }, l.1)),
-                (None, Some(r)) if low == [0; 4] => hint((format!("int 0, {}", r.0), "int")),
+                (None, Some(r)) if low == [0; 4] => two(format!("int 0, {}", r.0), "int", r.1),
                 _ => None,
             }
         }
@@ -891,7 +905,8 @@ mod tests {
         assert_eq!((r.pointer.as_deref(), r.float.as_deref()), (Some("\"Hello, world\""), Some("1.837e-40")), "a pointer has 4 bytes here");
         let r = of(&[0xFE, 0xFF], 8);
         assert_eq!((&*r.int, &*r.uint, r.float), ("-2", "65534", None));
-        assert_eq!(of(b"Hello, w", 8).text.as_deref(), Some("\"Hello, world\""), "as far as it goes");
+        let r = of(b"Hello, w", 8);
+        assert_eq!((r.text.as_deref(), &*r.letters), (Some("\"Hello, world\""), "char[13]"), "as far as it goes");
         assert_eq!(of(&[], 8).int, "0");
     }
 
@@ -990,7 +1005,7 @@ mod tests {
         let types = Types { libs: vec![win32::lib(8)], ..Default::default() };
         let draft = "typedef struct Object {\n    BYTE unknown_0[0x8];\n    int field_8;\n    BYTE unknown_C[0x4];\n    QWORD field_10;\n    float field_18;\n    BYTE unknown_1C[0x4];\n    struct {\n        int field_0;\n        float field_4;\n    } field_20[4];\n    BYTE field_40;\n    BYTE unknown_41[0xF];\n} Object;\n";
         let hint = |at: u32, len: u32| {
-            let h = |ty: &str, name: &str| Some(Hint { text: String::new(), ty: ty.into(), name: name.into(), kind: names::Kind::Name });
+            let h = |ty: &str, name: &str| Some(Hint { text: String::new(), ty: ty.into(), then: None, name: name.into(), kind: names::Kind::Name });
             match (at, len) {
                 (0, 8) => h("void **", "vtable"),
                 (8, 4) => h("int", ""),

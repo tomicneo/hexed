@@ -594,6 +594,24 @@ pub(super) fn locked(row: &Row) -> Option<&'static str> {
     })
 }
 
+/// The function that a row of a table leads to, as an address of the document, and what it is called.
+pub(super) fn function(app: &App, site: &Site, row: &Row) -> Result<(u64, String), String> {
+    let to = row.va.and_then(|va| site.pointer(app, va)).ok_or("It points to nothing")?;
+    let name = document(app, site).and_then(|d| d.image.as_ref()?.name_at(to).map(String::from));
+    Ok((to, name.unwrap_or_default()))
+}
+
+/// Give that function a name of the user's, or without one its automatic name. It is that of the function
+/// wherever it is seen, and no part of the class.
+pub(super) fn call_it(app: &mut App, ctx: &Context, row: &Row, name: &str) -> Result<(), String> {
+    let site = site(app).ok_or("The file was closed")?;
+    let (to, was) = function(app, &site, row)?;
+    if let Some(i) = app.docs.iter().position(|d| d.id == site.doc).filter(|_| was != name) {
+        app.correct_in(i, ctx, Action::Rename(to, name.into()));
+    }
+    Ok(())
+}
+
 /// Operations on rows as one step. Where there is no class yet one is made for them, for the object with this
 /// expression or for the pointer that leads there.
 pub(super) fn change(s: &Pane, object: Option<&str>, rows: &[Row], ops: Vec<Op>, say: &'static str) -> Result<Act, String> {
@@ -785,7 +803,7 @@ fn typed(app: &mut App, ctx: &Context, site: &Site, rows: &dyn Rows, row: &Row, 
 fn hints(app: &mut App, ctx: &Context, site: &Site, rows: &dyn Rows, row: &Row, types: &Types) -> Result<(), String> {
     let all = chosen(&app.classes.pane, rows, row);
     let mut cache = std::mem::take(&mut app.classes.pane.hints);
-    let mut found = vec![];
+    let (mut found, mut fields) = (vec![], vec![]);
     if let Some(d) = document(app, site) {
         let look = app.debug.look();
         let (ev, none) = (look.on(d), State::default());
@@ -799,15 +817,17 @@ fn hints(app: &mut App, ctx: &Context, site: &Site, rows: &dyn Rows, row: &Row, 
             let Some(h) = guess::hint(&mut cache, &eyes, r.va.unwrap_or(0), &bytes, types.ptr()).filter(|_| r.at.offset >= covered) else { continue };
             let Ok(ty) = parse::expr(&h.ty, types) else { continue };
             covered = r.at.offset.saturating_add(types.size_of(&ty) as u32);
-            found.push((r.clone(), New { offset: r.at.offset, ty: h.ty, name: h.name, comment: String::new() }));
+            // The second one of two that lie side by side.
+            let then = h.then.map(|ty| New { offset: covered, ty: ty.into(), name: String::new(), comment: String::new() });
+            fields.extend([Some(New { offset: r.at.offset, ty: h.ty, name: h.name, comment: String::new() }), then].into_iter().flatten());
+            found.push(r.clone());
         }
     }
     app.classes.pane.hints = cache;
-    let (rows, fields): (Vec<_>, Vec<_>) = found.into_iter().unzip();
     if fields.is_empty() {
         return Err("There is no hint here".into());
     }
-    act_on(app, ctx, site, &rows, vec![Op::Fields(fields)])
+    act_on(app, ctx, site, &found, vec![Op::Fields(fields)])
 }
 
 /// Make rows unknown again, or take their bytes out of the class.

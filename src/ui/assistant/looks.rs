@@ -462,7 +462,7 @@ impl Seen<'_> {
         if let Some((v, m)) = view.as_ref().zip(memory.as_ref()).filter(|_| d.live.is_some()) {
             let eyes = Eyes { view: v, image: d.image.as_deref(), doc: Some(d), moment: look.moment, ev: None, memory: Some(&**m as &dyn Memory), bytes: None, session: None, locked: "", missing: "" };
             let mut cache = guess::Cache::default();
-            let mut say = |at: usize, b: &[u8]| guess::hint(&mut cache, &eyes, va + at as u64, b, ptr).map(|h| format!("  maybe {}: {}", clean(&h.ty), clean(&h.text)));
+            let mut say = |at: usize, b: &[u8]| guess::hint(&mut cache, &eyes, va + at as u64, b, ptr).map(|h| format!("  maybe {}: {}", clean(&h.types(", ")), clean(&h.text)));
             // Two small ones may lie where one pointer would.
             let all = say(0, b).or_else(|| (b.len() == 8).then(|| [0, 4].iter().filter_map(|&i| say(i, &b[i..i + 4])).collect()));
             if let Some(all) = all.filter(|t| !t.is_empty()) {
