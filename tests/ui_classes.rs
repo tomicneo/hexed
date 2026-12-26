@@ -1258,6 +1258,8 @@ fn menus_and_fields_give_the_keyboard_back() {
     // Escape takes one thing after the other away: the field, the choice of rows, and then nothing.
     keys_down(&mut h);
     keys(&mut h, "f");
+    let now = kept(&h).source;
+    assert!(now.contains("float field_18;") && now.contains("float field_1C;"), "one of them was one already: {now}");
     keys_down(&mut h);
     key(&mut h, Key::Escape);
     assert!(h.state().classes.pane.selected.is_empty());

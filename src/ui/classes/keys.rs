@@ -702,6 +702,18 @@ fn become_(what: Do, row: &Row, types: &Types, there: &dyn Fn(usize) -> Option<V
     })
 }
 
+/// Whether a row is already one of those that a key goes through.
+fn is_one(what: Do, row: &Row, types: &Types) -> bool {
+    match (what, types.strip(&row.ty)) {
+        (Do::Int, Type::Prim(Prim::Int(_, signed))) => *signed,
+        (Do::Unsigned, Type::Prim(Prim::Int(_, signed))) => !*signed,
+        (Do::Float, Type::Prim(Prim::Float(_))) | (Do::Bool, Type::Prim(Prim::Bool(_))) | (Do::Pointer, Type::Pointer(_)) => true,
+        (Do::Vector, Type::Array(t, _)) => *types.strip(t) == Type::Prim(Prim::Float(4)),
+        (Do::Text, Type::Array(t, _) | Type::Pointer(t)) => matches!(types.strip(t), Type::Prim(Prim::Char(_))),
+        _ => false,
+    }
+}
+
 /// How many bytes from a row on nobody has said anything about.
 fn room(y: Option<&Yours>, s: &Pane, row: &Row) -> u32 {
     if row.class.is_empty() {
@@ -733,6 +745,11 @@ fn typed(app: &mut App, ctx: &Context, site: &Site, rows: &dyn Rows, row: &Row, 
     }
     let y = commit::read(app, site.doc);
     let mut ops = vec![];
+    // Among several the key makes them alike. Only where they are that already does it go on to the next kind.
+    let of = all.first().map(|r| types.strip(&r.ty));
+    let mixed = all.iter().any(|r| !is_one(what, r, types) || Some(types.strip(&r.ty)) != of);
+    // Numbers of several sizes become what the first of them is.
+    let alike = all.iter().all(|r| is_one(what, r, types)).then(|| of.map(read::name)).flatten().filter(|_| mixed && matches!(what, Do::Int | Do::Unsigned | Do::Float));
     // The first bytes of a row may belong to the one before by then, such as those of a longer text.
     let mut covered = 0;
     let mut used = vec![];
@@ -747,8 +764,11 @@ fn typed(app: &mut App, ctx: &Context, site: &Site, rows: &dyn Rows, row: &Row, 
             }
             continue;
         }
+        if mixed && is_one(what, &r, types) && alike.as_ref().is_none_or(|t| *t == read::name(types.strip(&r.ty))) {
+            continue;
+        }
         let there = |n: usize| site.read(app, r.va?, n);
-        let Some(ty) = become_(what, &r, types, &there, room(y.as_deref(), &app.classes.pane, &r)) else { continue };
+        let Some(ty) = alike.clone().or_else(|| become_(what, &r, types, &there, room(y.as_deref(), &app.classes.pane, &r))) else { continue };
         if let Ok(t) = parse::expr(&ty, types) {
             covered = r.at.offset.saturating_add(types.size_of(&t) as u32);
         }

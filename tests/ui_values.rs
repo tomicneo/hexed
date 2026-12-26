@@ -297,20 +297,37 @@ fn a_value_leads_on() {
     let own = |w: &Window| w.view().breakpoints.iter().filter(|b| !b.spec.quiet && matches!(b.spec.trigger, dbg::Trigger::Write(4))).map(|b| b.spec.clone()).collect::<Vec<_>>();
     w.turn("count ", Key::F9);
     assert_eq!(own(&w).len(), 1, "{:?} {:?}", w.points(), w.h.state().messages());
-    // Something that only counts at the same place is not the user's, and stays whatever is done here.
-    let quiet = dbg::Breakpoint { quiet: true, then: dbg::Then::Log, ..own(&w).remove(0) };
+    let at = w.view().breakpoints.iter().find_map(|b| b.address.filter(|_| matches!(b.spec.trigger, dbg::Trigger::Write(4)))).unwrap();
     w.turn("count ", Key::F9);
     assert!(own(&w).is_empty());
-    w.act(Action::Debug(dbg::Command::AddBreakpoint(quiet)));
+    // One that only counts at the same place, for a question of the classes, is not the user's. It makes room for
+    // his, which tells as much, and comes back after that.
+    w.act(Action::Class(hexed::ui::classes::Act::Open { at: format!("{at:X}"), ty: "int".into() }));
+    w.act(Action::Reveal(Shown::Classes));
+    w.settle();
+    w.h.state_mut().classes.pane.focus = Some(hexed::ui::classes::model::Key("0".into()));
+    w.act(Action::Run(Cmd::WhoWrites));
     let counts = |w: &Window| w.view().breakpoints.iter().filter(|b| b.spec.quiet).count();
     w.until("the one that counts", |w| counts(w) == 1);
+    assert!(own(&w).is_empty() && w.h.state().debug.breakpoints.iter().all(|b| !b.quiet));
+    w.act(Action::Reveal(Shown::Variables));
+    w.settle();
     w.turn("count ", Key::F9);
-    assert_eq!((own(&w).len(), counts(&w)), (1, 1), "{:?} {:?}", w.points(), w.h.state().messages());
+    w.until("the user's alone", |w| counts(w) == 0);
+    assert_eq!(own(&w).len(), 1, "{:?} {:?}", w.points(), w.h.state().messages());
     w.next(NONE, Key::F5);
     // Where the sum of the first round was written.
     assert_eq!((&*w.value("i"), &*w.value("count")), ("0", "1"), "{:#?} {:?}", w.values(), w.view().status);
     w.turn("count ", Key::F9);
-    assert_eq!((own(&w).len(), counts(&w)), (0, 1));
+    w.until("the one that counts again", |w| counts(w) == 1);
+    assert!(own(&w).is_empty());
+    assert!(w.h.query_by_label_contains("1 time").is_some(), "the write was counted all the same");
+    w.act(Action::Run(Cmd::Classes));
+    w.settle();
+    w.h.get_by_label("Close, and watch it no longer").click();
+    w.until("nothing is watched", |w| counts(w) == 0);
+    w.act(Action::Panes(Do::Close));
+    w.settle();
     let r = w.place("hero ");
     w.h.hover_at(r.center());
     w.h.step();
