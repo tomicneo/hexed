@@ -398,6 +398,36 @@ pub(super) fn slide(field: &mut [u8], by: u64) {
     field.copy_from_slice(&u64::from_le_bytes(v).wrapping_add(by).to_le_bytes()[..field.len()]);
 }
 
+/// Where the document of the memory has just these bytes now, if they lie together in it. Only what differs from
+/// them is ever sent, so elsewhere nothing may be written through it.
+pub fn holds(doc: &Doc, va: u64, bytes: &[u8]) -> Option<u64> {
+    let l = doc.live.as_ref().filter(|l| l.when == When::Now)?;
+    let (from, last) = (l.layout.offset(va)?, l.layout.offset(va.checked_add(bytes.len() as u64 - 1)?)?);
+    (last.wrapping_sub(from) == bytes.len() as u64 - 1 && *doc.buffer.view().slice(from..last + 1) == *bytes).then_some(from)
+}
+
+/// Somebody wrote to the program without the document. That is in the picture of this stop from now on, or
+/// typing the old value there would seem to change nothing, and what the user did would pass for the program's work.
+pub fn wrote(doc: &mut Doc, va: u64, bytes: &[u8]) {
+    let Some(l) = &mut doc.live else { return };
+    let shown = l.aside.is_none();
+    let buffer = l.aside.as_mut().map_or(&mut doc.buffer, |a| &mut a.0);
+    let mut from = 0;
+    while from < bytes.len() {
+        let Some(at) = l.layout.offset(va.wrapping_add(from as u64)) else {
+            from += 1;
+            continue;
+        };
+        // As far as it lies together.
+        let n = (from + 1..bytes.len()).take_while(|i| l.layout.offset(va.wrapping_add(*i as u64)) == Some(at + (i - from) as u64)).count() + 1;
+        buffer.overwrite(at, &bytes[from..from + n], from > 0);
+        from += n;
+    }
+    if shown {
+        (l.sent, l.clean) = (buffer.generation, buffer.snapshot());
+    }
+}
+
 /// Exchange the bytes of the document for others that the program need not be told about.
 fn put(doc: &mut Doc, mut buffer: Buffer) -> Buffer {
     // A generation is never used twice, or views would take the one for the other.

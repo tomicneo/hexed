@@ -14,7 +14,7 @@ use hexed::{
             commit::{self, Step},
             keys::{self, Do, Keys, TABLE},
             menu,
-            model::{Cell, Choice, Key as Way, Part, Pinned},
+            model::{Cell, Choice, For, Key as Way, Part, Pinned},
             rows::{Plan, Row, Shown},
         },
         commands::{set_hands, shortcut_for},
@@ -685,6 +685,134 @@ fn carried(h: &H, at: u64, was: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Variables and the stack write past the document of the memory, which sends no more than what is new in it.
+#[test]
+fn a_value_arrives_whatever_others_wrote() {
+    let at = FIRST + 0x18;
+    let is = |memory: &Fake| memory.0.lock().unwrap()[&HEAP][0x118..0x11C].to_vec();
+    // What was sent since the last time gets there.
+    let arrive = |h: &mut H, memory: &Fake| {
+        for (va, b) in writes(h) {
+            memory.put(va, &b);
+        }
+        h.state_mut().program.sent.clear();
+        settle(h, 20);
+    };
+    let elsewhere = |h: &mut H, memory: &Fake, v: u32| {
+        let ctx = h.ctx.clone();
+        h.state_mut().act(&ctx, Action::Debug(Command::Write(at, v.to_le_bytes().to_vec())));
+        arrive(h, memory);
+        assert_eq!(is(memory), v.to_le_bytes());
+    };
+    let here = |h: &mut H, memory: &Fake, v: u32| {
+        let p = pinned(h, "18", &v.to_le_bytes());
+        act(h, Act::Write(p));
+        arrive(h, memory);
+        assert_eq!(is(memory), v.to_le_bytes(), "{}", said(h));
+        assert!(h.state().messages().is_empty(), "{}", said(h));
+    };
+    // The same value again, one that shares a byte with what the page was read with, and the first one again.
+    for all in [[50, 60, 50], [100, 0x105, 0x164], [100, 50, 100]] {
+        let (mut h, memory) = player();
+        let shown = |h: &H| doc(h).buffer.view().slice(doc(h).live.as_ref().map(|l| l.layout.offset(at).unwrap()..l.layout.offset(at).unwrap() + 4).unwrap()).into_owned();
+        assert_eq!(shown(&h), 100u32.to_le_bytes(), "it is read");
+        if all[0] != 100 {
+            here(&mut h, &memory, all[0]);
+        }
+        elsewhere(&mut h, &memory, all[1]);
+        assert_eq!(shown(&h), all[1].to_le_bytes(), "the bytes show it too");
+        here(&mut h, &memory, all[2]);
+        act(&mut h, Act::Undo);
+        arrive(&mut h, &memory);
+        assert_eq!(is(&memory), all[1].to_le_bytes(), "{}", said(&h));
+        // None of it was the program.
+        change(&mut h, |v| v.stop += 1);
+        settle(&mut h, 10);
+        assert_eq!(doc(&h).live.as_ref().unwrap().changed, []);
+        assert_eq!(writes(&h).len(), 0, "and nothing is sent twice");
+    }
+}
+
+/// The program had the file somewhere else. That is over, and the classes are about its own bytes.
+#[test]
+fn values_go_into_the_file_of_a_program_that_ended() {
+    let library = dll::Dll::new("own.dll", 3, 0x7FF0_0000_0000).patched(0x3000, &5u32.to_le_bytes()).patched(0x3010, &(dll::LIKES + 0x3020).to_le_bytes()).patched(0x3024, &6u32.to_le_bytes());
+    let folder = std::env::temp_dir().join(format!("hexed-ended-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("own.dll");
+    std::fs::write(&path, &library.file).unwrap();
+    let (g, memory) = program();
+    let view = State { modules: g.state().debug.view().unwrap().modules.iter().cloned().chain([Module { path: path.clone(), ..library.module() }]).collect(), ..(*g.state().debug.view().unwrap()).clone() };
+    memory.0.lock().unwrap().insert(library.base, vec![0xEE; dll::SIZE as usize]);
+    // It has ended, or it runs on and nobody looks at its memory any more.
+    for status in [Status::Exited(0), view.status.clone()] {
+        let mut h = blank([1100.0, 860.0]);
+        h.state_mut().add(Buffer::open(&path).unwrap());
+        settle(&mut h, 10);
+        act(&mut h, append("struct In {
+    int x;
+    int y;
+};
+struct S {
+    int a;
+    In in;
+    int c;
+    S *next;
+};"));
+        act(&mut h, Act::Open { at: "own.dll+3000".into(), ty: "S".into() });
+        let alive = !matches!(status, Status::Exited(_));
+        let stand_in = StandIn::new(State { status, ..view.clone() }, Some(memory.clone()).filter(|_| alive).map(|m| m as _));
+        h.state_mut().debug.state.stand_in = Some(stand_in);
+        let ctx = h.ctx.clone();
+        settle(&mut h, 10);
+        if alive {
+            let i = h.state().docs.iter().position(|d| d.live.is_some()).unwrap();
+            h.state_mut().active = i;
+            h.state_mut().run(&ctx, Cmd::Close);
+        }
+        h.state_mut().run(&ctx, Cmd::Classes);
+        settle(&mut h, 30);
+        assert!(h.state().docs.len() == 1 && h.state().docs[0].live.is_none());
+        let on = |h: &mut H, key: &str, what: Do| {
+            let plan = h.state().classes.pane.rows.plan.clone();
+            assert!(keys::Rows::find(&*plan, &Way(key.into())).is_some(), "no {key}");
+            h.state_mut().classes.pane.focus = Some(Way(key.into()));
+            keys::perform(h.state_mut(), &ctx, &*plan, what);
+        };
+        on(&mut h, "0", Do::Value);
+        let e = h.state_mut().classes.pane.editing.take().unwrap_or_else(|| panic!("{}", said(&h)));
+        let p = e.pinned.unwrap();
+        assert_eq!((e.text.as_str(), p.va, p.pid), ("5", dll::LIKES + 0x3000, None));
+        let read = |h: &H| h.state().docs[0].buffer.view().slice(0x3000..0x3004).into_owned();
+        act(&mut h, Act::Write(Pinned { is: vec![9, 0, 0, 0], ..p }));
+        assert_eq!(read(&h), [9, 0, 0, 0], "{}", said(&h));
+        act(&mut h, Act::Undo);
+        assert_eq!(read(&h), [5, 0, 0, 0], "{}", said(&h));
+        // The structure inside, and what is behind the pointer, are found by the file as well.
+        on(&mut h, "4", Do::Open);
+        settle(&mut h, 5);
+        let at = |h: &H| h.state().docs[0].project.objects.last().unwrap().at.clone();
+        assert_eq!(at(&h), "(own.dll+3000)+0x4", "{}", said(&h));
+        assert!(h.state().classes.pane.rows.plan.len() > 0);
+        act(&mut h, Act::Open { at: "own.dll+3000".into(), ty: "S".into() });
+        settle(&mut h, 5);
+        on(&mut h, "10>", Do::Open);
+        settle(&mut h, 5);
+        assert_eq!(at(&h), "[(own.dll+3000)+0x10]", "{}", said(&h));
+        // The bytes say what they are once there is a class for them.
+        act(&mut h, Act::Open { at: "own.dll+3100".into(), ty: String::new() });
+        act(&mut h, Act::Create { name: "Made".into(), size: 0x20, to: For::Object("own.dll+3100".into()), then: vec![] });
+        assert_eq!(h.state().docs[0].project.types.get(&0x3100).map(|t| t.0.as_str()), Some("Made"), "{}", said(&h));
+        // The place of the cursor is an address of the file as well.
+        h.state_mut().docs[0].view.cursor = 0x3020;
+        h.state_mut().run(&ctx, Cmd::ClassHere);
+        settle(&mut h, 5);
+        assert_eq!(at(&h), "\"own.dll\"+0x3020", "{}", said(&h));
+    }
+    drop(g);
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// Bits share their number with others, and those are what they are by then, not what they were.

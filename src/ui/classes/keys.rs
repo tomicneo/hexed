@@ -6,6 +6,7 @@ use super::{
     commit::{self, address},
     edit, guess, home,
     model::{Act, For, Home, Key as Place, Pane, Part},
+    objects,
     rows::{self, Plan, RAW, Row, Shown, Wants},
     subject, who,
 };
@@ -366,7 +367,7 @@ impl Site {
     }
     /// Bytes at an address, all of them or none, of the moment that is shown.
     pub fn read(&self, app: &App, va: u64, n: usize) -> Option<Vec<u8>> {
-        let look = app.debug.look();
+        let look = objects::look(app, document(app, self)?);
         let mut out = vec![0; n];
         (Asking::new(document(app, self)?, &look).here().read(va, &mut out) == n).then_some(out)
     }
@@ -805,7 +806,7 @@ fn hints(app: &mut App, ctx: &Context, site: &Site, rows: &dyn Rows, row: &Row, 
     let mut cache = std::mem::take(&mut app.classes.pane.hints);
     let (mut found, mut fields) = (vec![], vec![]);
     if let Some(d) = document(app, site) {
-        let look = app.debug.look();
+        let look = objects::look(app, d);
         let (ev, none) = (look.on(d), State::default());
         let memory = app.debug.memory().filter(|_| d.live.is_some());
         let view = look.moment.map(|m| &*m.view).unwrap_or(&none);

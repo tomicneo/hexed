@@ -1163,6 +1163,9 @@ impl App {
             self.debug.state.ended = self.debug.view().map(|v| v.pid);
         }
         let c = self.meant(c);
+        if let (Command::Write(va, new), Some(d)) = (&c, self.memory()) {
+            live::wrote(d, *va, new);
+        }
         self.pass_on(c);
     }
 

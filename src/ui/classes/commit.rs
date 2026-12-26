@@ -776,7 +776,7 @@ fn in_braces(text: &str, change: &dyn Fn(&str) -> String) -> String {
 
 /// The address that an expression leads to now.
 pub(super) fn address(app: &App, d: &Doc, at: &str) -> Option<u64> {
-    let look = app.debug.look();
+    let look = objects::look(app, d);
     let asking = Asking::new(d, &look);
     number(asking.value(&asking.read(at).ok()?).ok()?)
 }
@@ -800,7 +800,7 @@ fn fixed(app: &App, d: &Doc, at: &str) -> Option<u64> {
             None
         }
     }
-    let look = app.debug.look();
+    let look = objects::look(app, d);
     let asking = Asking::new(d, &look);
     let ask = asking.read(at).ok()?;
     number(ask.value(&Bare(&asking.here())).ok()?)
@@ -813,7 +813,7 @@ fn mark(app: &App, d: &Doc, o: &Object, was: &str, types: &Types) -> Option<(Hom
     let (home, offset, here) = match &d.live {
         None => {
             let image = d.image.as_ref()?;
-            let offset = image.va_to_offset(va.wrapping_sub(app.debug.look().on(d).slide))?;
+            let offset = image.va_to_offset(va.wrapping_sub(objects::look(app, d).on(d).slide))?;
             (Home::Doc(d.id), offset, offset)
         }
         Some(l) => {
@@ -848,7 +848,7 @@ fn called(app: &App, doc: u64, act: &Act) -> String {
     let Act::Create { name, to, .. } = act else { return String::new() };
     let named = || {
         let d = app.docs.iter().find(|d| d.id == doc).filter(|_| name.trim().is_empty())?;
-        let look = app.debug.look();
+        let look = objects::look(app, d);
         let asking = Asking::new(d, &look);
         let read = |va: u64, out: &mut [u8]| asking.here().read(va, out);
         let ptr = d.know.types.ptr();

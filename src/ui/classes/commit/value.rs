@@ -3,7 +3,7 @@ use super::{ELSE, Step, address, read};
 use crate::{
     dbg::{Command, SharedMemory, View, moment::When},
     re::types::{Field, Kind, Prim, Type, Types, parse},
-    ui::{app::App, classes::model::Pinned, doc::Doc},
+    ui::{app::App, classes::{model::Pinned, objects}, doc::Doc, live},
 };
 use eframe::egui::Context;
 use std::collections::HashMap;
@@ -56,11 +56,11 @@ fn together(n: usize, offset: impl Fn(u64) -> Option<u64>, va: u64) -> Option<u6
     (last.wrapping_sub(from) == n as u64 - 1).then_some(from)
 }
 
-/// Which way bytes of the program go.
-fn way(app: &App, va: u64, n: usize) -> Way {
+/// Which way bytes of the program go that are these until then. Another thread may have changed them since its
+/// document was read, and that sends no more than what is new in it.
+fn way(app: &App, va: u64, was: &[u8]) -> Way {
     let memory = app.docs.iter().position(|d| Some(d.id) == app.debug.memory_doc).filter(|_| app.debug.view().is_some_and(|v| v.stopped()));
-    let at = memory.and_then(|i| Some((i, together(n, |va| app.docs[i].live.as_ref()?.layout.offset(va), va)?)));
-    at.map_or(Way::Program, |(i, o)| Way::Memory(i, o))
+    memory.and_then(|i| Some(Way::Memory(i, live::holds(&app.docs[i], va, was)?))).unwrap_or(Way::Program)
 }
 
 /// The first address from which on nothing is written while the program is only looked at: the debugger opens a
@@ -88,7 +88,7 @@ fn prepared(app: &App, p: &Pinned) -> Result<(Way, Vec<u8>, Vec<u8>), String> {
         return Err("There is nothing to write".into());
     }
     let (way, now) = if d.live.is_none() {
-        let slide = app.debug.look().on(d).slide;
+        let slide = objects::look(app, d).on(d).slide;
         if p.pid.is_some() || !found(app, d, p) {
             return Err(MOVED.into());
         }
@@ -108,7 +108,8 @@ fn prepared(app: &App, p: &Pinned) -> Result<(Way, Vec<u8>, Vec<u8>), String> {
         if let Some(at) = closed(&view, p.va, n) {
             return Err(unwritten(at));
         }
-        (way(app, p.va, n), there(&memory, p.va, n).ok_or_else(|| format!("The memory at {:X} cannot be read", p.va))?)
+        let now = there(&memory, p.va, n).ok_or_else(|| format!("The memory at {:X} cannot be read", p.va))?;
+        (way(app, p.va, &now), now)
     };
     if now.len() != n {
         return Err("The file does not have these bytes".into());
@@ -204,7 +205,7 @@ pub(super) fn back(app: &mut App, ctx: &Context, pid: u32, va: u64, from: &[u8],
     if !on_its_way && there(&memory, va, from.len()).as_deref() != Some(from) {
         return Err(No::Lost(ELSE));
     }
-    put(app, ctx, way(app, va, to.len()), pid, va, from, to);
+    put(app, ctx, way(app, va, from), pid, va, from, to);
     Ok(())
 }
 
@@ -263,7 +264,7 @@ fn found(app: &App, d: &Doc, p: &Pinned) -> bool {
     let types = y.types();
     let ty = if p.class.is_empty() { None } else { parse::expr(&p.class, types).ok() };
     let ptr = types.ptr() as usize;
-    let look = app.debug.look();
+    let look = objects::look(app, d);
     let asking = crate::ui::session::Asking::new(d, &look);
     let pointer = |va: u64| {
         let mut b = [0; 8];

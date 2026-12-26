@@ -7,6 +7,7 @@ use super::{
     guess::{self, PAD},
     home,
     model::{For, Key, Pane},
+    objects,
     subject,
 };
 use crate::{
@@ -298,26 +299,26 @@ fn loose(p: &Piece) -> bool {
 /// A row, and what its class and name were read from. See `Asked`.
 type Asker = (Key, (String, Arc<str>, u64));
 
-/// The document, and the row that the keys are about.
+/// The document, and the row that the keys are about, with the addresses that the pane shows.
 pub(super) fn focused(app: &App) -> Result<(u64, Focus), String> {
-    sought(app).map(|(d, f, _)| (d.id, f))
+    sought(app, |d| objects::look(app, d)).map(|(d, f, _)| (d.id, f))
 }
 
-fn sought(app: &App) -> Result<(&Doc, Focus, Asker), String> {
+fn sought<'a>(app: &'a App, look: impl Fn(&Doc) -> Look<'a>) -> Result<(&'a Doc, Focus, Asker), String> {
     let none = || "Choose a field in Classes first".to_string();
     let id = subject(app).ok_or_else(none)?;
     let (d, home) = app.docs.iter().find(|d| d.id == id).zip(home(app, id)).ok_or_else(none)?;
     let (pane, p) = (&app.classes.pane, app.project_at(&home).ok_or_else(none)?);
     let key = pane.focus.as_ref().ok_or_else(none)?;
     let object = p.objects.get(pane.tab.get(&home).copied().unwrap_or(0)).or(p.objects.first()).ok_or_else(none)?;
-    let (found, source) = row(app, d, &p.source, object, key);
+    let (found, source) = row(app, d, &look(d), &p.source, object, key);
     Ok((d, found.ok_or_else(none)?, (key.clone(), (object.ty.clone(), source, d.revision))))
 }
 
 /// The row with this key in an object, and the text that says so. The classes are those of the text, which
 /// is newer than what is known of the document while somebody types.
-fn row(app: &App, d: &Doc, source: &str, object: &Object, key: &Key) -> (Option<Focus>, Arc<str>) {
-    let (va, way) = origin(d, &app.debug.look(), &object.at);
+fn row(app: &App, d: &Doc, look: &Look, source: &str, object: &Object, key: &Key) -> (Option<Focus>, Arc<str>) {
+    let (va, way) = origin(d, look, &object.at);
     let yours = Yours::read(source, &amend::others(&d.know.types), d.know.types.ptr());
     let types = yours.types();
     let memory = app.debug.memory().filter(|_| d.live.is_some());
@@ -376,7 +377,8 @@ fn begin(app: &App, write: bool) -> Result<(Asked, Option<Breakpoint>), String> 
     if super::only_looks(app) {
         return Err(NEEDS.into());
     }
-    let (d, f, (key, read)) = sought(app)?;
+    // The program is asked, which has a file at another address than the file itself.
+    let (d, f, (key, read)) = sought(app, |_| app.debug.look())?;
     let view = app.debug.view().filter(|v| v.debugged()).ok_or("Start the program first")?;
     let va = f.va.ok_or("It is nowhere in memory now")?;
     if f.at.len == 0 {
@@ -544,7 +546,7 @@ impl Asked {
         if self.read.0 == o.ty && *self.read.1 == *p.source && self.read.2 == d.revision {
             return;
         }
-        let (found, source) = row(app, d, &p.source, o, &self.key);
+        let (found, source) = row(app, d, &app.debug.look(), &p.source, o, &self.key);
         self.read = (o.ty.clone(), source, d.revision);
         let found = found.filter(|f| f.at.offset == self.at.offset);
         // A field of another size is another one, and what has no class has no name either.

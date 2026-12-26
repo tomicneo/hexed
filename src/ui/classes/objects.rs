@@ -1,5 +1,5 @@
 //! The objects that are open, and how each is found again.
-use super::{keys, memory::Pages};
+use super::{keys, memory::Pages, subject};
 use crate::{
     core::ask::{Ask, Func, Mistake, Scope, Value},
     dbg::{Memory, Status, moment::When},
@@ -24,7 +24,7 @@ const MOVES: f64 = 0.25;
 /// An object as it is kept: written so that it is found again in the next run if that is possible, and
 /// else with the process that it is in.
 pub fn lasting(app: &App, doc: &Doc, at: &str) -> Result<Object, String> {
-    let look = app.debug.look();
+    let look = look(app, doc);
     let asking = Asking::new(doc, &look);
     let (mut text, mut ask) = asking.lasting(at.trim()).map_err(|e| e.text)?;
     // `lasting` leaves a bare number as it is, which in a module is the same place only in this run.
@@ -51,7 +51,8 @@ pub(super) fn here(app: &App, doc: &Doc, at: u64) -> Option<(String, String)> {
     let mark = doc.know.marks.innermost(at).filter(|m| matches!(&m.ty, Type::Named(n) if doc.know.types.get(n).is_some_and(|d| matches!(d.kind, Kind::Struct(_) | Kind::Union(_)))));
     let start = mark.map_or(at, |m| m.range.start);
     let ty = mark.map_or(String::new(), |m| if let Type::Named(n) = &m.ty { n.to_string() } else { String::new() });
-    Some((format!("0x{:X}", doc.va(start)?.wrapping_add(app.debug.look().on(doc).slide)), ty))
+    let slide = if subject(app) == Some(doc.id) { 0 } else { app.debug.look().on(doc).slide };
+    Some((format!("0x{:X}", doc.va(start)?.wrapping_add(slide)), ty))
 }
 
 /// What the classes of a document are looked at with. Those of a file are about its own bytes, whatever

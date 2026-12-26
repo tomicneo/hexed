@@ -561,8 +561,10 @@ fn worked(app: &App, class: &str, at: Option<u64>) -> Result<impl FnOnce() -> (V
         }
         Some((loose, c.size))
     };
-    let draft = shape_ui::draft(d, &look, class, at, known.as_ref().map_or(LARGE, |k| k.1));
-    let logged = at.and_then(|at| look.journal.block(at));
+    // What was seen of a file is told of where the program had it.
+    let there = at.map(|at| at.wrapping_add(look.on(d).slide));
+    let draft = shape_ui::draft(d, &look, class, there, known.as_ref().map_or(LARGE, |k| k.1));
+    let logged = there.and_then(|at| look.journal.block(at));
     // A program has its own memory, and a file its bytes.
     let m = d.live.as_ref().and_then(|_| present(app));
     let (snap, image, layout, class) = (d.buffer.snapshot(), d.image.clone(), d.live.as_ref().map(|l| l.layout.clone()), class.to_string());
