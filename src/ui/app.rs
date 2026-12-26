@@ -183,11 +183,12 @@ impl App {
         }
         self.arrange(|p, _| p.rest());
         let mut doc = Doc::new(self.take_id(), buffer, now);
+        let mut points = vec![];
         if let Some(p) = doc.buffer.path.clone() {
             doc.bookmarks = self.settings.bookmarks.get(&p).cloned().unwrap_or_default();
             doc.project = self.settings.projects.get(&p).cloned().unwrap_or_default();
-            let new = doc.project.breakpoints.iter().filter(|b| !self.debug.breakpoints.iter().any(|x| x.place == b.place)).cloned().collect::<Vec<_>>();
-            self.debug.breakpoints.extend(new);
+            points = doc.project.breakpoints.iter().filter(|b| !self.debug.breakpoints.iter().any(|x| x.place == b.place)).cloned().collect();
+            self.debug.breakpoints.extend(points.iter().cloned());
             self.settings.recent.retain(|r| *r != p);
             self.settings.recent.insert(0, p);
             self.settings.recent.truncate(MAX_RECENT);
@@ -195,6 +196,10 @@ impl App {
         doc.symbols_from = Options { chosen: doc.project.pdb.clone(), folders: self.settings.symbol_folders.clone(), cache: symbol_cache(), grounds: doc.project.roots.folders.clone() };
         self.docs.push(doc);
         self.active = self.docs.len() - 1;
+        // While a program is debugged those that it has are the truth, and it does not know of these yet.
+        if self.debug.debugged() {
+            points.into_iter().for_each(|b| self.send(Command::AddBreakpoint(b)));
+        }
         self.active
     }
 

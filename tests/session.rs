@@ -280,6 +280,43 @@ fn breakpoints_are_kept_with_the_file() {
     assert_eq!(f.doc().points.len(), 1);
 }
 
+/// The program has to hear of those that come with a file while it is debugged, or they would be gone with its
+/// next word.
+#[test]
+fn breakpoints_of_a_file_reach_the_program_that_runs() {
+    let mut f = Fake::new().start();
+    let folder = std::env::temp_dir().join(format!("hexed-session-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("other.exe");
+    std::fs::copy(TOOL, &path).unwrap();
+    let buffer = Buffer::open(&path).unwrap();
+    let key = buffer.path.clone().unwrap();
+    let points = [0x1000, 0x1010].map(|a| Breakpoint { condition: "hits > 1".into(), ..Breakpoint::at(Place::Module("other.exe".into(), a)) });
+    f.h.state_mut().settings.projects.insert(key.clone(), hexed::re::know::Project { breakpoints: points.to_vec(), ..Default::default() });
+    f.h.state_mut().program.sent.clear();
+    f.h.state_mut().add(buffer);
+    f.settle();
+    let sent: Vec<Breakpoint> = f.h.state().program.sent.iter().filter_map(|c| if let Command::AddBreakpoint(b) = c { Some(b.clone()) } else { None }).collect();
+    let places = |all: &[Breakpoint]| all.iter().map(|b| b.place.clone()).collect::<Vec<_>>();
+    assert_eq!(places(&sent), places(&points));
+    // What the program has is what counts.
+    f.view.breakpoints = (1..).zip(sent).map(|(id, spec)| Armed { id, address: None, hits: 0, error: String::new(), spec }).collect();
+    f.view.revision += 1;
+    f.show();
+    let kept = |f: &Fake| f.h.state().settings.projects.get(&key).map(|p| places(&p.breakpoints)).unwrap_or_default();
+    assert_eq!((f.h.state().debug.breakpoints.len(), kept(&f)), (2, places(&points)));
+    // Opening it once more says nothing twice.
+    f.h.state_mut().program.sent.clear();
+    let i = f.h.state().docs.iter().position(|d| d.buffer.path.as_ref() == Some(&key)).unwrap();
+    f.act(Action::CloseTab(i));
+    f.h.state_mut().add(Buffer::open(&path).unwrap());
+    f.settle();
+    assert!(!f.h.state().program.sent.iter().any(|c| matches!(c, Command::AddBreakpoint(_))), "{:?}", f.h.state().program.sent);
+    assert_eq!(kept(&f).len(), 2);
+    drop(f);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn resting_on_a_byte_says_what_it_is() {
     use eframe::egui::{Event, pos2};
