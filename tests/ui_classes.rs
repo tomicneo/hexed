@@ -1253,10 +1253,11 @@ fn menus_and_fields_give_the_keyboard_back() {
     settle(&mut h, 6);
     text(&mut h, "life");
     key(&mut h, Key::Tab);
-    key(&mut h, Key::Escape);
+    // Behind the comment is the row itself. Another Escape there would lead to the bytes.
+    assert!(h.state().classes.pane.editing.is_none());
     assert!(kept(&h).source.contains("unsigned int field_18; // life") || kept(&h).source.contains("uint32_t field_18; // life"), "{} {}", kept(&h).source, said(&h));
     assert_eq!(focus(&h), "18");
-    // Escape takes one thing after the other away: the field, the choice of rows, and then nothing.
+    // Escape takes one thing after the other away: the field, the choice of rows, and then the keyboard.
     keys_down(&mut h);
     keys(&mut h, "f");
     let now = kept(&h).source;
@@ -1264,6 +1265,11 @@ fn menus_and_fields_give_the_keyboard_back() {
     keys_down(&mut h);
     key(&mut h, Key::Escape);
     assert!(h.state().classes.pane.selected.is_empty());
+    focus(&h);
+    let pane = |h: &H| h.state().panes.focused().map(|p| p.view);
+    assert_eq!(pane(&h), Some(View::Classes));
+    key(&mut h, Key::Escape);
+    assert_eq!((pane(&h), h.ctx.memory(|m| m.focused())), (Some(View::Bytes), Some(Id::unique("hex-view"))));
     // The address, and a mistake in it.
     click(&mut h, "Address: [game.exe+3010]");
     text(&mut h, "[game.exe+");
@@ -1731,14 +1737,67 @@ fn a_field_in_the_head_says_what_it_is_for() {
     key(&mut h, Key::Insert);
     field(&h, "Insert bytes at 18", "insert");
     shot(&mut h, "classes-box-insert");
+    // Offsets are hex and this is not, so it says what the digits mean, either way.
+    let form = |h: &H| labels(h).into_iter().find(|l| l.starts_with("= "));
+    assert_eq!(form(&h), None, "8 is 8");
+    for (typed, means) in [("10", Some("= 0xA")), ("0x10", Some("= 16")), ("0x", None)] {
+        chord(&mut h, Modifiers::COMMAND, Key::A);
+        text(&mut h, typed);
+        assert_eq!(form(&h).as_deref(), means, "{typed}");
+        field(&h, "Insert bytes at 18", "insert");
+        shot(&mut h, &format!("classes-box-insert-{typed}"));
+    }
     key(&mut h, Key::Escape);
     click(&mut h, "More about the class");
     click_part(&mut h, "Size…");
     settle(&mut h, 6);
     field(&h, "Class size", "size");
+    assert_eq!(form(&h).as_deref(), Some("= 48"));
     shot(&mut h, "classes-box-size");
     key(&mut h, Key::Escape);
     assert_eq!(focus(&h), "18");
+}
+
+/// In a window without room for a column of its own the pane slides over the others, or it fills the window. Escape
+/// is for the field with the keyboard first, and only then for the pane.
+#[test]
+fn escape_is_for_the_field_and_then_for_the_pane() {
+    // With a column of its own it stays where it is.
+    for (width, filled) in [(1100.0, false), (1100.0, true), (1440.0, false)] {
+        let mut h = blank([width, 860.0]);
+        h.state_mut().add(Buffer::from_vec((0..=255).collect()));
+        settle(&mut h, 10);
+        chord(&mut h, Modifiers::COMMAND, Key::M);
+        settle(&mut h, 30);
+        text(&mut h, "10");
+        key(&mut h, Key::Enter);
+        if filled {
+            let ctx = h.ctx.clone();
+            h.state_mut().act(&ctx, Action::Panes(hexed::ui::panes::Do::Fill));
+        }
+        settle(&mut h, 40);
+        let wide = |h: &H| h.state().panes.rect(View::Classes.id()).map(|r| r.1.width());
+        let was = wide(&h).unwrap();
+        assert!(filled == (was > 800.0) && was > 250.0, "{was}");
+        let row = focus(&h);
+        // A name, which has all keys for itself, the filter, which has not, and going to an offset.
+        for k in ["n", "/", "g"] {
+            keys(&mut h, k);
+            text(&mut h, "ab");
+            if k == "n" {
+                shot(&mut h, &format!("classes-escape-{width}{}", if filled { "-filled" } else { "" }));
+            }
+            key(&mut h, Key::Escape);
+            settle(&mut h, 40);
+            assert_eq!((wide(&h), focus(&h), h.state().classes.pane.editing.is_none()), (Some(was), row.clone(), true), "{k}, {width}, filled: {filled}");
+            assert_eq!(h.state().panes.focused().map(|p| p.view), Some(View::Classes), "{k}, {width}, filled: {filled}");
+        }
+        assert!(h.state().docs[0].project.source.is_empty() && !h.state().docs[0].buffer.dirty());
+        key(&mut h, Key::Escape);
+        settle(&mut h, 40);
+        assert_eq!(wide(&h).is_none_or(|w| w < was - 100.0), width < 1200.0, "the next one is for the pane: {:?} of {was}", wide(&h));
+        assert!(!h.state().docs[0].buffer.dirty());
+    }
 }
 
 /// The menu of the class and what it opens take the keyboard, and it comes back to the row.
@@ -1768,6 +1827,16 @@ fn the_menu_of_the_class_gives_the_keyboard_back() {
     key(&mut h, Key::Escape);
     settle(&mut h, 10);
     assert_eq!(focus(&h), "18");
+    // What was chosen leads to another pane, and the next key is for that one.
+    choose(&mut h, "Find objects like it");
+    settle(&mut h, 20);
+    let pane = |h: &H| h.state().panes.focused().map(|p| p.view);
+    assert_eq!(pane(&h), Some(View::Search), "{}", said(&h));
+    key(&mut h, Key::ArrowDown);
+    assert_eq!((h.state().classes.pane.focus.clone(), h.ctx.memory(|m| m.has_focus(draw::row_id(&Row("18".into()))))), (Some(Row("18".into())), false));
+    chord(&mut h, Modifiers::COMMAND, Key::M);
+    settle(&mut h, 10);
+    assert_eq!((pane(&h), focus(&h)), (Some(View::Classes), "18".into()));
     // The dialog has all keys while it is there.
     choose(&mut h, "Export");
     assert!(h.state().classes.share.is_some(), "{}", said(&h));

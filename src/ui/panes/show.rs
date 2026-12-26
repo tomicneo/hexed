@@ -101,6 +101,7 @@ impl Seen {
             glide: None,
             front: vec![],
             full: false,
+            typing: false,
             over: None,
             bar: None,
         }
@@ -211,6 +212,7 @@ impl Panes {
             ctx.send_viewport_cmd_to(super::viewport(w), ViewportCommand::Focus);
         }
         self.let_go(host);
+        self.spared = false;
         // Changes made while drawing show in the next frame, in all windows at once.
         self.moving = std::mem::take(&mut self.moved);
         self.notice(&ctx, 0);
@@ -248,7 +250,12 @@ impl Panes {
         }
         let over = self.seen.get(&window).and_then(|s| s.over.as_ref()).is_some_and(|o| o.leaving.is_none());
         let full = self.full.is_some_and(|p| self.layout().find(p).is_some_and(|f| f.0 == window));
-        if (over || full) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        // A field in it comes first. What it has no use for is for the pane.
+        let typing = self.seen.get(&window).is_some_and(|s| s.typing) || ctx.text_edit_focused();
+        // The rows of the classes go on with the keys after a field of theirs, wherever they are.
+        let rows = self.focus_in(window).is_some_and(|p| p.view == View::Classes);
+        self.spared |= (over || full || rows) && typing && ctx.input(|i| i.key_pressed(Key::Escape));
+        if (over || full) && !typing && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if over {
                 self.slide(window, None, false);
             } else {
@@ -407,6 +414,7 @@ impl Panes {
         (s.fit, s.front, s.full) = (f, fronts, filled);
         self.seams(ui, &s, window, &edges, t == 1.0);
         self.slide_over(ui, &mut s, window, &node, &ready, host);
+        s.typing = ctx.text_edit_focused();
         self.seen.insert(window, s);
         self.lifted(&ctx, window, host);
 

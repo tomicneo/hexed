@@ -1117,7 +1117,7 @@ impl eframe::App for App {
         self.ask_for(focused.as_ref(), actions);
         self.body(ui, room);
         // What nothing else had a use for takes the keyboard back to the bytes.
-        if idle && ctx.input(|i| i.key_pressed(Key::Escape)) && self.panes.focused().is_none_or(|p| p.view != View::Bytes) {
+        if idle && !self.panes.spared && ctx.input(|i| i.key_pressed(Key::Escape)) && self.panes.focused().is_none_or(|p| p.view != View::Bytes) {
             self.panes.rest();
         }
         let focused = self.panes.focused().cloned();

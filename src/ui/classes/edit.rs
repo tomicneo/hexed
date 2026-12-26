@@ -257,6 +257,12 @@ fn size(text: &str) -> Result<u32, String> {
     n.filter(|n| *n > 0).ok_or_else(|| "Type how many bytes, such as 8 or 0x40".into())
 }
 
+/// The same number of bytes in hex, or in decimal if it was typed in hex. Nothing where that is the same digit.
+pub(super) fn other_form(text: &str) -> Option<String> {
+    let n = size(text).ok().filter(|n| *n > 9)?;
+    Some(if text.contains(['x', 'X']) { format!("= {n}") } else { format!("= 0x{n:X}") })
+}
+
 /// An offset, as the rows show it.
 fn offset(text: &str) -> Result<u32, String> {
     let t = text.trim().trim_start_matches('+');
@@ -279,8 +285,8 @@ pub fn cell(ui: &mut Ui, rect: Rect, row: &Row, s: &mut Pane, types: &Types, act
             f.offers = (e.text.clone(), all);
         }
     }
-    // Beside the address there may be next to no room.
-    let rect = if rect.width() < NARROW { rect.with_min_x(rect.right() - NARROW) } else { rect };
+    // Beside the address there may be next to no room. A number of bytes needs little, and more would cover its label.
+    let rect = if rect.width() < NARROW && part != Part::Size { rect.with_min_x(rect.right() - NARROW) } else { rect };
     f.drawn = ctx.cumulative_pass_nr();
 
     // ---- Keys that a field would not leave to us ----

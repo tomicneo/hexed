@@ -384,6 +384,8 @@ struct Seen {
     front: Vec<(u64, u64)>,
     /// Whether one pane had it all.
     full: bool,
+    /// Whether a field to type in had the keyboard. Escape takes it away before anybody can ask.
+    typing: bool,
     over: Option<show::Over>,
     /// The pane that is alone in a window of its own, and the room for its title in the bar of that.
     bar: Option<(u64, Rect)>,
@@ -412,6 +414,8 @@ pub struct Panes {
     call: Option<u64>,
     /// The pane that fills its window.
     full: Option<u64>,
+    /// Escape was for a field in this frame, and nobody else has a use for it.
+    pub spared: bool,
     lift: Option<drag::Lift>,
     pull: Option<show::Pull>,
     zooms: HashMap<u64, show::Zooming>,

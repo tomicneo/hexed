@@ -616,6 +616,28 @@ fn a_long_text_is_read_aside() {
     rest(&mut h);
 }
 
+/// What is asked for waits while a long text is worked out, and the pane is empty until then. The field for an
+/// address goes away with the first object, and the keyboard goes on to its rows.
+#[test]
+fn an_object_that_comes_late_gets_the_keyboard() {
+    let filler: String = (0..commit::INLINE / 60).map(|i| format!("struct Filler_{i} {{\n    int first;\n    float second;\n    BYTE unknown_8[24];\n    int64_t last;\n}};\n")).collect();
+    let (mut h, _) = program();
+    act(&mut h, Act::Append { doc: None, text: format!("struct Player {{\n    int health;\n    int armour;\n}};\n{filler}") });
+    act(&mut h, Act::Open { at: "rcx".into(), ty: "Player".into() });
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    let focused = |h: &H| h.ctx.memory(|m| m.focused());
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!((kept(&h).objects.len(), focused(&h)), (0, Some(Id::unique("classes-address"))), "too late to see it wait");
+    assert!(waited(&mut h, &|h| !kept(h).objects.is_empty()));
+    settle(&mut h, 10);
+    assert_eq!(focused(&h), Some(draw::row_id(&Row("0".into()))));
+    h.event(Event::Text("g".into()));
+    settle(&mut h, 5);
+    assert!(h.state().classes.pane.editing.is_some(), "{:?}", h.state().messages());
+}
+
 /// All rows of a large class are changed by one key. Nothing of that holds up the window, neither the change itself
 /// nor finding all of them again, and it can be stopped for as long as it is worked out.
 #[test]

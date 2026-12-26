@@ -273,6 +273,8 @@ struct Menu {
     here: bool,
     /// For how many frames after it is closed the keyboard may still be on its way out of it.
     after: u8,
+    /// The rows get the keyboard back, unless what was chosen has led to another pane. Only `tend` can tell.
+    back: bool,
 }
 
 impl Menu {
@@ -293,6 +295,13 @@ impl Menu {
     }
 }
 
+/// Before anything is drawn, and after everything that was chosen in the last frame.
+pub(super) fn tend(app: &mut App) {
+    if std::mem::take(&mut app.classes.pane.rows.draw.menu.back) {
+        app.classes.pane.entered |= app.panes.focused().is_some_and(|p| p.view == panes::View::Classes);
+    }
+}
+
 /// Only reads the app. What is to change goes into `actions`.
 pub(in crate::ui) fn show(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, actions: &mut Vec<Action>) {
     s.watching = None;
@@ -307,12 +316,13 @@ pub(in crate::ui) fn show(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, acti
     let popup = Popup::is_any_open(ctx);
     // Nor does a menu that was opened here give it back, whether something was chosen there or not.
     let busy = s.editing.is_some() || s.rows.wants.is_some() || app.classes.share.is_some() || s.rows.draw.typing.is_some() || s.rows.draw.naming.is_some();
-    if s.rows.draw.menu.closed(ctx, rect, popup) && !busy && ctx.memory(|m| m.focused().is_none()) {
-        (s.entered, s.rows.draw.menu.after) = (true, 0);
+    let closed = s.rows.draw.menu.closed(ctx, rect, popup);
+    if closed && !busy && ctx.memory(|m| m.focused().is_none()) {
+        (s.rows.draw.menu.back, s.rows.draw.menu.after) = (true, 0);
     }
     let clicked = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| rect.contains(p)));
     let stays = actions.iter().all(|a| matches!(a, Action::Class(a) if !matches!(a, Act::Show(_))));
-    if clicked && stays && !popup && ctx.memory(|m| m.focused().is_none()) && let Some(k) = &s.focus {
+    if clicked && stays && !popup && !closed && ctx.memory(|m| m.focused().is_none()) && let Some(k) = &s.focus {
         ctx.memory_mut(|m| m.request_focus(row_id(k)));
     }
 }
@@ -355,6 +365,8 @@ fn content(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, st: &mut State, act
         rect.min.x = list.right() + 1.0;
     }
     let Some(o) = f.object() else { return nothing(ui, rect, &f, s, st, actions) };
+    // The field of the empty pane goes away when an object comes, which may be long after it was asked for.
+    st.enters |= st.typing.is_none() && ctx.memory(|m| m.has_focus(address_id()));
     tabs(ui, rect.with_max_y(rect.top() + TABS), &f, s, st, actions);
     let rect = rect.with_min_y(rect.top() + TABS);
     if st.typing.as_ref().is_some_and(|t| t.new.is_some()) {
@@ -1319,15 +1331,23 @@ fn head(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, s: &mut Pane, st: &mut St
                 _ if c.key == Key::default() => "Class size".into(),
                 _ => format!("Insert bytes at {:X}", row.offset),
             };
-            let g = galley(ui, &what, theme::ui(11.5), DIM(), (right - left - 96.0).max(0.0));
-            let wide = g.size().x + 96.0;
+            // All offsets are hex, but a number of bytes is only with `0x`. So the other way to write it stands behind.
+            let (field, form) = if c.what == Part::Size { (60.0, 50.0) } else { (90.0, 0.0) };
+            let g = galley(ui, &what, theme::ui(11.5), DIM(), (right - left - field - 6.0 - form).max(0.0));
+            let wide = g.size().x + field + 6.0 + form;
             // Where there is no room for it beside the number, that has to go, and then the address as well.
             let from = [end, behind].into_iter().map(|x| x + 10.0).find(|x| x + wide <= right).unwrap_or(left + 4.0);
             let line = Rect::from_min_max(pos2(from - 4.0, y - 11.0), pos2(from + wide, y + 11.0));
             ui.painter().rect_filled(Rect::from_min_max(line.min, pos2(line.right().max(end), line.bottom())), 0.0, BG());
             ui.interact(line, panes::id("classes-box-of"), Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::Label, true, &what));
             ui.painter().galley(pos2(from, y - g.size().y / 2.0), g, DIM());
-            (from + wide - 90.0, from + wide)
+            let to = from + wide - form;
+            if let Some(t) = s.editing.as_ref().filter(|_| form > 0.0).and_then(|e| edit::other_form(&e.text)) {
+                let r = Rect::from_min_max(pos2(to, line.top()), line.right_bottom());
+                ui.interact(r, panes::id("classes-box-form"), Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::Label, true, &t));
+                text_at(ui, pos2(to + 6.0, y), &t, mono(11.5), DIM(), r.width() - 6.0);
+            }
+            (to - field, to)
         };
         let r = Rect::from_min_max(pos2(from, y - 10.0), pos2(to.min(right), y + 10.0));
         ui.painter().rect_filled(r, 5.0, BG());

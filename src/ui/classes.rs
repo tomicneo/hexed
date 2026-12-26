@@ -94,6 +94,7 @@ pub(super) fn tend(app: &mut App, ctx: &Context) {
     objects::tend(app, ctx);
     edit::tend(app, ctx);
     who::tend(app, ctx);
+    draw::tend(app);
 }
 
 pub(super) fn overlays(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
