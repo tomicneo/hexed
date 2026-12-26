@@ -140,9 +140,10 @@ struct Told {
 /// What the pane remembers from frame to frame, beside what the user did.
 #[derive(Default)]
 pub struct State {
-    /// The object that is shown, by where it is kept, its tab and its address, and how many there are.
-    shown: Option<(Home, usize, String, usize)>,
-    left: HashMap<(Home, String), Left>,
+    /// The object that is shown, by where it is kept, its tab, and how many there are.
+    shown: Option<(Home, usize, Object, usize)>,
+    /// By its address and its type, since a structure may begin with another one.
+    left: HashMap<(Home, String, String), Left>,
     typing: Option<Typing>,
     finder: Finder,
     told: Told,
@@ -326,15 +327,16 @@ fn content(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, st: &mut State, act
 /// was left.
 fn turn(f: &Seen, s: &mut Pane, st: &mut State) {
     let count = f.project.objects.len();
-    let now = f.object().map(|o| (f.home.clone(), f.n, o.at.clone(), count));
+    let now = f.object().map(|o| (f.home.clone(), f.n, o.clone(), count));
     if st.shown == now {
         return;
     }
+    let is = |a: &Object, b: &Object| (&a.at, &a.ty) == (&b.at, &b.ty);
     // Somebody has opened one meanwhile, which is what is to be seen now.
-    let opened = now.as_ref().is_some_and(|x| st.shown.as_ref().is_none_or(|was| (&was.0, &was.2) != (&x.0, &x.2)));
-    if let Some((home, n, at, many)) = st.shown.take() {
-        // Its address was written in another way. It is the same one as before.
-        let same = now.as_ref().is_some_and(|x| (&x.0, x.1, x.3) == (&home, n, many)) && !f.project.objects.iter().any(|o| o.at == at);
+    let opened = now.as_ref().is_some_and(|x| st.shown.as_ref().is_none_or(|was| was.0 != x.0 || !is(&was.2, &x.2)));
+    if let Some((home, n, o, many)) = st.shown.take() {
+        // It is of another type, or its address was written in another way. It is the same one as before.
+        let same = now.as_ref().is_some_and(|x| (&x.0, x.1, x.3) == (&home, n, many) && (x.2.at == o.at || !f.project.objects.iter().any(|x| x.at == o.at)));
         if same {
             st.shown = now;
             return;
@@ -348,14 +350,18 @@ fn turn(f: &Seen, s: &mut Pane, st: &mut State) {
             selected: std::mem::take(&mut s.selected),
             top: st.top,
         };
-        st.left.insert((home, at), left);
+        st.left.insert((home, o.at, o.ty), left);
         s.editing = None;
         s.since = None;
         s.filter.clear();
     }
-    if let Some((home, _, at, _)) = &now
-        && let Some(l) = st.left.remove(&(home.clone(), at.clone()))
-    {
+    // It may be of another type since, unless there are two of them.
+    let left = now.as_ref().and_then(|(home, _, o, _)| {
+        let alone = f.project.objects.iter().filter(|x| x.at == o.at).count() < 2;
+        let k = st.left.keys().filter(|k| (&k.0, &k.1) == (home, &o.at) && (alone || k.2 == o.ty)).max_by_key(|k| k.2 == o.ty)?.clone();
+        st.left.remove(&k)
+    });
+    if let Some(l) = left {
         (s.open, s.more, s.widths, s.focus, s.anchor, s.selected) = (l.open, l.more, l.widths, l.focus, l.anchor, l.selected);
         st.jump = Some(l.top);
     } else {
@@ -906,7 +912,7 @@ fn object(ui: &mut Ui, rect: Rect, f: &Seen, o: &Object, s: &mut Pane, st: &mut 
         }
     }
     let p = Arc::new(p);
-    (s.rows.plan, s.rows.of) = (p.clone(), Some((f.doc.id, o.at.clone())));
+    (s.rows.plan, s.rows.of) = (p.clone(), Some((f.doc.id, f.n, o.at.clone())));
     keep_focus(&p, new, s, st, &ctx);
 
     // ---- Where everything is ----
@@ -1575,8 +1581,8 @@ fn one(ui: &mut Ui, r: Rect, all: &Rows, p: &Plan, row: &Row, s: &mut Pane, st: 
     let resp = cell(ui, r, id, is || s.selected.contains(&row.key), format!("{name} {label}").trim_end());
     let focused = resp.has_focus();
     let hot = resp.contains_pointer() || focused;
-    if focused && !is {
-        // The Tab key brought the keyboard here.
+    if focused && !is && !resp.clicked() {
+        // The Tab key brought the keyboard here. What a click does depends on where it was before.
         (s.focus, s.anchor, st.focus) = (Some(row.key.clone()), Some(row.key.clone()), Some(row.key.clone()));
     }
 
@@ -1741,10 +1747,15 @@ fn one(ui: &mut Ui, r: Rect, all: &Rows, p: &Plan, row: &Row, s: &mut Pane, st: 
                 if s.selected.is_empty() {
                     s.selected.extend(s.focus.clone());
                 }
+                let mut to = row.key.clone();
                 if !s.selected.remove(&row.key) {
                     s.selected.insert(row.key.clone());
+                } else if let Some(k) = s.focus.clone().filter(|k| s.selected.contains(k)).or_else(|| s.selected.first().cloned()) {
+                    // The keys are about the row that has the keyboard, so that has to be one of those that are left.
+                    (to, st.enters) = (k, true);
+                    ctx.request_repaint();
                 }
-                (s.focus, s.anchor, st.focus) = (Some(row.key.clone()), Some(row.key.clone()), Some(row.key.clone()));
+                (s.focus, s.anchor, st.focus) = (Some(to.clone()), Some(to.clone()), Some(to));
             }
             _ => focus(s, st, &row.key),
         }

@@ -13,7 +13,8 @@ use super::{
     model::{Key, Pane},
 };
 use crate::re::{
-    source::amend::{At, Class, Piece, What},
+    know::Object,
+    source::amend::{At, Class, Piece, What, Yours},
     types::{self, Def, Field, Kind, Prim, Type, Types, read},
 };
 use std::{
@@ -630,10 +631,14 @@ fn first(n: usize, is: impl Fn(usize) -> bool) -> usize {
 
 /// The part of a key for the part number `i`. Where several share a place their names tell them apart.
 fn segment(types: &Types, h: &Host, i: usize, at: u32) -> String {
-    let p = &h.parts[i];
-    let same = |j: usize| h.parts.get(j).is_some_and(|q| q.offset == p.offset);
-    let mut out = format!("{:X}", at - h.base);
-    if h.union && h.parts.len() > 1 || p.bits.is_some() || same(i + 1) || i > 0 && same(i - 1) {
+    segment_of(types, &h.parts, h.union, i, at - h.base)
+}
+
+fn segment_of(types: &Types, parts: &[Piece], union: bool, i: usize, at: u32) -> String {
+    let p = &parts[i];
+    let same = |j: usize| parts.get(j).is_some_and(|q| q.offset == p.offset);
+    let mut out = format!("{at:X}");
+    if union && parts.len() > 1 || p.bits.is_some() || same(i + 1) || i > 0 && same(i - 1) {
         out += ":";
         if p.name.is_empty() || p.name.contains(['/', '>', ':']) { out += &format!("#{i}") } else { out += &p.name }
     }
@@ -947,6 +952,76 @@ impl Plan {
     }
 }
 
+/// Every part of a class by its place, its whole name and what `segment` makes of it, with those that are written
+/// out in it.
+fn segments(types: &Types, parts: &[Piece], union: bool, base: u32, way: &str, out: &mut Vec<(u32, String, String)>) {
+    for (i, p) in parts.iter().enumerate() {
+        let name = if p.what == What::Field && !p.name.is_empty() { format!("{way}{}", p.name) } else { String::new() };
+        out.push((p.offset, name.clone(), segment_of(types, parts, union, i, p.offset - base)));
+        if !p.inner.is_empty() {
+            let mut ty = types.strip(&p.ty);
+            while let Type::Array(each, _) = ty {
+                ty = types.strip(each);
+            }
+            let union = matches!(ty, Type::Named(n) if types.get(n).is_some_and(|d| matches!(d.kind, Kind::Union(_))));
+            let way = if name.is_empty() { way.to_string() } else { format!("{name}.") };
+            segments(types, &p.inner, union, p.offset, &way, out);
+        }
+    }
+}
+
+/// Whether the user is at a row that has a name in its key, or has unfolded one.
+pub(super) fn named(s: &Pane) -> bool {
+    let has = |k: &Key| k.0.contains(':');
+    s.focus.iter().chain(&s.anchor).chain(&s.selected).chain(&s.open).chain(s.more.keys()).chain(s.widths.keys()).any(has)
+}
+
+/// What shares its place with others has its name in the key, and may have got another one, or another type. The
+/// keyboard stays with it, and so does all else that is kept by its key. The rows are still those of before.
+pub(super) fn follow(s: &mut Pane, was: &Yours, is: &Yours, object: Option<&Object>) {
+    let plan = s.rows.plan.clone();
+    let list = |y: &Yours, class: &str| {
+        let mut out = vec![];
+        let c = y.class(class).ok()?;
+        segments(y.types(), &c.pieces, c.union, 0, "", &mut out);
+        Some(out)
+    };
+    let mut known: HashMap<Arc<str>, Option<[Vec<(u32, String, String)>; 2]>> = HashMap::new();
+    let mut other = |k: &Key, seg: &str| {
+        let row = plan.any(plan.whole(k)?);
+        let [was, is] = known.entry(row.class.clone()).or_insert_with(|| Some([list(was, &row.class)?, list(is, &row.class)?])).as_ref()?;
+        let i = was.iter().position(|p| (p.0, &*p.1, &*p.2) == (row.at.offset, &*row.at.name, seg))?;
+        let same = is.iter().find(|p| !p.1.is_empty() && (p.0, &p.1) == (was[i].0, &was[i].1));
+        // As many as before, so it is the one at the same place among them.
+        same.or_else(|| is.get(i).filter(|p| is.len() == was.len() && p.0 == was[i].0)).map(|p| p.2.clone())
+    };
+    let mut now = |k: &Key| {
+        if !k.0.contains(':') {
+            return k.clone();
+        }
+        let mut end = 0;
+        let all = k.0.split('/').map(|seg| {
+            let from = end;
+            end = from + seg.len() + 1;
+            seg.contains(':').then(|| other(&Key(k.0[..end - 1].into()), seg)).flatten().unwrap_or_else(|| seg.to_string())
+        });
+        Key(all.collect::<Vec<_>>().join("/").into())
+    };
+    for k in [&mut s.focus, &mut s.anchor].into_iter().flatten() {
+        *k = now(k);
+    }
+    s.selected = s.selected.iter().map(&mut now).collect();
+    s.open = s.open.iter().map(&mut now).collect();
+    s.more = s.more.iter().map(|(k, n)| (now(k), *n)).collect();
+    s.widths = s.widths.iter().map(|(k, w)| (now(k), *w)).collect();
+    if let Some(e) = &mut s.editing {
+        e.cell.key = now(&e.cell.key);
+    }
+    if let Some(w) = s.who.as_mut().filter(|w| object.is_some_and(|o| o.at == w.object)) {
+        w.key = now(&w.key);
+    }
+}
+
 /// Unfold a row, or fold it. For the one that says how many more there are, show the next ones.
 pub fn flip(s: &mut Pane, r: &Row) {
     if let Shown::More(_) = r.what {
@@ -976,8 +1051,8 @@ pub enum Wants {
 pub struct Cache {
     /// The rows as they were drawn last, for whoever moves among them.
     pub plan: Arc<Plan>,
-    /// Of which document and object they are.
-    pub(super) of: Option<(u64, String)>,
+    /// Of which document, tab and object they are.
+    pub(super) of: Option<(u64, usize, String)>,
     /// How many of them fit on screen.
     pub page: usize,
     /// Every way to read unknown bytes, in columns of their own.
@@ -993,7 +1068,6 @@ pub struct Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::re::source::amend::Yours;
     use std::cell::Cell;
     thread_local! {
         /// Rows that were made.

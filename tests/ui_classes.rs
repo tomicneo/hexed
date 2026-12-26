@@ -473,6 +473,7 @@ fn rows(h: &H) -> Vec<String> {
 }
 
 /// Which row has the keyboard.
+#[track_caller]
 fn focus(h: &H) -> String {
     let k = h.state().classes.pane.focus.clone().unwrap_or_default();
     assert!(h.ctx.memory(|m| m.has_focus(draw::row_id(&k))), "{k:?} has not got it: {:?}", h.ctx.memory(|m| m.focused()));
@@ -1500,4 +1501,135 @@ fn a_renamed_class_is_renamed_in_what_waits() {
         assert_eq!(h.state().debug.breakpoints, all);
     }
     assert!(h.state().program.sent.is_empty(), "{:?}", h.state().program.sent);
+}
+
+/// Click a row where nothing else is, with what is held down meanwhile.
+fn click_row(h: &mut H, row: &str, held: Modifiers) {
+    let r = at(h, row, "");
+    let pos = pos2(r.left() + 60.0, r.center().y);
+    h.hover_at(pos);
+    h.step();
+    for pressed in [true, false] {
+        h.event_modifiers(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: held }, held);
+        h.step();
+    }
+    settle(h, 6);
+}
+
+fn selected(h: &H) -> Vec<String> {
+    h.state().classes.pane.selected.iter().map(|k| k.0.to_string()).collect()
+}
+
+/// Shift chooses all rows up to the one that is clicked, and Ctrl one more or one less.
+#[test]
+fn rows_are_chosen_with_the_mouse() {
+    let (mut h, _) = opened();
+    click_row(&mut h, "10", Modifiers::NONE);
+    assert!(selected(&h).is_empty());
+    click_row(&mut h, "28", Modifiers::SHIFT);
+    assert_eq!((selected(&h), focus(&h).as_str()), (vec!["10".into(), "18".into(), "20".into(), "28".into()], "28"));
+    shot(&mut h, "classes-chosen");
+    // From the same row on, in the other direction.
+    click_row(&mut h, "8", Modifiers::SHIFT);
+    assert_eq!(selected(&h), ["10", "8"]);
+    click_row(&mut h, "20", Modifiers::NONE);
+    assert!(selected(&h).is_empty());
+    click_row(&mut h, "30", Modifiers::COMMAND);
+    click_row(&mut h, "40", Modifiers::COMMAND);
+    assert_eq!((selected(&h), focus(&h).as_str()), (vec!["20".into(), "30".into(), "40".into()], "40"));
+    click_row(&mut h, "30", Modifiers::COMMAND);
+    assert_eq!((selected(&h), focus(&h).as_str()), (vec!["20".into(), "40".into()], "40"));
+    keys(&mut h, "i");
+    let now = kept(&h).source;
+    assert!(now.contains("int field_20;") && now.contains("int field_40;") && !now.contains("field_30"), "{now}");
+    assert_eq!(steps_done(&h), 1);
+}
+
+/// What an object begins with is at its address as well, and is an object of its own.
+#[test]
+fn what_begins_at_the_same_place_is_another_object() {
+    for (source, first) in [("struct Base {\n    int a;\n    int b;\n};\nstruct Derived : Base {\n    int c;\n};", "0"), ("struct Base {\n    int a;\n    int b;\n};\nstruct Derived {\n    Base base;\n    int c;\n};", "0")] {
+        let (mut h, _) = program();
+        act(&mut h, append(source));
+        act(&mut h, Act::Open { at: "[game.exe+3010]".into(), ty: "Derived".into() });
+        chord(&mut h, Modifiers::COMMAND, Key::M);
+        settle(&mut h, 30);
+        let tabs = |h: &H| kept(h).objects.iter().map(|o| (o.at.clone(), o.ty.clone())).collect::<Vec<_>>();
+        let both = ["Derived", "Base"].map(|ty| ("[game.exe+3010]".to_string(), ty.to_string()));
+        assert_eq!(tabs(&h), both[..1]);
+        key(&mut h, Key::Home);
+        assert_eq!(focus(&h), first);
+        // Unfolded, as it is to be found again.
+        key(&mut h, Key::ArrowRight);
+        let whole = rows(&h);
+        keys(&mut h, "o");
+        assert_eq!(tabs(&h), both, "{}", said(&h));
+        assert_eq!((rows(&h), focus(&h).as_str()), (vec!["0".to_string(), "4".into()], "0"));
+        chord(&mut h, Modifiers::ALT, Key::ArrowLeft);
+        assert_eq!((rows(&h), focus(&h).as_str()), (whole.clone(), "0"));
+        assert!(h.state().classes.pane.open.contains(&Row("0".into())));
+        chord(&mut h, Modifiers::ALT, Key::ArrowRight);
+        assert_eq!(rows(&h).len(), 2);
+        chord(&mut h, Modifiers::ALT, Key::ArrowLeft);
+        // The same again only brings its tab up.
+        keys(&mut h, "o");
+        assert_eq!((tabs(&h).len(), rows(&h).len()), (2, 2));
+        shot(&mut h, "classes-same-place");
+        // The change is made in the one that is in front, and seen in both.
+        keys(&mut h, "n");
+        text(&mut h, "first");
+        key(&mut h, Key::Enter);
+        assert!(kept(&h).source.contains("int first;"), "{}", kept(&h).source);
+        // Renamed, it is still found where it was.
+        act(&mut h, Act::RenameClass { old: "Base".into(), new: "Root".into() });
+        settle(&mut h, 5);
+        chord(&mut h, Modifiers::ALT, Key::ArrowLeft);
+        assert_eq!(rows(&h), whole);
+        chord(&mut h, Modifiers::ALT, Key::ArrowRight);
+        assert_eq!((rows(&h).len(), focus(&h).as_str()), (2, "0"));
+    }
+}
+
+/// What shares its place with others is told from them by its name. With another one it is still the same row.
+#[test]
+fn a_renamed_alternative_keeps_the_keyboard() {
+    let (mut h, _) = program();
+    act(&mut h, append("struct Mixed {\n    union {\n        int i;\n        double f;\n        char c[8];\n    } u;\n    int x : 3;\n    int y : 5;\n    int z : 8;\n    union {\n        int one;\n        int many[2];\n    };\n};"));
+    act(&mut h, Act::Open { at: "[game.exe+3010]".into(), ty: "Mixed".into() });
+    chord(&mut h, Modifiers::COMMAND, Key::M);
+    settle(&mut h, 30);
+    key(&mut h, Key::Home);
+    key(&mut h, Key::ArrowRight);
+    assert_eq!(rows(&h)[..4], ["0", "0/0:i", "0/0:f", "0/0:c"].map(String::from), "{:?}", rows(&h));
+    let second = |h: &mut H, key: &str| click_row(h, key, Modifiers::NONE);
+
+    for (from, to, declared) in [("0/0:f", "0/0:ratio", "double ratio;"), ("8:y", "8:other", "int other : 5;")] {
+        let before = (kept(&h).source, rows(&h));
+        second(&mut h, from);
+        keys(&mut h, "n");
+        text(&mut h, to.rsplit(':').next().unwrap());
+        key(&mut h, Key::Enter);
+        assert!(kept(&h).source.contains(declared), "{}", kept(&h).source);
+        assert_eq!((focus(&h).as_str(), rows(&h).len()), (to, before.1.len()));
+        chord(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!((kept(&h).source == before.0, focus(&h).as_str()), (true, from));
+        chord(&mut h, Modifiers::COMMAND, Key::Y);
+        assert_eq!(focus(&h), to);
+        // Tab goes on in the same field, to its value and then to its type.
+        keys(&mut h, "n");
+        text(&mut h, "last");
+        key(&mut h, Key::Tab);
+        key(&mut h, Key::Tab);
+        let e = h.state().classes.pane.editing.clone().unwrap_or_else(|| panic!("nothing is open: {}", said(&h)));
+        assert_eq!((e.cell.what, &*e.cell.key.0), (classes::model::Part::Type, &*format!("{}:last", from.split(':').next().unwrap())));
+        key(&mut h, Key::Escape);
+        assert_eq!(focus(&h), &*e.cell.key.0);
+    }
+    shot(&mut h, "classes-alternatives");
+    // A pointer has another key as well.
+    second(&mut h, "0/0:last");
+    keys(&mut h, "t");
+    text(&mut h, "Mixed *");
+    key(&mut h, Key::Enter);
+    assert_eq!(focus(&h), "0/0:last>", "{} {}", kept(&h).source, said(&h));
 }

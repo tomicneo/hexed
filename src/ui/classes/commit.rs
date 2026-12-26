@@ -332,7 +332,8 @@ fn finish(app: &mut App, ctx: &Context, doc: u64, act: &Act, made: Result<Made, 
 }
 
 fn carry(app: &mut App, ctx: &Context, doc: u64, act: &Act, p: Planned, yours: Option<Yours>) {
-    let before = shown(app, doc);
+    let (before, was) = (shown(app, doc), nth(app, doc));
+    let named = names(app);
     if !app.edit_classes(ctx, &p.touched, false) {
         return app.say(ctx, Refusal::Stale.to_string(), true);
     }
@@ -340,6 +341,7 @@ fn carry(app: &mut App, ctx: &Context, doc: u64, act: &Act, p: Planned, yours: O
     if let Some((y, d)) = yours.zip(app.docs.iter().find(|d| d.id == doc)) {
         app.classes.pane.yours = Some(((home.clone(), d.revision), Arc::new(y)));
     }
+    follow(app, named);
     // Opening and closing tabs changes nothing of the classes.
     let step = match act {
         Act::Open { .. } => false,
@@ -357,13 +359,12 @@ fn carry(app: &mut App, ctx: &Context, doc: u64, act: &Act, p: Planned, yours: O
                 *tab -= 1;
             }
         }
-        Act::Open { at, .. } => {
-            if let Some((home, n)) = tab(app, doc, at) {
-                let after = app.project_at(&home).and_then(|p| p.objects.get(n).cloned());
+        Act::Open { at, ty } => {
+            if let Some((home, n)) = tab(app, doc, at, ty) {
                 let pane = &mut app.classes.pane;
                 pane.tab.insert(home, n);
                 pane.rows.wants = Some(rows::Wants::Object);
-                if let Some(before) = before.filter(|b| after.is_none_or(|a| a.at != b.at)) {
+                if let Some(before) = before.filter(|_| was != Some(n)) {
                     pane.back.push(before);
                     pane.forward.clear();
                 }
@@ -376,12 +377,38 @@ fn carry(app: &mut App, ctx: &Context, doc: u64, act: &Act, p: Planned, yours: O
     }
 }
 
-/// The object whose tab is in front.
-pub(super) fn shown(app: &App, doc: u64) -> Option<Object> {
+/// The tab that is in front, if any is open.
+pub(super) fn nth(app: &App, doc: u64) -> Option<usize> {
     let home = home(app, doc)?;
     let n = app.classes.pane.tab.get(&home).copied().unwrap_or(0);
-    let p = app.project_at(&home)?;
-    p.objects.get(n).or(p.objects.last()).cloned()
+    Some(n.min(app.project_at(&home)?.objects.len().checked_sub(1)?))
+}
+
+/// The object whose tab is in front.
+pub(super) fn shown(app: &App, doc: u64) -> Option<Object> {
+    let n = nth(app, doc)?;
+    app.project_at(&home(app, doc)?)?.objects.get(n).cloned()
+}
+
+/// The tab that comes up for an object, if there is one. A structure may begin with another one, so one of another
+/// type at the same place is another object, unless nobody has said yet what it is, or it is of another run and
+/// shows nothing now.
+fn open_at(all: &[Object], o: &Object) -> Option<usize> {
+    let at = |ok: &dyn Fn(&Object) -> bool| all.iter().position(|x| x.at == o.at && ok(x));
+    at(&|x| x.ty == o.ty).or_else(|| at(&|x| o.ty.is_empty() || x.ty.is_empty() || x.pid != o.pid))
+}
+
+/// The text of before a change, if the user is at a row whose key has a name in it.
+fn names(app: &App) -> Option<Arc<Yours>> {
+    rows::named(&app.classes.pane).then(|| read(app, subject(app)?)).flatten()
+}
+
+/// Stay at the same rows after a change, whatever they are called by now.
+fn follow(app: &mut App, was: Option<Arc<Yours>>) {
+    let Some((was, doc)) = was.zip(subject(app)) else { return };
+    let Some(is) = read(app, doc).filter(|is| is.source() != was.source()) else { return };
+    let object = shown(app, doc);
+    rows::follow(&mut app.classes.pane, &was, &is, object.as_ref());
 }
 
 /// Say why not, with what can be done about it.
@@ -424,10 +451,10 @@ pub(super) fn trial(app: &App, act: &Act) -> Result<(), String> {
     }
 }
 
-/// The tab of the object with this expression.
-fn tab(app: &App, doc: u64, at: &str) -> Option<(Home, usize)> {
+/// The tab of the object with this expression and of this type.
+fn tab(app: &App, doc: u64, at: &str, ty: &str) -> Option<(Home, usize)> {
     let (home, o) = (home(app, doc)?, objects::lasting(app, app.docs.iter().find(|d| d.id == doc)?, at).ok()?);
-    let n = app.project_at(&home)?.objects.iter().position(|x| x.at == o.at)?;
+    let n = open_at(&app.project_at(&home)?.objects, &Object { ty: ty.into(), ..o })?;
     Some((home, n))
 }
 
@@ -448,7 +475,7 @@ pub fn planned(app: &App, doc: u64, act: &Act) -> Result<Planned, String> {
     match act {
         Act::Open { at, ty } => {
             let o = Object { ty: ty.clone(), ..objects::lasting(app, d, at)? };
-            let touched = match p.objects.iter().find(|x| x.at == o.at) {
+            let touched = match open_at(&p.objects, &o).and_then(|n| p.objects.get(n)) {
                 Some(x) => {
                     // Its tab comes up. What is known of it already is not forgotten, but it is one of this run
                     // now. Without a program nobody can say which run that is.
@@ -579,7 +606,9 @@ fn whole(app: &App, doc: u64, act: &Act, m: &Made) -> Result<Planned, Refusal> {
     match act {
         Act::Create { to: For::Object(at), .. } => {
             let o = objects::lasting(app, d, at).map_err(Refusal::Said)?;
-            let was = p.objects.iter().find(|x| x.at == o.at || x.at == *at);
+            // Two of them may begin at the same place, and the one in front is meant.
+            let here = |x: &&Object| x.at == o.at || x.at == *at;
+            let was = nth(app, doc).and_then(|n| p.objects.get(n)).filter(here).or_else(|| p.objects.iter().find(here));
             if was.is_none() && p.objects.len() >= TABS {
                 return Err(Refusal::Said(format!("{TABS} objects are open. Close one first")));
             }
@@ -861,7 +890,9 @@ fn place(app: &mut App, ctx: &Context) {
         return;
     }
     let mut all: Vec<_> = p.objects.iter().filter(|o| !o.ty.is_empty() && o.pid.is_none_or(|p| p == view.pid)).filter_map(|o| Some((address(app, d, &o.at)?, o.ty.clone(), o.name.clone()))).collect();
-    all.sort();
+    // Of two that begin at the same place the larger one has the other in it.
+    let size = |ty: &str| parse::expr(ty, &d.know.types).map_or(0, |t| d.know.types.size_of(&t));
+    all.sort_by_cached_key(|o| (o.0, std::cmp::Reverse(size(&o.1)), o.1.clone(), o.2.clone()));
     all.dedup_by_key(|o| o.0);
     let key = (view.pid, when, p.objects.clone());
     app.classes.history.placed = Some(key);
@@ -893,7 +924,7 @@ fn left(app: &App, all: &[(Home, Touched)], redo: bool) -> Vec<(Home, Touched)> 
                         ends(Some(now.clone()), to)
                     }
                     // Somebody has opened it meanwhile, and one tab is enough.
-                    None if to.as_ref().is_some_and(|t| p.objects.iter().any(|x| x.at == t.at)) => return None,
+                    None if to.as_ref().is_some_and(|t| p.objects.iter().any(|x| x.at == t.at && (x.ty == t.ty || x.ty.is_empty()))) => return None,
                     _ => t.clone(),
                 }
             }
@@ -955,7 +986,9 @@ fn turn(app: &mut App, ctx: &Context, redo: bool) {
                 if now.is_empty() {
                     continue;
                 }
+                let named = names(app);
                 if app.edit_classes(ctx, &now, !redo) {
+                    follow(app, named);
                     // Only that much of it is there to be turned the other way.
                     *all = now;
                     Ok(())

@@ -379,7 +379,7 @@ impl Site {
 /// The rows as they were drawn last, which is what the user saw when he pressed the key. None, if they are of
 /// something else than what would be changed now.
 pub(super) fn plan(app: &App) -> Arc<Plan> {
-    let shown = subject(app).and_then(|d| Some((d, commit::shown(app, d)?.at)));
+    let shown = subject(app).and_then(|d| Some((d, commit::nth(app, d)?, commit::shown(app, d)?.at)));
     let rows = &app.classes.pane.rows;
     if shown.is_some() && shown == rows.of { rows.plan.clone() } else { Arc::default() }
 }
@@ -919,9 +919,12 @@ fn visit(app: &mut App, forward: bool) -> Result<(), String> {
     let nothing = || if forward { "There is nothing to go forward to" } else { "There is nothing to go back to" };
     let site = site(app).ok_or_else(nothing)?;
     let open = app.project_at(&site.home).map(|p| p.objects.clone()).unwrap_or_default();
+    let now = commit::nth(app, site.doc);
     let s = &mut app.classes.pane;
     while let Some(o) = if forward { s.forward.pop() } else { s.back.pop() } {
-        let Some(n) = open.iter().position(|x| x.at == o.at).filter(|_| site.object.as_ref().is_none_or(|now| now.at != o.at)) else { continue };
+        // Two of them may begin at the same place, and one may have become another class since.
+        let there = open.iter().position(|x| (&x.at, &x.ty) == (&o.at, &o.ty)).or_else(|| open.iter().position(|x| x.at == o.at));
+        let Some(n) = there.filter(|n| Some(*n) != now) else { continue };
         s.tab.insert(site.home, n);
         s.entered = true;
         if forward { &mut s.back } else { &mut s.forward }.extend(site.object);

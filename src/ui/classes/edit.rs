@@ -54,7 +54,7 @@ struct Field {
     /// The text it was opened with. As long as that is still there, nobody has said anything.
     from: Option<String>,
     /// The document and the object that it was opened in.
-    place: Option<(u64, Option<String>)>,
+    place: Option<(u64, Option<(usize, String)>)>,
     /// Only the number of an array is selected, since that is what was asked for.
     count: bool,
     /// What was typed, and why it cannot be that.
@@ -186,9 +186,9 @@ fn begin(app: &mut App, ctx: &Context, e: Editing, count: bool) {
 }
 
 /// What the rows are of now.
-fn place(app: &App) -> Option<(u64, Option<String>)> {
+fn place(app: &App) -> Option<(u64, Option<(usize, String)>)> {
     let doc = subject(app)?;
-    Some((doc, commit::shown(app, doc).map(|o| o.at)))
+    Some((doc, commit::nth(app, doc).zip(commit::shown(app, doc).map(|o| o.at))))
 }
 
 fn unknown(row: &Row) -> bool {
@@ -581,14 +581,20 @@ fn answer(app: &mut App, ctx: &Context, t: Typed) {
             ctx.request_repaint();
         }
         Ok(act) => {
+            let here = app.classes.pane.focus.as_ref() == Some(&t.row.key);
             if let Some(act) = act {
                 commit::act(app, ctx, act);
+            }
+            let mut row = t.row;
+            // The row may have another key with another name.
+            if let Some(k) = app.classes.pane.focus.clone().filter(|_| here) {
+                row.key = k;
             }
             leave(app, ctx);
             // While somebody has to choose, the next key is the answer.
             if let Some(on) = t.on.filter(|_| app.classes.pane.choice.is_none() && !t.cell.key.0.is_empty()) {
                 app.classes.pane.entered = false;
-                ctx.data_mut(|d| d.insert_temp(beside_id(), Some((t.row, t.cell.what, on))));
+                ctx.data_mut(|d| d.insert_temp(beside_id(), Some((row, t.cell.what, on))));
             }
         }
     }

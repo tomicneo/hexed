@@ -57,12 +57,12 @@ pub struct Asked {
     pub write: bool,
     /// What it is asked of: the document, the open object, and the process.
     doc: u64,
-    object: String,
+    pub(super) object: String,
     pid: u32,
     field: Watched,
     /// The row it was asked in, and what its class and name were read from: the type of the object, the
     /// text, and `Doc::revision`.
-    key: Key,
+    pub(super) key: Key,
     read: (String, Arc<str>, u64),
     /// Where the journal was when it began, and up to where it is read.
     run: u32,
@@ -538,7 +538,9 @@ impl Asked {
     /// Follow what the class and the field are called by now. It is still the same bytes that are watched.
     fn reread(&mut self, app: &App, d: &Doc) {
         let Some(p) = home(app, self.doc).and_then(|h| app.project_at(&h)) else { return };
-        let Some(o) = p.objects.iter().find(|o| o.at == self.object) else { return };
+        // Two of them may begin at the same place.
+        let here = |o: &&Object| o.at == self.object;
+        let Some(o) = p.objects.iter().find(|o| here(o) && o.ty == self.read.0).or_else(|| p.objects.iter().find(here)) else { return };
         if self.read.0 == o.ty && *self.read.1 == *p.source && self.read.2 == d.revision {
             return;
         }
