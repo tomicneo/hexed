@@ -21,7 +21,7 @@ use crate::{
     ui::{
         anim,
         app::App,
-        commands::Cmd,
+        commands::{Cmd, NEEDS},
         debug::{lists, panel::{cell, child, takes}},
         doc::{Action, Doc},
         look::{Look, Phase},
@@ -372,8 +372,12 @@ fn protect(app: &mut App, b: Breakpoint) -> Result<(), String> {
 
 /// The question, and a breakpoint that the user has to say yes to if there is no other way.
 fn begin(app: &App, write: bool) -> Result<(Asked, Option<Breakpoint>), String> {
+    // It takes breakpoints, and those only the debugger has.
+    if super::only_looks(app) {
+        return Err(NEEDS.into());
+    }
     let (d, f, (key, read)) = sought(app)?;
-    let view = app.debug.view().filter(|v| v.alive()).ok_or("Start the program first")?;
+    let view = app.debug.view().filter(|v| v.debugged()).ok_or("Start the program first")?;
     let va = f.va.ok_or("It is nowhere in memory now")?;
     if f.at.len == 0 {
         return Err("There are no bytes to watch".into());
@@ -622,7 +626,7 @@ struct Sent {
 pub(super) fn tend(app: &mut App, ctx: &Context) {
     guess::tend(app, ctx);
     let mut asked = app.classes.pane.who.take();
-    let view = app.debug.view().filter(|v| v.alive());
+    let view = app.debug.view().filter(|v| v.debugged());
     let Some(view) = view else { return };
     let id = Id::unique("classes-quiet");
     let session = (view.pid, app.debug.look().journal.run);

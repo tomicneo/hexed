@@ -973,7 +973,7 @@ fn stop(app: &mut App, ctx: &Context, site: &Site, rows: &dyn Rows, row: &Row, w
         }
     };
     // By its path if that finds it in the next run as well.
-    let path = way(app, site, rows, row).filter(|w| w.contains('[') && view.is_some());
+    let path = way(app, site, rows, row).filter(|w| w.contains('[') && d.live.is_some());
     let by = |n: u64| path.as_ref().map_or_else(|| None, |w| Some(crate::dbg::Place::Path(format!("{w}{}", plus(n)))));
     // One that does not fit a register is watched in several pieces, which go together.
     let parts = session::pieces(va, len).unwrap_or_else(|| vec![(0, 0)]);

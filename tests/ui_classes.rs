@@ -1280,3 +1280,224 @@ fn menus_and_fields_give_the_keyboard_back() {
     assert_eq!(kept(&h).objects.last().map(|o| (&*o.ty, &*o.at)), Some(("Class_2", "rcx")), "{:?} {}", kept(&h).objects, said(&h));
     assert_eq!(focus(&h), "0");
 }
+
+// ---------------------------------------------------------------- Without the debugger
+
+const NEEDS: &str = "This needs the debugger. Attach to it first";
+/// No program has such a number, so nothing real is ever attached to from here.
+const NOBODY: u32 = u32::MAX - 3;
+
+fn only_looks(v: &mut State) {
+    (v.status, v.looks, v.stop, v.pid) = (Status::Running, true, 0, NOBODY);
+    (v.registers, v.frames) = (vec![], vec![]);
+}
+
+/// The first player with its class, in a program that is only looked at.
+fn looked() -> (H, Arc<Fake>) {
+    let (mut h, memory) = with(only_looks);
+    act(&mut h, append(HERO));
+    act(&mut h, Act::Open { at: "[game.exe+3010]".into(), ty: "Player".into() });
+    chord(&mut h, Modifiers::COMMAND, Key::M);
+    settle(&mut h, 30);
+    (h, memory)
+}
+
+/// Wait for the thread that watches what is on screen.
+#[track_caller]
+fn wait(h: &mut H, what: &str, done: impl Fn(&H) -> bool) {
+    let start = Instant::now();
+    while !done(h) {
+        assert!(start.elapsed().as_secs() < 20, "never happened: {what}: {:?} {:?}", labels(h), h.state().messages());
+        std::thread::sleep(Duration::from_millis(10));
+        h.step();
+    }
+}
+
+fn marked(h: &H, va: u64) -> Option<String> {
+    let d = doc(h);
+    d.know.marks.innermost(d.live.as_ref()?.layout.offset(va)?).map(|m| hexed::re::types::read::name(&m.ty))
+}
+
+/// All that ReClass does with a program that runs is done without the debugger as well.
+#[test]
+fn a_program_that_is_only_looked_at_is_alive() {
+    let (mut h, memory) = looked();
+    memory.put(HEAP + 0x120, &(HEAP + 0x180).to_le_bytes());
+    memory.put(HEAP + 0x198, &[55]);
+    // Values come by themselves, and shine.
+    memory.put(HEAP + 0x118, &[77]);
+    let calm = |h: &H| h.state().classes.pane.memory.changed(&(HEAP + 0x118..HEAP + 0x11C)).is_none();
+    assert!(calm(&h));
+    wait(&mut h, "the new value", |h| labels(h).iter().any(|l| l.contains("health 77")));
+    assert!(!calm(&h));
+    shot(&mut h, "classes-look");
+    // Pointers are unfolded, followed, and come back.
+    goto(&mut h, "20");
+    key(&mut h, Key::ArrowRight);
+    assert!(rows(&h).contains(&"20>/18".to_string()), "{:?}", rows(&h));
+    wait(&mut h, "what it points to", |h| labels(h).iter().any(|l| l.contains("health 55")));
+    keys(&mut h, "o");
+    assert_eq!(kept(&h).objects.iter().map(|o| o.at.as_str()).collect::<Vec<_>>(), ["[game.exe+3010]", "[[game.exe+3010]+0x20]"], "{}", said(&h));
+    wait(&mut h, "the other player", |h| labels(h).iter().any(|l| l.contains("health 55")));
+    // Back again.
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowLeft);
+    settle(&mut h, 10);
+    wait(&mut h, "the first player", |h| labels(h).iter().any(|l| l.contains("health 77")));
+
+    // The bytes say what is there, and go with an object that moves.
+    assert_eq!([marked(&h, HEAP + 0x100), marked(&h, HEAP + 0x180)], [Some("Player".into()), Some("Player".into())]);
+    memory.put(DATA + 0x10, &(HEAP + 0x140).to_le_bytes());
+    wait(&mut h, "the object somewhere else", |h| labels(h).iter().any(|l| l.contains("health 100")));
+    change(&mut h, |_| ());
+    settle(&mut h, 10);
+    // That one leads to the first player, so only the third is nobody's any more.
+    assert_eq!([marked(&h, HEAP + 0x140), marked(&h, HEAP + 0x100), marked(&h, HEAP + 0x180)], [Some("Player".into()), Some("Player".into()), None]);
+    memory.put(DATA + 0x10, &(HEAP + 0x100).to_le_bytes());
+    // Its target was the first player, so that one was in sight all the time.
+    wait(&mut h, "the first player again", |h| !labels(h).iter().any(|l| l.contains("health 100")));
+
+    // A value is written by a command, and taken back by one.
+    goto(&mut h, "18");
+    h.state_mut().program.sent.clear();
+    keys(&mut h, "=");
+    text(&mut h, "7");
+    key(&mut h, Key::Enter);
+    assert_eq!(writes(&h), [(HEAP + 0x118, vec![7, 0, 0, 0])], "{}", said(&h));
+    memory.put(HEAP + 0x118, &[7]);
+    settle(&mut h, 30);
+    assert_eq!((focus(&h).as_str(), h.state().messages().len()), ("18", 0), "{}", said(&h));
+    wait(&mut h, "what was written", |h| labels(h).iter().any(|l| l == "health 7"));
+    chord(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(writes(&h)[1..], [(HEAP + 0x118, vec![77, 0, 0, 0])]);
+    memory.put(HEAP + 0x118, &[77]);
+    settle(&mut h, 30);
+    assert!(h.state().messages().is_empty(), "{}", said(&h));
+
+    // Changing the class is as ever.
+    goto(&mut h, "28");
+    keys(&mut h, "i");
+    assert!(kept(&h).source.contains("int field_28;"), "{} {}", kept(&h).source, said(&h));
+}
+
+/// Who writes a field is known from breakpoints, and only the debugger has those.
+#[test]
+fn what_needs_the_debugger_says_so_in_the_pane() {
+    let (mut h, _) = looked();
+    goto(&mut h, "18");
+    h.state_mut().program.sent.clear();
+    #[track_caller]
+    fn heard(h: &mut H, how: &str) {
+        settle(h, 5);
+        assert_eq!(h.state().messages(), [NEEDS], "{how}");
+        assert!(h.query_by_label("Attach").is_some(), "{how}: {:?}", labels(h));
+        assert!(h.state().program.sent.is_empty() && h.state().classes.pane.who.is_none() && h.state().debug.breakpoints.is_empty(), "{how}");
+        assert!(!labels(h).iter().any(|l| l.contains("has written it yet")), "{how}");
+        // Messages leave after some seconds.
+        (0..600).for_each(|_| h.step());
+        assert!(h.state().messages().is_empty());
+    }
+    for c in ["w", "W"] {
+        keys(&mut h, c);
+        heard(&mut h, c);
+        assert_eq!(focus(&h), "18");
+    }
+    press(&mut h, Key::F9);
+    heard(&mut h, "F9");
+    let ctx = h.ctx.clone();
+    for c in [Cmd::WhoWrites, Cmd::WhoUses, Cmd::ToggleBreakpoint, Cmd::BreakOnWrite, Cmd::BreakOnUse] {
+        h.state_mut().run(&ctx, c);
+        heard(&mut h, &format!("{c:?}"));
+    }
+    let dot = at(&h, "18", "dot").center();
+    click_at(&mut h, dot, PointerButton::Primary);
+    heard(&mut h, "the dot");
+    for label in ["Who writes this", "Who uses this", "Stop when it changes"] {
+        menu(&mut h, "18");
+        settle(&mut h, 10);
+        if label == "Who writes this" {
+            shot(&mut h, "classes-look-menu");
+        }
+        click_part(&mut h, label);
+        if label == "Who writes this" {
+            shot(&mut h, "classes-look-needs");
+        }
+        heard(&mut h, label);
+    }
+    // Large and small ones are the same.
+    goto(&mut h, "28");
+    keys(&mut h, "w");
+    heard(&mut h, "bytes");
+    // Registers belong to a stop.
+    act(&mut h, Act::Open { at: "rcx".into(), ty: "Player".into() });
+    settle(&mut h, 10);
+    assert!(labels(&h).iter().any(|l| l == NEEDS) && h.query_by_label("Attach").is_some(), "{:?}", labels(&h));
+    shot(&mut h, "classes-look-registers");
+    // The debugger has let go of it, and it is looked at from now on: a question that was open is over.
+    let (mut h, _) = player();
+    goto(&mut h, "18");
+    keys(&mut h, "w");
+    assert!(h.state().classes.pane.who.is_some());
+    change(&mut h, only_looks);
+    settle(&mut h, 10);
+    assert!(h.state().classes.pane.who.is_none());
+}
+
+/// Windows decides whether the program can be written to, and the program where.
+#[test]
+fn what_cannot_be_written_while_looking_is_said() {
+    let (mut h, memory) = looked();
+    let one = |h: &mut H| {
+        h.state_mut().program.sent.clear();
+        let steps = steps_done(h);
+        goto(h, "18");
+        keys(h, "=");
+        text(h, "7");
+        key(h, Key::Enter);
+        settle(h, 30);
+        assert_eq!((writes(h), steps_done(h)), (vec![], steps));
+        assert_eq!(focus(h), "18", "and the row has the keyboard again");
+        h.state().messages().iter().map(|m| m.to_string()).collect::<Vec<_>>()
+    };
+    change(&mut h, |v| v.readonly = true);
+    settle(&mut h, 5);
+    says(&h, "health 100");
+    assert_eq!(one(&mut h), ["Windows does not let hexed write there"]);
+    shot(&mut h, "classes-look-readonly");
+    (0..600).for_each(|_| h.step());
+    // A page that is closed to the program is opened by the debugger alone.
+    change(&mut h, |v| {
+        v.readonly = false;
+        let mut all = v.regions.to_vec();
+        all[2].write = false;
+        v.regions = all.into();
+    });
+    settle(&mut h, 5);
+    assert_eq!(one(&mut h), [format!("The memory at {:X} cannot be written", HEAP + 0x118)]);
+    assert_eq!(memory.0.lock().unwrap()[&HEAP][0x118], 100);
+}
+
+/// Breakpoints wait for the debugger while the program is only looked at, and speak of its classes all the same.
+#[test]
+fn a_renamed_class_is_renamed_in_what_waits() {
+    let (mut h, _) = looked();
+    let ask = "[game.exe+3010]:Player.health < 5";
+    let one = |place| Breakpoint { condition: ask.into(), ..Breakpoint::at(place) };
+    let all = [one(Place::Module("game.exe".into(), 0x1000)), one(Place::Path("[game.exe+3010]:Player.id".into())), one(Place::Module("other.exe".into(), 0x1000))];
+    let conditions = |h: &H| h.state().debug.breakpoints.iter().map(|b| (b.condition.contains("Hero"), matches!(&b.place, Place::Path(p) if p.contains("Hero")))).collect::<Vec<_>>();
+    h.state_mut().program.sent.clear();
+    // The last program that was started was another one, or this one, or nobody knows.
+    let started = |p: &str| hexed::ui::debug::Origin::Launch(hexed::dbg::Launch { program: p.into(), ..Default::default() });
+    for (origin, renamed) in [(None, [(true, false), (true, true), (true, false)]), (Some(started("C:/samples/game.exe")), [(true, false), (true, true), (true, false)]), (Some(started("C:/samples/other.exe")), [(true, false), (false, false), (false, false)])] {
+        h.state_mut().debug.state.origin = origin;
+        h.state_mut().debug.breakpoints = all.to_vec();
+        act(&mut h, Act::RenameClass { old: "Player".into(), new: "Hero".into() });
+        assert_eq!(conditions(&h), renamed);
+        assert!(kept(&h).source.contains("struct Hero {"));
+        settle(&mut h, 3);
+        goto(&mut h, "18");
+        chord(&mut h, Modifiers::COMMAND, Key::Z);
+        assert!(kept(&h).source.contains("struct Player {"), "{}", said(&h));
+        assert_eq!(h.state().debug.breakpoints, all);
+    }
+    assert!(h.state().program.sent.is_empty(), "{:?}", h.state().program.sent);
+}

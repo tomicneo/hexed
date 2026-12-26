@@ -1,7 +1,7 @@
 //! Values that are written: into the program, or into the file that is looked at.
 use super::{ELSE, Step, address, read};
 use crate::{
-    dbg::{Command, SharedMemory, moment::When},
+    dbg::{Command, SharedMemory, View, moment::When},
     re::types::{Field, Kind, Prim, Type, Types, parse},
     ui::{app::App, classes::model::Pinned, doc::Doc},
 };
@@ -63,6 +63,17 @@ fn way(app: &App, va: u64, n: usize) -> Way {
     at.map_or(Way::Program, |(i, o)| Way::Memory(i, o))
 }
 
+/// The first address from which on nothing is written while the program is only looked at: the debugger opens a
+/// page that is closed to the program itself, and looking does not. What is not known by now is tried.
+fn closed(v: &View, va: u64, n: usize) -> Option<u64> {
+    let end = va.saturating_add(n as u64);
+    v.regions.iter().filter(|_| v.looks).find(|r| r.range.start < end && va < r.range.end && (!r.write || r.guard)).map(|r| r.range.start.max(va))
+}
+
+fn unwritten(at: u64) -> String {
+    format!("The memory at {at:X} cannot be written")
+}
+
 /// Whether a value can be written, without doing it: which way, what is there now and what will be.
 pub(super) fn possible(app: &App, p: &Pinned) -> Result<(), String> {
     prepared(app, p).map(|_| ())
@@ -93,6 +104,9 @@ fn prepared(app: &App, p: &Pinned) -> Result<(Way, Vec<u8>, Vec<u8>), String> {
         }
         if p.pid != Some(view.pid) || !found(app, d, p) {
             return Err(MOVED.into());
+        }
+        if let Some(at) = closed(&view, p.va, n) {
+            return Err(unwritten(at));
         }
         (way(app, p.va, n), there(&memory, p.va, n).ok_or_else(|| format!("The memory at {:X} cannot be read", p.va))?)
     };
@@ -235,7 +249,9 @@ pub(super) fn tend(app: &mut App, ctx: &Context) {
         if matches!(done.back(), Some(Step::Bytes { pid, va, is, .. }) if (*pid, *va, is) == (w.pid, w.va, &w.is)) {
             done.pop_back();
         }
-        app.say(ctx, if w.stop.is_some() { format!("The memory at {:X} cannot be written", w.va) } else { "The program changed it again at once".into() }, true);
+        // Without the debugger a write that is refused is told by the one that looks, in the same words.
+        let refused = w.stop.map(|_| w.va).or_else(|| closed(v, w.va, w.is.len()));
+        app.say(ctx, refused.map_or_else(|| "The program changed it again at once".into(), unwritten), true);
     }
 }
 

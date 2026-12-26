@@ -1037,6 +1037,8 @@ impl App {
                 self.say(ctx, format!("Could not attach. {why}"), true);
             }
             _ => {
+                // It is there now, and nobody attaches to it twice.
+                self.toasts.retain(|t| t.text != NEEDS);
                 // What was typed last is still for the one that looks.
                 self.flush_writes();
                 self.forget_run();

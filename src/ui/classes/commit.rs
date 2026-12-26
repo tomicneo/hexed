@@ -108,7 +108,7 @@ pub struct History {
     files: value::Files,
     /// The question in the foot, which says itself only what to do.
     asked: Option<Asked>,
-    /// Process, stop and objects that `Live::place` knows of.
+    /// Process, stop and objects that `Live::place` knows of. Without the debugger the view counts for a stop.
     placed: Option<(u32, u64, Vec<Object>)>,
 }
 
@@ -686,8 +686,21 @@ fn in_proto(proto: &str, old: &str, new: &str) -> String {
 /// The user's breakpoints that speak of the classes of this document, in the list that counts. Those of a program
 /// are read with its types, and a file that is no part of it has others. Without one all files share a list.
 fn points(app: &App, d: &Doc) -> Vec<Breakpoint> {
-    if let Some(v) = app.debug.view().filter(|v| v.alive()) {
+    let view = app.debug.view().filter(|v| v.alive());
+    if let Some(v) = view.as_ref().filter(|v| v.debugged()) {
         return v.breakpoints.iter().map(|b| b.spec.clone()).filter(|b| d.live.is_some() && !b.quiet).collect();
+    }
+    if let Some(v) = view.filter(|_| d.live.is_some()) {
+        // It is only looked at, and they wait for the debugger. Those that are in none of its modules are still
+        // about the program that was started, which may be another one, or about a file that is open.
+        let other = app.debug.state.launched().is_some_and(|p| v.main().is_none_or(|m| !session::same_path(&m.path, p)));
+        let loaded = |n: &str| v.modules.iter().any(|m| m.name.eq_ignore_ascii_case(n));
+        let open = |n: &str| app.docs.iter().any(|d| d.buffer.path.is_some() && d.name.eq_ignore_ascii_case(n));
+        let ours = |b: &&Breakpoint| match &b.place {
+            Place::Module(n, _) | Place::Export(n, _) => loaded(n) || !other && !open(n),
+            _ => !other,
+        };
+        return app.debug.breakpoints.iter().filter(|b| !b.quiet).filter(ours).cloned().collect();
     }
     let mut out = app.breakpoints_of(d);
     // A path says nothing of a file until that was started, but it came with this one.
@@ -827,19 +840,21 @@ fn called(app: &App, doc: u64, act: &Act) -> String {
     named().map(|n| amend::c_name(&n)).unwrap_or_default()
 }
 
-/// Show in the bytes what the objects are that no file has, or that only a chain of pointers leads to.
+/// Show in the bytes what the objects are that no file has, or that only a chain of pointers leads to. A program
+/// that is only looked at never stands, so there it is seen after them whenever there is something new to tell of it.
 fn place(app: &mut App, ctx: &Context) {
-    let Some(view) = app.debug.view().filter(|v| v.stopped()) else { return };
+    let Some(view) = app.debug.view().filter(|v| v.stopped() || v.looks && v.alive()) else { return };
+    let when = if view.looks { view.revision } else { view.stop };
     let Some(i) = app.docs.iter().position(|d| Some(d.id) == app.debug.memory_doc).filter(|_| app.debug.past.when == When::Now) else { return };
     let d = &app.docs[i];
     let Some(p) = home(app, d.id).and_then(|h| app.project_at(&h)) else { return };
-    if app.classes.history.placed.as_ref().is_some_and(|(pid, stop, all)| (*pid, *stop) == (view.pid, view.stop) && *all == p.objects) {
+    if app.classes.history.placed.as_ref().is_some_and(|(pid, stop, all)| (*pid, *stop) == (view.pid, when) && *all == p.objects) {
         return;
     }
     let mut all: Vec<_> = p.objects.iter().filter(|o| !o.ty.is_empty() && o.pid.is_none_or(|p| p == view.pid)).filter_map(|o| Some((address(app, d, &o.at)?, o.ty.clone(), o.name.clone()))).collect();
     all.sort();
     all.dedup_by_key(|o| o.0);
-    let key = (view.pid, view.stop, p.objects.clone());
+    let key = (view.pid, when, p.objects.clone());
     app.classes.history.placed = Some(key);
     if app.docs[i].live.as_mut().is_some_and(|l| l.place(all)) {
         app.copy_corrections(ctx, true);

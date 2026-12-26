@@ -343,3 +343,148 @@ fn from_looking_to_debugging_nothing_is_lost() {
         assert_eq!(child.0.wait().unwrap().code(), Some(8));
     });
 }
+
+/// The class editor over a real program that knows nothing of it, with the keys of a user.
+#[test]
+fn classes_are_laid_over_a_program_that_runs() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use window::{Event, Key, Modifiers};
+    each(|f, ptr| {
+        let mut child = undebugged(f, "");
+        let mut h = window::blank([1100.0, 860.0]);
+        let ctx = h.ctx.clone();
+        #[track_caller]
+        fn until(h: &mut H, what: &str, done: impl Fn(&H) -> bool) {
+            let start = Instant::now();
+            loop {
+                h.step();
+                if done(h) {
+                    return;
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "never happened: {what}: {:?}\n{:#?}", h.state().messages(), labels(h));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        fn labels(h: &H) -> Vec<String> {
+            h.query_all_by(|n| n.label().is_some() || n.value().is_some()).filter_map(|n| n.accesskit_node().label().or(n.accesskit_node().value())).collect()
+        }
+        // A number that a field shows.
+        fn value(h: &H, name: &str) -> Option<i64> {
+            labels(h).iter().find_map(|l| l.strip_prefix(name)?.trim().split(' ').next()?.parse().ok())
+        }
+        let look = |h: &mut H, pid: u32| {
+            h.state_mut().act(&ctx, Action::LookAt(pid));
+            until(h, "it is looked at", |h| h.state().debug.looks() && h.state().debug.memory_doc.is_some() && !h.state().busy());
+        };
+        let open = |h: &mut H, at: &str| {
+            h.state_mut().act(&ctx, Action::Class(Act::Open { at: at.into(), ty: String::new() }));
+            h.state_mut().run(&ctx, Cmd::Classes);
+            until(h, "its first row", |h| h.state().classes.pane.focus.is_some() && !h.state().busy());
+        };
+        fn write(h: &mut H, text: &str) {
+            for c in text.chars() {
+                h.event(Event::Text(c.into()));
+                (0..4).for_each(|_| h.step());
+            }
+        }
+        fn key(h: &mut H, k: Key) {
+            h.key_press(k);
+            (0..8).for_each(|_| h.step());
+        }
+        let field = |h: &mut H, name: &str| {
+            write(h, "n");
+            write(h, name);
+            key(h, Key::Enter);
+            write(h, "i");
+        };
+        look(&mut h, child.0.id());
+        let v = h.state().debug.view().unwrap();
+        let at = |name: &str| address(&v, &f.at(name));
+        let number = |h: &H, va: u64| {
+            let mut b = [0; 4];
+            assert_eq!(h.state().debug.memory().unwrap().read(va, &mut b), 4);
+            i32::from_le_bytes(b)
+        };
+        let place = |name: &str| format!("\"{}\"+0x{:X}", f.name, f.exports[name]);
+
+        // A number that moves is seen moving.
+        open(&mut h, &place("beats"));
+        field(&mut h, "beats");
+        until(&mut h, "its value", |h| value(h, "beats").is_some());
+        let first = value(&h, "beats").unwrap();
+        until(&mut h, "it goes on", |h| value(h, "beats").unwrap_or(0) > first + 20);
+        window::shot(&mut h, &format!("look-class-{}", ptr * 8));
+        // Who writes it is not known like this, and nothing of the program is touched to find out.
+        write(&mut h, "w");
+        until(&mut h, "it says what is needed", |h| h.state().messages() == ["This needs the debugger. Attach to it first"]);
+        assert!(h.query_by_label("Attach").is_some() && h.state().classes.pane.who.is_none());
+
+        // The program gets a number and answers.
+        open(&mut h, &place("question"));
+        field(&mut h, "question");
+        until(&mut h, "its value", |h| value(h, "question") == Some(0));
+        write(&mut h, "=");
+        write(&mut h, "21");
+        key(&mut h, Key::Enter);
+        until(&mut h, "it answers", |h| number(h, at("answer")) == 42);
+        until(&mut h, "it is seen", |h| value(h, "question") == Some(21));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        until(&mut h, "it is taken back", |h| number(h, at("answer")) == 0);
+
+        // By way of a pointer into two pages, of which the program itself can write to the first.
+        open(&mut h, &format!("[{}]+0xFFC", place("block")));
+        let rows = |h: &H| (h.state().classes.pane.rows.plan.len(), h.state().classes.pane.focus.clone());
+        assert!(rows(&h).0 > 8, "{:?}", rows(&h));
+        field(&mut h, "last");
+        until(&mut h, "its value", |h| value(h, "last") == Some(0x4141_4141));
+        key(&mut h, Key::ArrowDown);
+        field(&mut h, "closed");
+        until(&mut h, "its value", |h| value(h, "closed") == Some(0x4141_4141));
+        let mut block = [0; 8];
+        assert_eq!(h.state().debug.memory().unwrap().read(at("block"), &mut block[..ptr]), ptr);
+        let edge = u64::from_le_bytes(block) + 0x1000;
+        write(&mut h, "=");
+        write(&mut h, "5");
+        key(&mut h, Key::Enter);
+        let no = format!("The memory at {edge:X} cannot be written");
+        until(&mut h, "it is refused", |h| h.state().messages().last() == Some(&&*no));
+        key(&mut h, Key::ArrowUp);
+        write(&mut h, "=");
+        write(&mut h, "5");
+        key(&mut h, Key::Enter);
+        until(&mut h, "it is written", |h| number(h, edge - 4) == 5 && value(h, "last") == Some(5));
+        assert_eq!(number(&h, edge), 0x4141_4141);
+        assert_eq!((number(&h, at("noticed")), number(&h, at("begun"))), (0, number(&h, at("begun_alone"))));
+
+        // What was open stays when it is debugged from here, and then it is known who writes.
+        open(&mut h, &place("beats"));
+        until(&mut h, "its value", |h| value(h, "beats").is_some());
+        h.state_mut().act(&ctx, Action::Attach(child.0.id()));
+        until(&mut h, "it is debugged", |h| h.state().debug.view().is_some_and(|v| v.stopped() && !v.looks) && !h.state().busy());
+        assert!(!h.state().messages().contains(&"This needs the debugger. Attach to it first"), "that is done");
+        h.state_mut().run(&ctx, Cmd::DebugRun);
+        until(&mut h, "it runs", |h| h.state().debug.view().unwrap().status == Status::Running);
+        h.state_mut().run(&ctx, Cmd::WhoWrites);
+        until(&mut h, "who writes it", |h| labels(h).iter().any(|l| l.starts_with("main+") && l.ends_with("times")));
+        window::shot(&mut h, &format!("look-class-who-{}", ptr * 8));
+        h.state_mut().run(&ctx, Cmd::DebugDetach);
+        until(&mut h, "it is let go", |h| h.state().debug.view().is_none_or(|v| !v.alive()));
+        assert!(child.0.try_wait().unwrap().is_none());
+        drop(h);
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+
+        // Windows does not let everybody write.
+        let child = undebugged(f, "unwritable");
+        let mut h = window::blank([1100.0, 860.0]);
+        look(&mut h, child.0.id());
+        open(&mut h, &place("question"));
+        field(&mut h, "question");
+        until(&mut h, "its value", |h| value(h, "question") == Some(0));
+        write(&mut h, "=");
+        write(&mut h, "21");
+        key(&mut h, Key::Enter);
+        until(&mut h, "it is refused", |h| h.state().messages().last() == Some(&"Windows does not let hexed write there"));
+        assert_eq!(number(&h, address(&h.state().debug.view().unwrap(), &f.at("question"))), 0);
+    });
+}

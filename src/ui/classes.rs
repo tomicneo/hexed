@@ -4,7 +4,7 @@
 //! and `commit` changes it there. Everything here is about `subject`, which is not always the active file.
 use super::{
     app::App,
-    commands::Cmd,
+    commands::{Cmd, NEEDS},
     doc::Action,
     panes,
 };
@@ -61,6 +61,13 @@ pub fn home(app: &App, doc: u64) -> Option<Home> {
     // As `Live::translate` says it of declarations.
     let path = view.main().map(|m| m.path.clone()).filter(|p| !p.as_os_str().is_empty());
     Some(path.map_or(Home::Own(doc), Home::File))
+}
+
+/// Whether the classes are those of a program that is only looked at. Its fields are read and written, but
+/// nothing tells who else does that.
+fn only_looks(app: &App) -> bool {
+    let doc = subject(app).and_then(|id| app.docs.iter().find(|d| d.id == id));
+    app.debug.look().looks_here(doc)
 }
 
 /// Draw the pane. The subject is the active file meanwhile.
@@ -133,6 +140,7 @@ pub fn possible(app: &App, cmd: Cmd) -> Result<(), &'static str> {
         Cmd::ImportClasses => Ok(()),
         _ if app.docs.is_empty() => Err("Open a file or start a program first"),
         Cmd::ClassHere if app.doc().is_none_or(|d| d.va(d.view.cursor).is_none()) => Err("There is no address here"),
+        Cmd::WhoWrites | Cmd::WhoUses if only_looks(app) => Err(NEEDS),
         Cmd::WhoWrites | Cmd::WhoUses | Cmd::WorkOutFields if app.classes.pane.focus.is_none() => Err("Choose a field in Classes first"),
         _ => Ok(()),
     }

@@ -30,6 +30,7 @@ use crate::{
     ui::{
         anim,
         app::App,
+        commands::NEEDS,
         debug::{
             names::Eyes,
             panel::{cell, child, gap, hex, item, quiet, ring},
@@ -735,6 +736,7 @@ struct Remark {
 
 enum Way {
     Act(Act),
+    Go(Action),
     Do(Do),
 }
 
@@ -1205,6 +1207,8 @@ fn remarks(f: &Seen, x: &Looked, s: &Pane, st: &State) -> Vec<Remark> {
     }
     match &x.why {
         Some(Why::Mistake(m)) => say(m.text.clone(), true, vec![]),
+        // Without the debugger there is no such time.
+        Some(Why::Stands) if f.look.looks() => say(NEEDS.into(), false, f.look.now.map(|v| ("Attach", Way::Go(Action::Attach(v.pid)))).into_iter().collect()),
         Some(Why::Stands) => say("Known only while the program stands".into(), false, vec![]),
         Some(Why::Ended) => say("The program has ended".into(), false, vec![]),
         Some(Why::Starting) => say("The program is starting".into(), false, vec![]),
@@ -1257,6 +1261,7 @@ fn remark(ui: &mut Ui, rect: Rect, i: usize, r: Remark, s: &mut Pane, actions: &
         match does {
             _ if !clicked => {}
             Way::Act(act) => actions.push(Action::Class(act)),
+            Way::Go(does) => actions.push(does),
             Way::Do(what) => ask(ui.ctx(), s, [what]),
         }
     }
@@ -1896,13 +1901,13 @@ fn foot(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, over: Option<Row>, p: &Pl
     let Some(r) = row else {
         // Something else has the focus. Where it is and how large says what no row does.
         if let Some(r) = focused.filter(|r| !matches!(r.what, Shown::More(_) | Shown::Full | Shown::Again)) {
-            let of = if r.class.is_empty() { String::new() } else { format!("{}.", r.class) };
             // One of many is called after all of them.
             let name = match &*r.at.name {
                 "" => r.name.to_string(),
                 all if r.name.starts_with('[') && all != &*r.name => format!("{all}{}", r.name),
                 one => one.to_string(),
             };
+            let of = format!("{}{}", r.class, if r.class.is_empty() || name.is_empty() { "" } else { "." });
             text_at(ui, pos2(left, rows[0]), &format!("{of}{name} at +{:X}, {}", r.offset, plural(long(f.yours.types(), &r), "byte", "bytes")), theme::ui(11.5), DIM(), rect.width() - 2.0 * PAD);
             let note = r.locked.map(Into::into).unwrap_or_else(|| r.written(f.yours.types()));
             text_at(ui, pos2(left, rows[1]), &note, theme::ui(11.5), FAINT(), rect.width() - 2.0 * PAD);
