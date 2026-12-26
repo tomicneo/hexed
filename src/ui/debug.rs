@@ -59,8 +59,8 @@ pub struct Debugger {
     pub session: Option<Session>,
     pub start: Option<Start>,
     /// The debugger on its way to a program that is looked at. That goes on until it is there, or for good if
-    /// Windows refuses.
-    pub(super) joining: Option<Session>,
+    /// Windows refuses. With it the breakpoints that it was given on the way.
+    pub(super) joining: Option<(Session, Vec<Breakpoint>)>,
     /// Why the last one could not attach, for whoever waits for it.
     pub(super) refused: Option<String>,
     /// What hexed had to say about a program that is only looked at, such as that it could not write somewhere.

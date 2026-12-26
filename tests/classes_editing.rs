@@ -367,6 +367,123 @@ fn a_breakpoint_about_another_class_of_that_name_is_left_alone() {
     assert_eq!(conditions(&h), [false, true, true]);
 }
 
+/// A name moves nothing. The types are put together under the new one after a pause, and until then the engine
+/// goes on with what it has: read with the old ones, every condition would fail and stop at every hit.
+#[test]
+fn a_breakpoint_is_understood_while_its_class_gets_another_name() {
+    let (mut h, _) = player();
+    let ctx = h.ctx.clone();
+    let field = |n: &str| format!("[rcx]:{n}.health");
+    let all = [
+        Breakpoint { condition: field("Player") + " > 3", ..Breakpoint::at(Place::Module("game.exe".into(), 0x1000)) },
+        Breakpoint { trigger: Trigger::Write(4), ..Breakpoint::at(Place::Path("[game.exe+3010]:Player.health".into())) },
+        Breakpoint { then: Then::Log, log: format!("now {{{}}}", field("Player")), ..Breakpoint::at(Place::Module("game.exe".into(), 0x1040)) },
+    ];
+    let understood = |b: &Breakpoint| (b.lowered.condition.is_some(), b.lowered.place.is_some(), b.lowered.log.is_some());
+    let kinds = [(true, false, false), (false, true, false), (false, false, true)];
+    let sent = |h: &mut H| std::mem::take(&mut h.state_mut().program.sent);
+    // What was sent last of each one, as the program answers. Returns how many there were.
+    let answer = |h: &mut H, name: &str| {
+        let mut all = std::collections::HashSet::new();
+        for c in sent(h) {
+            let Command::ChangeBreakpoint(id, b) = c else { panic!("{c:?}") };
+            assert!(format!("{:?}{}{}", b.place, b.condition, b.log).contains(&format!("{name}.health")), "{b:?}");
+            assert_eq!(understood(&b), kinds[id as usize - 1], "{b:?}");
+            change(h, |v| v.breakpoints[id as usize - 1].spec = b);
+            all.insert(id);
+        }
+        all.len()
+    };
+    sent(&mut h);
+    for b in &all {
+        h.state_mut().act(&ctx, Action::Debug(Command::AddBreakpoint(b.clone())));
+    }
+    let set: Vec<_> = sent(&mut h).into_iter().map(|c| if let Command::AddBreakpoint(b) = c { b } else { panic!("{c:?}") }).collect();
+    assert_eq!(set.iter().map(understood).collect::<Vec<_>>(), kinds);
+    change(&mut h, |v| v.breakpoints = set.iter().zip(1..).map(|(b, id)| Armed { id, spec: b.clone(), address: None, hits: 0, error: String::new() }).collect());
+    settle(&mut h, 3);
+    for (what, name) in [(Act::RenameClass { old: "Player".into(), new: "Hero".into() }, "Hero"), (Act::Undo, "Player"), (Act::Redo, "Hero")] {
+        act(&mut h, what);
+        assert_eq!(answer(&mut h, name), 3, "{}", said(&h));
+        let now: Vec<_> = h.state().debug.view().unwrap().breakpoints.iter().map(|b| b.spec.lowered.clone()).collect();
+        assert!(now.iter().zip(&set).all(|(a, b)| *a == b.lowered), "nothing has moved: {now:?}");
+        // The types have the other name as well by then, and that is nothing new.
+        settle(&mut h, 60);
+        assert_eq!(sent(&mut h).len(), 0);
+    }
+    // A field that moves is looked for where it is now.
+    act(&mut h, Act::Change { class: "Hero".into(), ops: vec![Op::Insert { at: 0x10, len: 8 }], expect: Default::default(), say: "" });
+    settle(&mut h, 60);
+    assert_eq!(answer(&mut h, "Hero"), 3, "{}", said(&h));
+    let now: Vec<_> = h.state().debug.view().unwrap().breakpoints.iter().map(|b| b.spec.lowered.clone()).collect();
+    assert!(now.iter().zip(&set).all(|(a, b)| *a != b.lowered), "{now:?}");
+}
+
+/// Breakpoints are kept with a file that is not open, and nobody would find them broken before it is.
+#[test]
+fn what_is_kept_with_a_file_that_is_not_open_is_renamed_as_well() {
+    let (mut h, _) = player();
+    let library = Path::new("C:/samples/engine.dll");
+    change(&mut h, |v| v.modules = v.modules.iter().cloned().chain([Module { name: "engine.dll".into(), path: library.into(), base: 0x7FF0_0000_0000, size: 0x5000, build: None }]).collect());
+    let point = |of: &str, name: &str| Breakpoint { condition: format!("[rcx]:{name}.health > 3"), log: format!("{{[rcx]:{name}.id}}"), ..Breakpoint::at(Place::Module(of.into(), 0x1000)) };
+    let game = Path::new("C:/samples/game.exe");
+    let plain = Breakpoint::at(Place::Module("engine.dll".into(), 0x2000));
+    h.state_mut().settings.projects.get_mut(game).unwrap().breakpoints = vec![point("game.exe", "Player")];
+    h.state_mut().settings.projects.insert(library.into(), Project { breakpoints: vec![plain.clone(), point("engine.dll", "Player")], ..Default::default() });
+    settle(&mut h, 3);
+    let saved = |h: &H| [game, library].map(|p| h.state().settings.projects.get(p).map_or(vec![], |p| p.breakpoints.clone()));
+    let all = |name: &str| [vec![point("game.exe", name)], vec![plain.clone(), point("engine.dll", name)]];
+    let rename = || Act::RenameClass { old: "Player".into(), new: "Hero".into() };
+    act(&mut h, rename());
+    assert_eq!(saved(&h), all("Hero"), "{}", said(&h));
+    act(&mut h, Act::Undo);
+    assert_eq!(saved(&h), all("Player"), "{}", said(&h));
+    act(&mut h, Act::Redo);
+    assert_eq!(saved(&h), all("Hero"), "{}", said(&h));
+    // One that was taken away meanwhile holds up nothing.
+    h.state_mut().settings.projects.get_mut(library).unwrap().breakpoints.pop();
+    act(&mut h, Act::Undo);
+    assert!(source(&h).contains("struct Player {"), "{}", said(&h));
+    assert_eq!(saved(&h), [vec![point("game.exe", "Player")], vec![plain.clone()]]);
+}
+
+/// Undo goes through everything that was done, wherever that was. What is not in front is told of.
+#[test]
+fn what_is_taken_back_elsewhere_is_said() {
+    let mut h = files();
+    h.state_mut().active = 0;
+    act(&mut h, append(PLAYER));
+    h.state_mut().active = 1;
+    settle(&mut h, 2);
+    let text = |h: &H, n: usize| h.state().docs[n].project.source.clone();
+    act(&mut h, Act::Undo);
+    assert_eq!((text(&h, 0).as_str(), said(&h).as_str()), ("", "Taken back: the classes of a.exe"));
+    act(&mut h, Act::Redo);
+    assert_eq!((text(&h, 0).as_str(), said(&h).as_str()), (&*(PLAYER.to_string() + "\n"), "Changed again: the classes of a.exe"));
+    // What is in front is seen, and nothing is said.
+    act(&mut h, append(PLAYER));
+    h.state_mut().program.sent.clear();
+    let before = h.state().messages().len();
+    act(&mut h, Act::Undo);
+    assert_eq!((text(&h, 1).as_str(), h.state().messages().len()), ("", before));
+
+    let (mut h, _) = exe(Panel::Structure);
+    let (va, at) = entry(&h);
+    act(&mut h, append(PLAYER));
+    act(&mut h, Act::Open { at: format!("0x{va:X}"), ty: "Player".into() });
+    settle(&mut h, 3);
+    let all = rows(&h, "Player", va);
+    on(&mut h, &all, "18", Do::Value);
+    let e = h.state_mut().classes.pane.editing.take().unwrap();
+    act(&mut h, Act::Write(Pinned { is: vec![1, 2, 3, 4], ..e.pinned.unwrap() }));
+    let name = doc(&h).name.clone();
+    h.state_mut().add(Buffer::from_vec(vec![7; 64]));
+    settle(&mut h, 2);
+    act(&mut h, Act::Undo);
+    assert_ne!(h.state().docs[0].buffer.view().slice(at + 0x18..at + 0x1C).into_owned(), [1, 2, 3, 4]);
+    assert_eq!(said(&h), format!("Taken back: a value in {name}"));
+}
+
 /// What a library says of a name in its own text is what its marks mean, whatever kind of type that is.
 #[test]
 fn a_library_that_has_a_name_itself_keeps_it() {

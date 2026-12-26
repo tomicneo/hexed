@@ -350,6 +350,29 @@ impl Set {
     }
 }
 
+/// What the user has done to the breakpoints since a session was given these, which it numbers from 1 on.
+fn since(given: &[Breakpoint], now: &[Breakpoint]) -> Vec<Command> {
+    let same = |a: &Breakpoint, b: &Breakpoint| Breakpoint { lowered: b.lowered.clone(), ..a.clone() } == *b;
+    let mut left: Vec<_> = (1..).zip(given).collect();
+    let mut new = vec![];
+    for b in now {
+        match left.iter().position(|x| same(x.1, b)) {
+            Some(i) => _ = left.remove(i),
+            None => new.push(b),
+        }
+    }
+    let mut out = vec![];
+    for b in new {
+        // One that stops at the same place for the same reason keeps its number.
+        out.push(match left.iter().position(|x| (&x.1.place, x.1.trigger) == (&b.place, b.trigger)) {
+            Some(i) => Command::ChangeBreakpoint(left.remove(i).0, b.clone()),
+            None => Command::AddBreakpoint(b.clone()),
+        });
+    }
+    out.extend(left.into_iter().map(|x| Command::RemoveBreakpoint(x.0)));
+    out
+}
+
 /// The breakpoint that `b` would replace, with its number for people.
 pub(super) fn would_replace(app: &App, b: &Breakpoint) -> Option<(u32, Breakpoint)> {
     let set = Set::of(app);
@@ -903,6 +926,7 @@ fn stands(p: &Project, t: &Touched, back: bool) -> bool {
             p.loose.iter().find(|l| (l.rva, l.exact, l.kind) == (said.rva, said.exact, said.kind)).map_or("", |l| &l.text) == said.text
         }
         Touched::Kept(a, b) => p.kept.contains(now(a, b, back)),
+        Touched::Saved(a, b) => p.breakpoints.contains(now(a, b, back)),
         // Those are not in the project.
         Touched::Point(..) => true,
     }
@@ -939,6 +963,10 @@ fn touch(p: &mut Project, t: &Touched, back: bool) {
         Touched::Kept(a, b) => {
             let (from, to) = ends(a, b, back);
             p.kept.iter_mut().filter(|k| **k == from).for_each(|k| k.clone_from(&to));
+        }
+        Touched::Saved(a, b) => {
+            let (from, to) = ends(a, b, back);
+            p.breakpoints.iter_mut().filter(|x| **x == from).for_each(|x| x.clone_from(&to));
         }
         Touched::Point(..) => {}
     }
@@ -1021,14 +1049,15 @@ impl App {
         if self.debug.joining.is_none() {
             let ctx = ctx.clone();
             self.debug.refused = None;
-            self.debug.joining = Some(Session::attach(pid, self.lowered(self.debug.breakpoints.clone()), move || ctx.request_repaint()));
+            let given = self.debug.breakpoints.clone();
+            self.debug.joining = Some((Session::attach(pid, self.lowered(given.clone()), move || ctx.request_repaint()), given));
         }
         true
     }
 
     /// Whether the debugger is there by now. If it cannot attach, the program is looked at as before.
     fn join(&mut self, ctx: &Context) {
-        let Some(view) = self.debug.joining.as_ref().map(Session::view) else { return };
+        let Some(view) = self.debug.joining.as_ref().map(|j| j.0.view()) else { return };
         match &view.status {
             Status::Starting => {}
             Status::Failed(why) => {
@@ -1043,7 +1072,10 @@ impl App {
                 self.flush_writes();
                 self.forget_run();
                 (self.program.joined, self.program.changed) = (true, (false, false));
-                self.debug.session = self.debug.joining.take();
+                let Some((session, given)) = self.debug.joining.take() else { return };
+                let late: Vec<_> = since(&given, &self.debug.breakpoints).into_iter().map(|c| self.meant(c)).collect();
+                self.debug.session = Some(session);
+                late.into_iter().for_each(|c| self.pass_on(c));
                 self.debug.state.stand_in = None;
                 self.debug.state.origin = Some(Origin::Attach(view.pid));
                 self.debug.told.moment = None;
@@ -1130,12 +1162,17 @@ impl App {
         if matches!(c, Command::Stop) {
             self.debug.state.ended = self.debug.view().map(|v| v.pid);
         }
-        let c = match c {
+        let c = self.meant(c);
+        self.pass_on(c);
+    }
+
+    /// A command as the engine takes it.
+    fn meant(&self, c: Command) -> Command {
+        match c {
             Command::AddBreakpoint(b) => Command::AddBreakpoint(self.lowered(vec![b]).remove(0)),
             Command::ChangeBreakpoint(id, b) => Command::ChangeBreakpoint(id, self.lowered(vec![b]).remove(0)),
             c => c,
-        };
-        self.pass_on(c);
+        }
     }
 
     fn pass_on(&mut self, c: Command) {
@@ -1405,6 +1442,11 @@ impl App {
         }
     }
 
+    /// Whether the file is open, by itself and not only as one of the program.
+    pub(super) fn has_open(&self, path: &Path) -> bool {
+        self.docs.iter().any(|d| d.buffer.path.as_ref().is_some_and(|p| same_path(p, path)))
+    }
+
     /// What is kept with a file, whether it is open or not.
     pub(super) fn project_of(&self, path: &Path) -> Option<&Project> {
         let open = self.docs.iter().find(|d| d.buffer.path.as_ref().is_some_and(|p| same_path(p, path))).map(|d| &d.project);
@@ -1424,19 +1466,30 @@ impl App {
     /// Change classes and objects. Every view sees it at once, names and types are put together after a pause.
     /// With `back` it is undone. `false`: something is not as it was before by now, and nothing is changed.
     pub(super) fn edit_classes(&mut self, ctx: &Context, touched: &[(Home, Touched)], back: bool) -> bool {
-        let point = |app: &App, b: &Breakpoint| Set::of(app).by.into_values().flatten().find(|(_, x)| Breakpoint { lowered: b.lowered.clone(), ..x.clone() } == *b).map(|x| x.0);
+        let point = |app: &App, b: &Breakpoint| Set::of(app).by.into_values().flatten().find(|(_, x)| Breakpoint { lowered: b.lowered.clone(), ..x.clone() } == *b);
+        // What was kept with a file is in the list that counts once that is open.
+        let counts = |app: &App, home: &Home, t: &Touched| !matches!((t, home), (Touched::Saved(..), Home::File(path)) if !app.has_open(path));
         let as_before = |(home, t): &(Home, Touched)| match t {
-            Touched::Point(was, is) => point(self, if back { is } else { was }).is_some(),
+            Touched::Point(was, is) | Touched::Saved(was, is) if counts(self, home, t) => point(self, if back { is } else { was }).is_some(),
             t => self.project_at(home).is_some_and(|p| stands(&p, t, back)),
         };
         if !touched.iter().all(as_before) {
             return false;
         }
         for (home, t) in touched {
-            if let Touched::Point(was, is) = t {
+            if let Touched::Point(was, is) | Touched::Saved(was, is) = t
+                && counts(self, home, t)
+            {
                 let (from, to) = if back { (is, was) } else { (was, is) };
-                if let Some(n) = point(self, from) {
-                    exchange(self, n, to.clone());
+                if let Some((n, now)) = point(self, from) {
+                    // Another name moves nothing, so the engine goes on with what it has. The types are put together
+                    // under it only after a pause, and read with the old ones it would stop at every hit until then.
+                    let b = Breakpoint { lowered: now.lowered, ..to.clone() };
+                    if self.debug.debugged() {
+                        self.pass_on(Command::ChangeBreakpoint(n as u32, b));
+                    } else {
+                        exchange(self, n, b);
+                    }
                 }
                 continue;
             }
@@ -1497,6 +1550,21 @@ mod tests {
     use super::*;
     use crate::{core::buffer::Buffer, dbg::{Spot, Writer}, re::{image::{Arch, Image}, seen::Build}};
     use std::sync::Arc;
+
+    /// What was done to the breakpoints while the debugger was on its way is made up for, and no more than that.
+    #[test]
+    fn what_was_done_since_a_session_was_given_its_breakpoints() {
+        let at = |rva, condition: &str| Breakpoint { condition: condition.into(), ..Breakpoint::at(Place::Module("a.exe".into(), rva)) };
+        let given = [at(1, "x"), at(2, ""), at(2, ""), at(3, "")];
+        let done = |given: &[Breakpoint], now: &[Breakpoint]| since(given, now).iter().map(|c| format!("{c:?}")).collect::<Vec<_>>();
+        let said = |all: &[Command]| all.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>();
+        assert!(done(&given, &given).is_empty());
+        assert!(done(&given, &[at(3, ""), at(2, ""), at(1, "x"), at(2, "")]).is_empty(), "their order says nothing");
+        let now = [at(1, "y"), at(2, ""), at(4, "")];
+        let wanted = [Command::ChangeBreakpoint(1, at(1, "y")), Command::AddBreakpoint(at(4, "")), Command::RemoveBreakpoint(3), Command::RemoveBreakpoint(4)];
+        assert_eq!(done(&given, &now), said(&wanted));
+        assert_eq!(done(&[], &now[..1]), said(&[Command::AddBreakpoint(at(1, "y"))]));
+    }
 
     /// An access through a register whose type is known goes to a field of it.
     #[test]

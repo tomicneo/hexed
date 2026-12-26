@@ -65,12 +65,14 @@ pub enum Touched {
     Kept(String, String),
     /// In the list that counts, which is that of the program while one runs.
     Point(Breakpoint, Breakpoint),
+    /// Kept with a file that is not open. Once it is, it is one of the list that counts.
+    Saved(Breakpoint, Breakpoint),
 }
 
 impl Touched {
     /// Whether names and types have to be put together again for it.
     pub(in crate::ui) fn described(&self) -> bool {
-        !matches!(self, Touched::Object(..) | Touched::Kept(..) | Touched::Point(..))
+        !matches!(self, Touched::Object(..) | Touched::Kept(..) | Touched::Point(..) | Touched::Saved(..))
     }
 }
 
@@ -588,6 +590,13 @@ fn whole(app: &App, doc: u64, act: &Act, m: &Made) -> Result<Planned, Refusal> {
         Act::RenameClass { old, new } if old != new.trim() => {
             for (at, p) in everywhere(app, d, &home, old) {
                 touched.extend(renamed(&p, old, new.trim()).into_iter().map(|t| (at.clone(), t)));
+                // Those of a file that is open are in the list that counts, and are kept from there.
+                if matches!(&at, Home::File(path) if !app.has_open(path)) {
+                    touched.extend(p.breakpoints.iter().filter_map(|b| {
+                        let now = in_point(b, old, new.trim());
+                        (now != *b).then(|| (at.clone(), Touched::Saved(b.clone(), now)))
+                    }));
+                }
             }
             touched.extend(points(app, d).into_iter().filter_map(|b| {
                 let now = in_point(&b, old, new.trim());
@@ -892,7 +901,10 @@ fn left(app: &App, all: &[(Home, Touched)], redo: bool) -> Vec<(Home, Touched)> 
                 let p = app.project_at(home)?;
                 p.kept.contains(if redo { was } else { is }).then(|| t.clone())?
             }
-            Touched::Point(was, is) => {
+            Touched::Saved(was, is) if !matches!(home, Home::File(path) if app.has_open(path)) => {
+                app.project_at(home)?.breakpoints.contains(if redo { was } else { is }).then(|| t.clone())?
+            }
+            Touched::Point(was, is) | Touched::Saved(was, is) => {
                 // While the program has not answered yet the old one is still there. That one is not gone.
                 let there = |b: &Breakpoint| session::would_replace(app, b).is_some();
                 (there(was) || there(is)).then(|| t.clone())?
@@ -903,6 +915,32 @@ fn left(app: &App, all: &[(Home, Touched)], redo: bool) -> Vec<(Home, Touched)> 
     };
     // Where the text itself is gone nothing is left out, and that is what is said.
     if all.iter().any(|(h, _)| app.project_at(h).is_none()) { all.to_vec() } else { all.iter().filter_map(fits).collect() }
+}
+
+/// Where a step was, unless that is what the user has in front: nothing on the screen tells of it then.
+fn elsewhere(app: &App, step: &Step) -> Option<String> {
+    let doc = |id: u64| app.docs.iter().find(|d| d.id == id);
+    // One file may be there by itself and as that of the program.
+    let one = |h: &Home| match h {
+        Home::File(path) => app.docs.iter().find(|d| d.buffer.path.as_ref().is_some_and(|p| session::same_path(p, path))).map_or_else(|| h.clone(), |d| Home::Doc(d.id)),
+        h => h.clone(),
+    };
+    let name = |h: &Home| match h {
+        Home::Doc(id) | Home::Own(id) => doc(*id).map_or("another file".into(), |d| d.name.clone()),
+        Home::File(path) => path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
+    };
+    let here = subject(app);
+    match step {
+        Step::Said(all) => {
+            let front = here.and_then(|id| home(app, id)).map(|h| one(&h));
+            let own = here.map(Home::Own);
+            let other = |h: &Home| Some(h) != front.as_ref() && Some(h) != own.as_ref();
+            let first = one(&all.first()?.0);
+            all.iter().all(|(h, _)| other(&one(h))).then(|| format!("the classes of {}", name(&first)))
+        }
+        Step::Bytes { .. } => (here != app.debug.memory_doc).then(|| "a value in the program".into()),
+        Step::File { doc: id, .. } => (here != Some(*id)).then(|| format!("a value in {}", name(&Home::Doc(*id)))),
+    }
 }
 
 /// Undo the last step, or do the one again that was undone last.
@@ -934,6 +972,7 @@ fn turn(app: &mut App, ctx: &Context, redo: bool) {
             }
             Step::File { doc, generation } => value::file(app, ctx, *doc, *generation, redo),
         };
+        let far = done.is_ok().then(|| elsewhere(app, &step)).flatten();
         let h = &mut app.classes.history;
         match &done {
             Err(No::Lost(_)) => {}
@@ -943,6 +982,9 @@ fn turn(app: &mut App, ctx: &Context, redo: bool) {
         }
         if let Err(No::Lost(why) | No::Wait(why)) = done {
             app.say(ctx, why, true);
+        }
+        if let Some(what) = far {
+            app.say(ctx, format!("{} {what}", if redo { "Changed again:" } else { "Taken back:" }), false);
         }
         return;
     }

@@ -344,6 +344,45 @@ fn from_looking_to_debugging_nothing_is_lost() {
     });
 }
 
+/// Between the wish to debug a program that is looked at and the debugger being there the user goes on, and so do
+/// the breakpoints.
+#[test]
+fn breakpoints_changed_while_the_debugger_comes_are_kept() {
+    each(|f, _| {
+        let mut child = undebugged(f, "");
+        let pid = child.0.id();
+        let mut h = window::blank([1100.0, 860.0]);
+        h.state_mut().add(Buffer::open(&f.path).unwrap());
+        window::settle(&mut h, 10);
+        let point = |by, condition: &str| Breakpoint { condition: condition.into(), ..Breakpoint::at(f.plus("marker", by)) };
+        h.state_mut().debug.breakpoints = vec![point(0, "1 == 1"), point(1, "")];
+        let ctx = h.ctx.clone();
+        fn until(h: &mut H, what: &str, done: impl Fn(&App) -> bool) {
+            let start = Instant::now();
+            while !done(h.state()) || h.state().busy() {
+                assert!(start.elapsed() < Duration::from_secs(20), "never happened: {what}\n{:?} {:?}", h.state().debug.view().map(|v| v.status.clone()), h.state().messages());
+                std::thread::sleep(Duration::from_millis(5));
+                h.step();
+            }
+        }
+        h.state_mut().act(&ctx, Action::LookAt(pid));
+        until(&mut h, "it is looked at", |a| a.debug.looks() && a.debug.memory_doc.is_some());
+        h.state_mut().act(&ctx, Action::Attach(pid));
+        assert!(h.state().debug.looks(), "the debugger is not there yet");
+        h.state_mut().debug.breakpoints = vec![point(0, "2 == 2"), point(2, "3 == 3")];
+        until(&mut h, "it is debugged", |a| a.debug.view().is_some_and(|v| v.stopped() && !v.looks));
+        let wanted = [(f.plus("marker", 0), "2 == 2".to_string()), (f.plus("marker", 2), "3 == 3".to_string())];
+        let of = |b: &Breakpoint| (b.place.clone(), b.condition.clone());
+        until(&mut h, "it has those of now", |a| a.debug.view().unwrap().breakpoints.iter().filter(|b| !b.spec.quiet).map(|b| of(&b.spec)).eq(wanted.iter().cloned()));
+        (0..10).for_each(|_| h.step());
+        assert_eq!(h.state().debug.breakpoints.iter().map(of).collect::<Vec<_>>(), wanted);
+        h.state_mut().run(&ctx, Cmd::DebugDetach);
+        until(&mut h, "it is let go", |a| a.debug.view().is_none_or(|v| !v.alive()));
+        assert_eq!(h.state().debug.breakpoints.iter().map(of).collect::<Vec<_>>(), wanted);
+        assert!(child.0.try_wait().unwrap().is_none());
+    });
+}
+
 /// The class editor over a real program that knows nothing of it, with the keys of a user.
 #[test]
 fn classes_are_laid_over_a_program_that_runs() {

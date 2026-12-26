@@ -254,13 +254,22 @@ fn asks(b: &Breakpoint) -> bool {
     say::shown(&b.condition).1 || say::log_shown(&b.log).1
 }
 
-/// The words of a program mean more once a PDB is open or types are read, so the engine gets the
-/// questions of breakpoints again. Those of a library are the first that are understood late.
+/// Whether a type is spoken of, whose fields may be elsewhere by now.
+fn of_types(app: &App, b: &Breakpoint) -> bool {
+    let path = if let Place::Path(p) = &b.place { p.as_str() } else { "" };
+    let mut words = [path, &b.condition, &b.log].into_iter().flat_map(|t| t.split(|c: char| !c.is_alphanumeric() && c != '_')).filter(|w| !w.is_empty());
+    words.any(|w| app.docs.iter().any(|d| d.know.types.get(w).is_some()))
+}
+
+/// The words of a program mean more once a PDB is open or types are read, and something else once a type is
+/// changed, so the engine gets the questions of breakpoints again. Those of a library are the first that are
+/// understood late.
 fn ask_again(app: &mut App) {
     let now: Vec<_> = app.docs.iter().map(|d| (d.id, d.lines.version, d.revision)).collect();
     let Some(view) = app.debug.view().filter(|v| v.debugged() && app.source.checks.asked != now) else { return };
     let mut late = false;
-    for b in view.breakpoints.iter().filter(|b| asks(&b.spec)) {
+    let of_words: Vec<_> = view.breakpoints.iter().filter(|b| asks(&b.spec) || of_types(app, &b.spec)).collect();
+    for b in of_words {
         if let Place::Module(m, _) = &b.spec.place && app.docs.iter().any(|d| d.lines.opening(m)) {
             late = true;
             continue;

@@ -1089,7 +1089,7 @@ fn said_of(app: &App, t: &Touched) -> Option<(&'static str, String, String)> {
         Touched::Proto(f, a, b) => ("Functions", format!("0x{f:X}: {a}"), format!("0x{f:X}: {b}")),
         Touched::Loose(a, b) => ("Marks", a.text.replace('\n', " "), b.text.replace('\n', " ")),
         Touched::Kept(a, b) => ("Watched", a.clone(), b.clone()),
-        Touched::Point(a, b) => ("Stops", point(a), point(b)),
+        Touched::Point(a, b) | Touched::Saved(a, b) => ("Stops", point(a), point(b)),
     })
 }
 
