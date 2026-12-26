@@ -1,6 +1,7 @@
 //! The listing as boxes that lead into each other: how it is reached, moved in and what its rows do.
 mod window;
 use hexed::re::graph::{Graph, Way};
+use hexed::ui::panes::{Do, Preset};
 use window::*;
 
 /// This test binary with the code in the middle, at a function with a choice and a loop that has as
@@ -18,7 +19,7 @@ fn at_function(of: std::ops::Range<usize>) -> (H, Graph) {
         .filter_map(|k| Graph::read(d.buffer.view(), d.image.as_ref(), d.mode(), text.start + (text.end - text.start) / 4000 * k).ok())
         .find(|g| of.contains(&g.blocks.len()) && g.blocks[0].insns.len() > 4 && g.blocks[0].out.len() == 2 && g.blocks.iter().enumerate().any(|(n, b)| b.out.iter().any(|o| o.0 <= n && o.1 != Way::Case)))
         .expect("a function with a loop");
-    h.state_mut().run(&egui::Context::default(), Cmd::CodeInMiddle);
+    h.state_mut().act(&egui::Context::default(), Action::Panes(Do::Apply(Preset::Code)));
     settle(&mut h, 40);
     let first = g.blocks[g.first].insns[0].offset;
     go(&mut h, first..first + 1);

@@ -16,6 +16,7 @@ use hexed::{
         anim,
         debug::StandIn,
         moments::{self, Moment},
+        panes::{Do, Preset},
         themes::{ALL, skin::{self, Own}},
     },
 };
@@ -330,7 +331,7 @@ fn work() {
         bring(&mut h, Panel::Structure);
         let mut h = working(h, "kernel32.dll", 0x4000);
         shot(&mut h, &format!("work{tail}"));
-        run(&mut h, Cmd::CodeInMiddle);
+        act(&mut h, Action::Panes(Do::Apply(Preset::Code)));
         h.run_steps(200);
         shot(&mut h, &format!("listing{tail}"));
         let mut h = lit([1280.0, 800.0], 1.0);

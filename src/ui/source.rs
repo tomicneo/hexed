@@ -139,8 +139,13 @@ pub fn lit(doc: &Doc, va: u64) -> bool {
 }
 
 /// The files that the document was built from, for the palette.
-pub fn files(doc: &Doc) -> &[String] {
+pub fn files(doc: &Doc) -> &Arc<Vec<String>> {
     &doc.lines.files
+}
+
+/// The name of such a file without its folder.
+pub fn name_of(file: &str) -> &str {
+    file.rsplit(['/', '\\']).next().unwrap_or(file)
 }
 
 /// What a variable is at a place, as an expression for `Ask`, such as `dword [rsp+38]`. Of something

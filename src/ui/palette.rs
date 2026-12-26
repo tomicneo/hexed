@@ -1,4 +1,11 @@
-//! Command palette, go-to, symbol search, type search and questions in one overlay.
+//! "Find anything": commands and names, go-to, symbol search, type search and questions in one overlay.
+//!
+//! What is typed without a prefix is looked for among the commands at once, and among symbols, types, source files
+//! and strings away from the frame, see `names`. How good a match is decides what comes first: commands with a word
+//! that begins with the text, then names that are equal to it or begin with it, then all others. Nothing that is on
+//! screen makes way for what is found later, and Enter waits for the names where they could come first.
+mod names;
+
 use super::{
     anim,
     commands::{self, Cmd},
@@ -22,6 +29,7 @@ use crate::{
     core::{
         ask::{Ask, Mistake, Value},
         expr,
+        jobs::{self, Job},
     },
     dbg::{Breakpoint, Command, Place, Then, Trigger, moment::{self, When}},
     re::{
@@ -37,12 +45,13 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat, TextWrapping},
     vec2,
 };
+use names::{Found, Leads, Name};
 use rayon::prelude::*;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mode {
-    /// Commands by name.
+    /// Commands and all that has a name.
     #[default]
     Commands,
     /// Address expression with a live preview. Typing `:` first also selects this.
@@ -81,12 +90,54 @@ const TYPE_ROW: f32 = 46.0;
 const MAX_ROWS: usize = 10;
 const MAX_SHOWN: usize = 500;
 const RECENT: usize = 5;
-/// Where a line of the list only says what follows.
-const AT_THIS_STOP: usize = usize::MAX;
-const EVERYTHING: usize = usize::MAX - 1;
+/// So good is a command with a word that begins with the text.
+const WORD: i32 = 1200;
+/// How long the lines of the text before may stand, in seconds, while names are looked for.
+const PATIENCE: f64 = 0.1;
+/// What the first character of a text asks for, for the list of shortcuts.
+pub const PREFIXES: &[(&str, &str)] = &[("Go to a place", ":"), ("Symbols", "@"), ("Types", "#"), ("Work something out", "="), ("Source files", "/")];
+const LOOKING: &str = "Looking through the names…";
+const NOTHING: &str = "Nothing is called that";
+const IN_BYTES: &str = "In the bytes";
+const READING: &str = "Reading strings…";
 
-/// Index into the source list and the characters that matched.
-type Hit = (usize, Vec<usize>);
+/// A line of the list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum At {
+    /// Of the source list, by its index.
+    Nth(usize),
+    /// Of what `Names` has, by its index.
+    Name(usize),
+    /// Only says what follows, and cannot be chosen.
+    Title(&'static str),
+}
+
+/// The line and the characters that matched.
+type Hit = (At, Vec<usize>);
+/// How good a line of the source list is, its index, and the characters that matched.
+type Rated = (i32, (usize, Vec<usize>));
+
+/// What is looked for by name besides the commands.
+#[derive(Default)]
+struct Names {
+    /// The text, the document and its revision, and since when they are looked for.
+    of: Option<(String, u64, u64)>,
+    since: f64,
+    job: Option<Job<Found>>,
+    found: Option<Found>,
+    /// The strings, where they were not read yet at first.
+    rest: Option<Job<names::Part>>,
+    waits: bool,
+    /// The lines made of all that.
+    lines: Vec<Name>,
+}
+
+/// What was pressed while the list was still that of the text before.
+#[derive(Default)]
+struct Later {
+    down: isize,
+    enter: bool,
+}
 
 #[derive(Default)]
 pub struct Palette {
@@ -114,7 +165,13 @@ pub struct Palette {
     hits: Vec<Hit>,
     total: usize,
     /// What `hits` was computed for.
-    hits_for: Option<(Mode, String, u64, usize, u64)>,
+    hits_for: Option<Sought>,
+    /// The same for commands without the names, which are still looked for.
+    partly_for: Option<Sought>,
+    names: Names,
+    later: Later,
+    /// What the user went to with the arrows or the pointer. It stays chosen whatever else changes.
+    chosen: Option<String>,
     /// Guesses for the cursor when the palette opened, best first.
     guesses: Vec<Mark>,
     just_opened: bool,
@@ -127,6 +184,8 @@ pub struct Palette {
 
 /// Text as it would be kept, document, its revision, and the stop.
 type Asked = (String, u64, u64, Option<(When, u64)>);
+/// What lines are for: mode, text, document, how many there are to choose from, and the revision.
+type Sought = (Mode, String, u64, usize, u64);
 
 /// Select a part of what is typed, or put the caret somewhere.
 fn select(ctx: &Context, range: egui::text::CCursorRange) {
@@ -341,7 +400,8 @@ impl Palette {
     /// Shows the theme that is selected, once it has been for a moment. Nothing is left of it when the
     /// palette is closed.
     fn try_on(&mut self, ctx: &Context) {
-        let Some((key, _)) = self.hits.get(self.selected).and_then(|h| self.themes.get(h.0)) else { return };
+        let Some(&(At::Nth(n), _)) = self.hits.get(self.selected) else { return };
+        let Some((key, _)) = self.themes.get(n) else { return };
         let now = ctx.input(|i| i.time);
         if self.trying.0 != *key {
             self.trying = (key.clone(), now);
@@ -386,11 +446,25 @@ impl Palette {
     }
 
     fn reset(&mut self) {
-        self.selected = 0;
-        self.scroll_to = true;
-        self.hits_for = None;
+        self.anew();
+        (self.hits_for, self.partly_for, self.names) = (None, None, Names::default());
         // By the next time `+10` may count from elsewhere.
         self.read = None;
+    }
+
+    /// Another text begins at the top.
+    fn anew(&mut self) {
+        (self.selected, self.scroll_to, self.chosen, self.later) = (0, true, None, Later::default());
+    }
+
+    /// Whether what is typed may be in a string, so that they should be read.
+    pub fn wants_strings(&self) -> bool {
+        self.open && self.mode == Mode::Commands && !self.query.trim().is_empty()
+    }
+
+    /// Whether names are still being looked for.
+    pub fn busy(&self) -> bool {
+        self.open && (self.names.job.is_some() || self.names.rest.is_some())
     }
 
     fn set_mode(&mut self, mode: Mode) {
@@ -428,7 +502,13 @@ impl Palette {
                 defs = self.rows(doc, look);
             }
         }
-        self.search(&defs, doc);
+        self.search(ctx, &defs, doc, look);
+        let mode = self.mode;
+        self.catch_up(ctx, &defs, doc, actions);
+        if self.mode != mode {
+            defs = self.rows(doc, look);
+            self.search(ctx, &defs, doc, look);
+        }
 
         let screen = ctx.content_rect();
         let width = WIDTH.min(screen.width() - 32.0);
@@ -481,6 +561,8 @@ impl Palette {
 
     fn close(&mut self, ctx: &Context) {
         self.open = false;
+        // The lines stay while it fades out.
+        (self.names.job, self.names.rest) = (None, None);
         // With nothing focused, the app hands the keyboard back to the grid.
         ctx.memory_mut(|m| m.surrender_focus(Id::unique("palette-field")));
         ctx.request_repaint();
@@ -550,23 +632,67 @@ impl Palette {
             }
             return;
         }
-        let n = self.hits.len();
-        if n > 0 {
-            let before = self.selected;
-            let step = key(Key::ArrowDown) as isize - key(Key::ArrowUp) as isize;
-            let down = step >= 0;
-            let page = (key(Key::PageDown) as isize - key(Key::PageUp) as isize) * (MAX_ROWS as isize - 1);
-            if step != 0 {
-                self.selected = (self.selected as isize + step).rem_euclid(n as isize) as usize;
-            }
-            if page != 0 {
-                self.selected = (self.selected as isize + page).clamp(0, n as isize - 1) as usize;
-            }
-            self.pass_titles(down);
-            self.scroll_to |= self.selected != before;
+        let step = key(Key::ArrowDown) as isize - key(Key::ArrowUp) as isize;
+        let page = key(Key::PageDown) as isize - key(Key::PageUp) as isize;
+        let enter = key(Key::Enter) > 0;
+        if step == 0 && page == 0 && !enter {
+            return;
         }
-        if key(Key::Enter) > 0 && (n > 0 || self.mode == Mode::Ask) {
-            self.search(defs, doc);
+        // What was typed since the last frame counts for these keys.
+        self.search(ctx, defs, doc, look);
+        if self.hits_for.is_none() && (self.partly_for.is_none() || self.choices() == 0) {
+            if let Some(doc) = doc.filter(|_| enter && step == 0 && self.later.down == 0) {
+                // A command that no name can come before need not wait for them.
+                let lines = std::mem::take(&mut self.names.lines);
+                let sure = self.sure(defs, doc, look);
+                if sure.is_empty() {
+                    self.names.lines = lines;
+                } else {
+                    (self.hits, self.selected) = (sure, 0);
+                    self.choose(0, defs, Some(doc), actions);
+                    if !self.open {
+                        self.close(ctx);
+                    }
+                    return;
+                }
+            }
+            self.later.down += step;
+            self.later.enter |= enter;
+            return;
+        }
+        self.step(step, page, defs, doc);
+        if enter {
+            self.choose(self.selected, defs, doc, actions);
+            if !self.open {
+                self.close(ctx);
+            }
+        }
+    }
+
+    /// Go down so many lines, or up, and so many pages.
+    fn step(&mut self, by: isize, pages: isize, defs: &[Entry], doc: Option<&Doc>) {
+        let n = self.hits.len() as isize;
+        if n == 0 || by == 0 && pages == 0 {
+            return;
+        }
+        let before = self.selected;
+        self.selected = (self.selected as isize + by).rem_euclid(n) as usize;
+        if pages != 0 {
+            self.selected = (self.selected as isize + pages * (MAX_ROWS as isize - 1)).clamp(0, n - 1) as usize;
+        }
+        self.pass_titles(by >= 0);
+        self.scroll_to |= self.selected != before;
+        self.chosen = self.label(self.selected, defs, doc);
+    }
+
+    /// Does what was pressed before the lines were there, now that they are.
+    fn catch_up(&mut self, ctx: &Context, defs: &[Entry], doc: Option<&Doc>, actions: &mut Vec<Action>) {
+        if !self.open || self.hits_for.is_none() {
+            return;
+        }
+        let Later { down, enter } = std::mem::take(&mut self.later);
+        self.step(down, 0, defs, doc);
+        if enter {
             self.choose(self.selected, defs, doc, actions);
             if !self.open {
                 self.close(ctx);
@@ -577,13 +703,53 @@ impl Palette {
     /// Lines that only say what follows cannot be chosen.
     fn pass_titles(&mut self, down: bool) {
         let n = self.hits.len();
-        while self.hits.get(self.selected).is_some_and(|h| h.0 >= EVERYTHING) {
+        for _ in 0..n {
+            if !matches!(self.hits.get(self.selected), Some((At::Title(_), _))) {
+                break;
+            }
             self.selected = if down { (self.selected + 1) % n } else { (self.selected + n - 1) % n };
         }
     }
 
+    /// What a line is known by when the list is made anew.
+    fn label(&self, i: usize, defs: &[Entry], doc: Option<&Doc>) -> Option<String> {
+        match (self.hits.get(i)?.0, self.mode) {
+            (At::Title(_), _) => None,
+            (At::Name(n), _) => self.names.lines.get(n).map(|l| format!("{} {}", l.name, l.place)),
+            (At::Nth(n), Mode::Symbols) => doc.filter(|d| n < item_count(d)).and_then(|d| Some(item_name(d.image.as_ref()?, n).into())),
+            (At::Nth(n), Mode::Types) => offer(doc?, &self.guesses, &self.query, n).map(|o| o.name),
+            (At::Nth(n), _) => defs.get(n).map(|d| d.name.clone()),
+        }
+    }
+
+    /// After the list was made anew: what the user went to stays chosen, and otherwise the best is.
+    fn settle(&mut self, defs: &[Entry], doc: Option<&Doc>) {
+        let last = self.hits.len().saturating_sub(1);
+        let again = self.chosen.as_ref().and_then(|c| (0..self.hits.len()).find(|i| self.label(*i, defs, doc).as_ref() == Some(c)));
+        // The themes begin at the one that is on.
+        self.selected = again.unwrap_or(if self.mode == Mode::Commands { 0 } else { self.selected.min(last) });
+        self.pass_titles(true);
+    }
+
     fn choose(&mut self, i: usize, defs: &[Entry], doc: Option<&Doc>, actions: &mut Vec<Action>) {
-        let Some((n, _)) = self.hits.get(i) else { return };
+        let n = match self.hits.get(i) {
+            Some((At::Nth(n), _)) => n,
+            Some((At::Name(n), _)) => {
+                match self.names.lines.get(*n).map(|l| l.leads.clone()) {
+                    Some(Leads::To(a)) => {
+                        actions.push(a);
+                        self.open = false;
+                    }
+                    Some(Leads::On(mode, text)) => {
+                        self.set_mode(mode);
+                        (self.query, self.given) = (text, true);
+                    }
+                    Some(Leads::Nowhere) | None => {}
+                }
+                return;
+            }
+            Some((At::Title(_), _)) | None => return,
+        };
         match self.mode {
             Mode::Commands => {
                 let Some(d) = defs.get(*n) else { return };
@@ -623,20 +789,26 @@ impl Palette {
         self.open = false;
     }
 
-    fn search(&mut self, defs: &[Entry], doc: Option<&Doc>) {
+    fn search(&mut self, ctx: &Context, defs: &[Entry], doc: Option<&Doc>, look: &Look) {
+        if !self.open {
+            return;
+        }
         let count = match self.mode {
             Mode::Symbols => doc.map_or(0, item_count),
             Mode::Types => doc.map_or(0, |d| type_count(&d.know.types)),
             _ => defs.len(),
         };
         let key = (self.mode, self.query.clone(), doc.map_or(0, |d| d.id), count, doc.map_or(0, |d| d.revision));
+        if let Some(doc) = doc.filter(|_| self.mode == Mode::Commands && self.query.trim().chars().count() >= names::LEAST) {
+            return self.search_names(ctx, defs, doc, look, key);
+        }
         if self.hits_for.as_ref() == Some(&key) {
             return;
         }
         let q = if self.mode == Mode::Files { numbered(&self.query).0 } else { &self.query }.to_lowercase();
         let blank = q.trim().is_empty();
         let mut matched = None;
-        let mut found: Vec<(i32, Hit)> = match self.mode {
+        let mut found: Vec<Rated> = match self.mode {
             Mode::Goto | Mode::Prompt => vec![],
             Mode::Themes => defs.iter().enumerate().filter_map(|(i, d)| fuzzy(&q, &d.name).map(|(s, h)| (s, (i, h)))).collect(),
             Mode::Ask => (0..count).map(|i| (0, (i, vec![]))).collect(),
@@ -644,22 +816,7 @@ impl Palette {
                 Some(d) => self.types(d, &q, count),
                 None => vec![],
             },
-            Mode::Commands => {
-                // What fits here comes under a title of its own, below what was run last.
-                let score = |(i, d): (usize, &Entry)| {
-                    if blank && d.here {
-                        return None;
-                    }
-                    // The word for the very thing goes before a name that happens to have it somewhere.
-                    let word = q.trim();
-                    let lit = || d.name.to_lowercase().find(word).map_or(vec![], |at| (at..at + word.len()).collect());
-                    let meant = || (word.len() > 2 && d.also.iter().any(|a| a.starts_with(word))).then(|| (1300, lit()));
-                    let (s, h) = fuzzy(&q, &d.name).into_iter().chain(meant()).max_by_key(|f| f.0)?;
-                    let recent = self.recent.iter().position(|c| *c == d.name).map_or(0, |p| (RECENT - p) as i32);
-                    Some((if blank { recent * 1000 } else { s + recent * 20 }, (i, h)))
-                };
-                defs.iter().enumerate().filter_map(score).collect()
-            }
+            Mode::Commands => self.commands(&q, defs).into_iter().map(|c| c.1).collect(),
             Mode::Files => defs.iter().enumerate().filter_map(|(i, d)| fuzzy(&q, &d.name).map(|(s, h)| (if blank { 0 } else { s }, (i, h)))).collect(),
             // The empty query lists in file order, so there is no need to score anything.
             Mode::Symbols if blank => (0..count.min(MAX_SHOWN)).map(|i| (0, (i, vec![]))).collect(),
@@ -682,26 +839,177 @@ impl Palette {
         };
         // Only the best are shown, so only they need to be in order.
         best(&mut found, |(s, (i, _))| (-s, *i));
-        self.hits = found.into_iter().map(|f| f.1).collect();
+        self.hits = found.into_iter().map(|(_, (i, marks))| (At::Nth(i), marks)).collect();
         if self.mode == Mode::Commands && blank && defs.iter().any(|d| d.here) {
-            let recent = self.hits.iter().take_while(|h| self.recent.contains(&defs[h.0].name)).count();
-            let here = (0..defs.len()).filter(|i| defs[*i].here);
-            let titled: Vec<_> = [AT_THIS_STOP].into_iter().chain(here).chain([EVERYTHING]).map(|i| (i, vec![])).collect();
+            let recent = self.hits.iter().take_while(|h| matches!(h.0, At::Nth(i) if self.recent.contains(&defs[i].name))).count();
+            let here = (0..defs.len()).filter(|i| defs[*i].here).map(At::Nth);
+            let titled: Vec<_> = [At::Title("At this stop")].into_iter().chain(here).chain([At::Title("All commands")]).map(|i| (i, vec![])).collect();
             self.hits.splice(recent..recent, titled);
         }
-        self.selected = self.selected.min(self.hits.len().saturating_sub(1));
-        self.pass_titles(true);
-        self.hits_for = Some(key);
+        self.names = Names::default();
+        self.settle(defs, doc);
+        (self.hits_for, self.partly_for) = (Some(key), None);
     }
 
-    fn types(&self, doc: &Doc, q: &str, count: usize) -> Vec<(i32, Hit)> {
+    /// The commands that match, the best first, and whether each has a word that begins with the text.
+    fn commands(&self, q: &str, defs: &[Entry]) -> Vec<(bool, Rated)> {
+        let (word, blank) = (q.trim(), q.trim().is_empty());
+        let score = |(i, d): (usize, &Entry)| {
+            // What fits here comes under a title of its own, below what was run last.
+            if blank && d.here {
+                return None;
+            }
+            // The word for the very thing goes before a name that happens to have it somewhere. While only its
+            // beginning is there, a name that shows it is the better guess.
+            let lit = || d.name.to_lowercase().find(word).map_or(vec![], |at| (at..at + word.len()).collect());
+            let whole = |a: &&str| a.strip_prefix(word).map(|rest| !rest.starts_with(char::is_alphanumeric));
+            let meant = || d.also.iter().filter_map(whole).max().filter(|_| word.len() > 2).map(|whole| (if whole { 1300 } else { 1205 }, lit()));
+            let (s, h) = fuzzy(q, &d.name).into_iter().chain(meant()).max_by_key(|f| f.0)?;
+            let recent = self.recent.iter().position(|c| *c == d.name).map_or(0, |p| (RECENT - p) as i32);
+            Some((s >= WORD, (if blank { recent * 1000 } else { s + recent * 20 }, (i, h))))
+        };
+        let mut all: Vec<_> = defs.iter().enumerate().filter_map(score).collect();
+        all.sort_by_key(|(word, (s, (i, _)))| (!*word, -s, *i));
+        all
+    }
+
+    // ---- Names ----
+
+    fn search_names(&mut self, ctx: &Context, defs: &[Entry], doc: &Doc, look: &Look, key: Sought) {
+        if self.hits_for.as_ref() == Some(&key) {
+            return self.late_strings(ctx, doc);
+        }
+        let now = ctx.input(|i| i.time);
+        let of = (self.query.clone(), doc.id, doc.revision);
+        if self.names.of.as_ref() != Some(&of) {
+            // More may be known by now than when the same text was typed. What was found stays until then.
+            if self.names.of.as_ref().is_none_or(|o| (&o.0, o.1) != (&of.0, of.1)) {
+                (self.hits_for, self.partly_for) = (None, None);
+            }
+            let lines = std::mem::take(&mut self.names.lines);
+            self.names = Names { of: Some(of), since: now, job: Some(names::look(ctx, doc, self.query.to_lowercase())), lines, ..Default::default() };
+        }
+        match self.names.job.as_ref().map(Job::poll) {
+            Some(jobs::Poll::Pending) => {
+                let left = PATIENCE - (now - self.names.since);
+                if self.hits_for.is_some() {
+                    return;
+                }
+                if left > 0.0 {
+                    // So short a time is no reason for the list to shrink and grow again.
+                    return ctx.request_repaint_after_secs(left as f32);
+                }
+                if self.partly_for.as_ref() != Some(&key) {
+                    self.hits = self.sure(defs, doc, look);
+                    self.hits.push((At::Title(LOOKING), vec![]));
+                    self.total = self.choices();
+                    self.settle(defs, Some(doc));
+                    self.partly_for = Some(key);
+                }
+                return;
+            }
+            Some(jobs::Poll::Ready(found)) => (self.names.found, self.names.job) = (Some(found), None),
+            Some(jobs::Poll::Failed) => (self.names.found, self.names.job) = (Some(Found::default()), None),
+            None => {}
+        }
+        self.gather(defs, doc, look);
+        self.total = self.choices();
+        self.settle(defs, Some(doc));
+        (self.hits_for, self.partly_for) = (Some(key), None);
+    }
+
+    fn choices(&self) -> usize {
+        self.hits.iter().filter(|h| !matches!(h.0, At::Title(_))).count()
+    }
+
+    fn line(&mut self, name: Name) {
+        self.names.lines.push(name);
+        self.hits.push((At::Name(self.names.lines.len() - 1), vec![]));
+    }
+
+    fn part(&mut self, title: &'static str, all: Vec<Name>) {
+        self.hits.push((At::Title(title), vec![]));
+        all.into_iter().for_each(|n| self.line(n));
+    }
+
+    /// The lines that nothing can come before: commands with a word that begins with the text, and the place
+    /// that it is the address of.
+    fn sure(&mut self, defs: &[Entry], doc: &Doc, look: &Look) -> Vec<Hit> {
+        let words = self.commands(&self.query.to_lowercase(), defs).into_iter().filter(|c| c.0);
+        self.names.lines.clear();
+        let before = std::mem::replace(&mut self.hits, words.map(|(_, (_, (i, marks)))| (At::Nth(i), marks)).collect());
+        address(doc, look, &self.query).into_iter().for_each(|n| self.line(n));
+        std::mem::replace(&mut self.hits, before)
+    }
+
+    /// All lines, from what was found.
+    fn gather(&mut self, defs: &[Entry], doc: &Doc, look: &Look) {
+        let found = self.names.found.take().unwrap_or_default();
+        self.hits = self.sure(defs, doc, look);
+        let none = self.hits.is_empty();
+        let (first, other): (Vec<_>, Vec<_>) = names::parts(&found, doc, &self.query).into_iter().partition(|p| p.1);
+        let titled = !first.is_empty();
+        first.into_iter().for_each(|p| self.part(p.0, p.2));
+        let mut loose = self.commands(&self.query.to_lowercase(), defs).into_iter().filter(|c| !c.0).take(MAX_SHOWN).peekable();
+        if titled && loose.peek().is_some() {
+            self.hits.push((At::Title(if none { "Commands" } else { "More commands" }), vec![]));
+        }
+        self.hits.extend(loose.map(|(_, (_, (i, marks)))| (At::Nth(i), marks)));
+        other.into_iter().for_each(|p| self.part(p.0, p.2));
+        if self.hits.is_empty() {
+            let text = self.query.trim().to_string();
+            // Strings may still come.
+            self.part(if found.strings.is_some() { NOTHING } else { IN_BYTES }, vec![Name { name: "Search the bytes for this text".into(), icon: ph::MAGNIFYING_GLASS, leads: Leads::To(Action::FindText(text)), ..Default::default() }]);
+        }
+        if found.strings.is_none() {
+            self.names.waits = doc.strings.job.is_some() || doc.strings.read().is_some();
+            if self.names.waits {
+                self.hits.push((At::Title(READING), vec![]));
+            } else if doc.len() > 0 {
+                // Too many bytes to read them all only because somebody typed something.
+                let leads = Leads::To(Action::Strings(self.query.trim().into()));
+                self.part("Strings", vec![Name { name: "Look for it in Strings".into(), icon: ph::QUOTES, leads, ..Default::default() }]);
+            }
+        }
+        self.names.found = Some(found);
+    }
+
+    /// Strings that were not read yet come below everything else, so that nothing moves for them.
+    fn late_strings(&mut self, ctx: &Context, doc: &Doc) {
+        if !self.names.waits {
+            return;
+        }
+        let part = match self.names.rest.as_ref().map(Job::poll) {
+            None => {
+                self.names.rest = doc.strings.read().map(|all| names::look_in(ctx, all, self.query.to_lowercase()));
+                return;
+            }
+            Some(jobs::Poll::Pending) => return,
+            Some(jobs::Poll::Ready(p)) => p.below(),
+            Some(jobs::Poll::Failed) => names::Part::default(),
+        };
+        (self.names.rest, self.names.waits) = (None, false);
+        self.hits.pop_if(|h| h.0 == At::Title(READING));
+        let all = names::texts(&part, doc, &self.query);
+        if !all.is_empty() {
+            self.part("Strings", all);
+        } else if let Some(h) = self.hits.first_mut().filter(|h| h.0 == At::Title(IN_BYTES)) {
+            h.0 = At::Title(NOTHING);
+        }
+        self.total = self.choices();
+        if let Some(f) = &mut self.names.found {
+            f.strings = Some(part);
+        }
+    }
+
+    fn types(&self, doc: &Doc, q: &str, count: usize) -> Vec<Rated> {
         let types = &doc.know.types;
         let first = 1 + self.guesses.len();
         if q.trim().is_empty() {
             let own = (0..count.min(MAX_SHOWN)).filter(|&i| type_at(types, i).is_some_and(|(l, n)| !shadowed(types, l, &types.libs[l].defs[n].name)));
             return (1..first).chain(own.map(|i| i + first)).map(|i| (0, (i, vec![]))).collect();
         }
-        let mut found: Vec<(i32, Hit)> = (0..count)
+        let mut found: Vec<Rated> = (0..count)
             .into_par_iter()
             .filter_map(|i| {
                 let (l, n) = type_at(types, i)?;
@@ -725,6 +1033,7 @@ impl Palette {
     fn field(&mut self, ui: &mut Ui, doc: Option<&Doc>) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
         let (icon, hint) = match self.mode {
+            Mode::Commands if doc.is_some() => (ph::MAGNIFYING_GLASS, "Command, symbol, type, string or address"),
             Mode::Commands => (ph::MAGNIFYING_GLASS, "Run a command"),
             Mode::Themes => (ph::PALETTE, "Choose a theme"),
             Mode::Goto => (ph::ARROW_BEND_DOWN_RIGHT, "Address, symbol or expression"),
@@ -786,8 +1095,7 @@ impl Palette {
                     self.set_mode(Mode::Goto);
                 }
             }
-            self.selected = 0;
-            self.scroll_to = true;
+            self.anew();
             // Results follow on the next frame, computed for the new text.
             ui.ctx().request_repaint();
         }
@@ -795,7 +1103,10 @@ impl Palette {
 
     fn footer(&mut self, ui: &mut Ui, doc: Option<&Doc>, look: &Look) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
-        let chosen = || offer(doc?, &self.guesses, &self.query, self.hits.get(self.selected)?.0);
+        let chosen = || match self.hits.get(self.selected)?.0 {
+            At::Nth(n) => offer(doc?, &self.guesses, &self.query, n),
+            _ => None,
+        };
         let text: &str = match self.mode {
             Mode::Themes => "Enter keeps it, Escape goes back to the one before",
             _ if doc.is_none() => "Open a file to see every command",
@@ -882,32 +1193,31 @@ impl Palette {
                 let rect = line(i as f32 * tall);
                 ui.set_opacity(whole * anim::listed(ui.ctx(), rows_id, nth, shown));
                 let resp = ui.interact(rect, Id::unique(("palette-row", i)), Sense::click());
-                let title = self.hits[i].0 >= EVERYTHING;
+                let title = matches!(self.hits[i].0, At::Title(_));
                 if resp.hovered() && moved && !title {
                     self.selected = i;
+                    self.chosen = self.label(i, defs, doc);
                 }
                 if resp.clicked() && !title {
                     clicked = Some(i);
                 }
                 let on = i == self.selected;
-                let (idx, marks) = &self.hits[i];
-                if *idx >= EVERYTHING {
-                    let title = if *idx == AT_THIS_STOP { "At this stop" } else { "All commands" };
+                let (at, marks) = &self.hits[i];
+                if let At::Title(title) = at {
                     // Close to its rows, or to the field above if it is the first.
                     let y = if i == 0 { rect.center().y } else { rect.bottom() - 11.0 };
                     text_at(ui, pos2(rect.left() + 12.0, y), title, medium(11.0), FAINT(), rect.width());
-                    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, title));
+                    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, *title));
                     continue;
                 }
-                let label = match self.mode {
-                    Mode::Symbols => symbol_row(ui, rect, doc, *idx, marks, on),
-                    Mode::Types => match doc.and_then(|d| Some((d, offer(d, &self.guesses, &self.query, *idx)?))) {
-                        Some((d, o)) => type_row(ui, rect, d, &o, marks, on),
-                        None => String::new(),
-                    },
-                    Mode::Themes => theme_row(ui, rect, &self.themes[*idx].1, marks, on),
-                    _ => command_row(ui, rect, &defs[*idx], marks, on),
-                };
+                let label = match (*at, self.mode) {
+                    (At::Name(n), _) => self.names.lines.get(n).map(|l| name_row(ui, rect, l, on)),
+                    (At::Nth(n), Mode::Symbols) => doc.and_then(|d| names::symbol(d.image.as_ref()?, n, marks.clone())).map(|l| name_row(ui, rect, &l, on)),
+                    (At::Nth(n), Mode::Types) => doc.and_then(|d| Some((d, offer(d, &self.guesses, &self.query, n)?))).map(|(d, o)| type_row(ui, rect, d, &o, marks, on)),
+                    (At::Nth(n), Mode::Themes) => self.themes.get(n).map(|t| theme_row(ui, rect, &t.1, marks, on)),
+                    (At::Nth(n), _) => defs.get(n).map(|d| command_row(ui, rect, d, marks, on)),
+                    (At::Title(_), _) => None,
+                }.unwrap_or_default();
                 resp.widget_info(|| WidgetInfo::selected(Role::ListBoxOption, true, on, &label));
             }
         });
@@ -1143,6 +1453,18 @@ struct Reading {
     place: String,
 }
 
+/// The place that a text is the address of, where it looks like one. In several ways of reading it "Go to" lets
+/// one choose.
+fn address(doc: &Doc, look: &Look, text: &str) -> Option<Name> {
+    let q = text.trim();
+    let looks = q.starts_with(|c: char| c.is_ascii_digit()) || q.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("va:"));
+    let at = looks.then(|| evaluate(doc, look, q).ok()).flatten()?;
+    let ways = readings(doc, look, q).len();
+    let name = format!("Go to {}", if q.chars().all(|c| c.is_ascii_hexdigit()) { q.to_uppercase() } else { q.into() });
+    let (leads, kind) = if ways > 1 { (Leads::On(Mode::Goto, q.into()), format!("can be read in {ways} ways")) } else { (Leads::To(Action::Goto(at)), String::new()) };
+    Some(Name { name, icon: ph::ARROW_BEND_DOWN_RIGHT, kind, leads, ..Default::default() })
+}
+
 /// What a number by itself can mean, if that is more than one place with bytes. First what `evaluate` makes of it,
 /// so that Enter does what it always did. The listing draws only the end of an address, so a number may also be that.
 fn readings(doc: &Doc, look: &Look, query: &str) -> Vec<Reading> {
@@ -1209,8 +1531,8 @@ impl Entry {
     }
 }
 
-/// The table of commands, what can be done with panes, views without a command, saved layouts, places
-/// and files to go to, and what is worth doing at this stop.
+/// The table of commands, what can be done with panes, views without a command, saved layouts, places to go to,
+/// and what is worth doing at this stop.
 fn available(doc: Option<&Doc>, layouts: &[String], look: &Look, attached: bool) -> Vec<Entry> {
     let program = look.now.is_some();
     let listed = doc.is_some_and(|d| d.search.refs.as_ref().is_some_and(|r| r.1.iter().any(|x| x.code)));
@@ -1224,6 +1546,12 @@ fn available(doc: Option<&Doc>, layouts: &[String], look: &Look, attached: bool)
     };
     let table = commands::all().into_iter().filter(|d| (d.global || doc.is_some()) && makes_sense(d.cmd));
     let mut v: Vec<Entry> = table.map(|d| Entry { keys: d.keys(), also: d.also(), state: commands::possible(d.cmd, look, attached), ..Entry::new(commands::switch(d.cmd, look.learn.on, look.now.map(|v| &**v), doc.is_some_and(|d| d.live.is_some())).map_or(d.name, Into::into), d.icon, Action::Run(d.cmd)) }).collect();
+    // Whoever asks to see a panel does not want it to be put away because it is there.
+    for e in &mut v {
+        if let Action::Run(Cmd::Show(p)) = e.act {
+            e.act = Action::Reveal(p.into());
+        }
+    }
     if look.looks() {
         // The same key only stops looking here, and there is nothing else to let go of.
         v.retain(|e| !matches!(e.act, Action::Run(Cmd::DebugDetach)));
@@ -1243,7 +1571,6 @@ fn available(doc: Option<&Doc>, layouts: &[String], look: &Look, attached: bool)
     let state = |v: View| if v.kind() == panes::Kind::Debug { super::views::of_program(v, look.now.map(|n| &**n)) } else { Ok(()) };
     v.extend(views.map(|v| Entry { state: state(v), ..Entry::new(format!("Show {}", v.label().to_lowercase()), v.icon(), Action::Reveal(v)) }));
     v.extend(doc.map_or(&[][..], trail::landmarks).iter().map(|(name, at)| Entry::new(name, ph::ARROW_ELBOW_DOWN_RIGHT, Action::Goto(*at))));
-    v.extend(doc.map(files).unwrap_or_default());
     v.extend(layouts.iter().map(|n| Entry::new(format!("Layout: {n}"), ph::BOOKMARK_SIMPLE, Action::Layout(n.clone()))));
     v.extend(layouts.iter().map(|n| Entry::new(format!("Remove layout: {n}"), ph::TRASH, Action::Unsave(n.clone()))));
     if let Some(m) = look.moment.filter(|_| look.phase == super::look::Phase::Stopped) {
@@ -1260,7 +1587,7 @@ fn files(doc: &Doc) -> Vec<Entry> {
     let one = |f: &String| {
         let (folder, name) = f.rsplit_once(['/', '\\']).unwrap_or(("", f));
         // Many a project has several files of one name.
-        let keys = folder.rsplit(['/', '\\']).next().unwrap_or_default().into();
+        let keys = source::name_of(folder).into();
         Entry { keys, ..Entry::new(name, ph::FILE_CODE, Action::Line { file: f.clone(), line: 1 }) }
     };
     source::files(doc).iter().map(one).collect()
@@ -1593,19 +1920,27 @@ fn theme_row(ui: &Ui, rect: Rect, s: &Skin, marks: &[usize], on: bool) -> String
     s.name.clone()
 }
 
-fn symbol_row(ui: &Ui, rect: Rect, doc: Option<&Doc>, idx: usize, marks: &[usize], on: bool) -> String {
-    let Some(it) = doc.and_then(|d| item(d.image.as_ref()?, idx)) else { return String::new() };
+fn place(offset: Option<u64>) -> String {
+    offset.map_or("not in file".into(), |o| format!("{o:X}"))
+}
+
+fn name_row(ui: &Ui, rect: Rect, n: &Name, on: bool) -> String {
     let y = rect.center().y;
-    ui.painter().text(pos2(rect.left() + 12.0, y), Align2::LEFT_CENTER, it.icon, theme::icon(15.0), if on { LINK() } else { FAINT() });
-    let place = it.offset.map_or("not in file".into(), |o| format!("{o:X}"));
-    text_right(ui, pos2(rect.right() - 12.0, y), &place, mono(12.0), if on { DIM() } else { FAINT() });
-    let kind = if it.detail.is_empty() { it.kind } else { it.detail };
-    let g = galley(ui, kind, theme::ui(12.0), FAINT(), 130.0);
-    let kx = rect.right() - 96.0 - g.size().x;
-    ui.painter().galley(pos2(kx, y - g.size().y / 2.0), g, FAINT());
+    ui.painter().text(pos2(rect.left() + 12.0, y), Align2::LEFT_CENTER, n.icon, theme::icon(15.0), if on { LINK() } else { FAINT() });
+    let mut edge = rect.right() - 12.0;
+    if !n.place.is_empty() {
+        // Below each other, whatever the places are.
+        edge = (text_right(ui, pos2(edge, y), &n.place, mono(12.0), if on { DIM() } else { FAINT() }) - 12.0).min(rect.right() - 96.0);
+    }
+    if !n.kind.is_empty() {
+        let g = galley(ui, &n.kind, theme::ui(12.0), FAINT(), 130.0);
+        edge -= g.size().x;
+        ui.painter().galley(pos2(edge, y - g.size().y / 2.0), g, FAINT());
+        edge -= 12.0;
+    }
     let x = rect.left() + 40.0;
-    marked(ui, pos2(x, y), it.name, marks, mono(12.5), if on { TEXT() } else { mix(DIM(), TEXT(), 0.55) }, kx - x - 12.0);
-    it.name.to_string()
+    marked(ui, pos2(x, y), &n.name, &n.marks, if n.mono { mono(12.5) } else { theme::ui(13.5) }, if on { TEXT() } else { mix(DIM(), TEXT(), 0.55) }, edge - x);
+    n.name.clone()
 }
 
 /// Name, size and library, with the bytes read as this type below.
@@ -1675,5 +2010,19 @@ mod tests {
         let v = available(None, &["Mine".into()], &Look { now: Some(&now), ..Look::empty() }, false);
         let has = |name: &str| v.iter().any(|d| d.name == name);
         assert!(has("Show registers") && has("Layout: Mine") && !has("Show disassembly") && !has("Save"));
+    }
+
+    /// Two rows with the same name would leave open which of them is meant.
+    #[test]
+    fn nothing_is_offered_twice() {
+        let doc = Doc::new(1, crate::core::buffer::Buffer::from_vec(vec![0; 64]), 0.0);
+        let now = Arc::new(crate::dbg::View { status: crate::dbg::Status::Running, ..Default::default() });
+        for look in [Look::empty(), Look { now: Some(&now), ..Look::empty() }] {
+            let v = available(Some(&doc), &["Mine".into()], &look, false);
+            let mut names: Vec<_> = v.iter().map(|e| e.name.to_lowercase()).collect();
+            names.sort();
+            let twice: Vec<_> = names.windows(2).filter(|w| w[0] == w[1]).map(|w| &w[0]).collect();
+            assert!(twice.is_empty(), "{twice:?}");
+        }
     }
 }

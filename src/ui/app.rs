@@ -3,14 +3,15 @@ use super::{
     assistant, change, chrome, classes,
     commands::{self, By, Cmd},
     debug::{self, Debugger, Space},
-    dialogs::{Answer, Dialog},
+    dialogs::{self, Answer, Dialog},
     doc::{Action, Bookmark, Doc},
     dock, hexview, learn, moment, offers,
     palette::{self, Palette},
     panels,
-    panes::{self, Hold, Kind, Panes, Preset, View, zoom},
+    panes::{self, Hold, Kind, Panes, View, zoom},
     session::{self, Program},
     settings::{Names, Settings},
+    menus::{self, Item, Menu, Table},
     moments, shape_ui, source, stage, theme,
     themes::skin,
     trail, unpack,
@@ -25,9 +26,9 @@ use crate::{
         diff,
         export::Format,
         jobs::{self, Job, Token},
+        search::Mode,
     },
     re::{
-        disasm::Flow,
         image::Arch,
         links, patch, sig,
         smart::Suggestion,
@@ -53,6 +54,8 @@ enum Purpose {
     SaveBytes(Vec<u8>),
     Compare,
     Symbols(u64),
+    /// One more folder with PDBs.
+    SymbolFolder,
     /// A file that the PDB of this document names.
     Source(u64, String),
     /// Classes of ReClass.
@@ -219,7 +222,7 @@ impl App {
     /// Whether anything is still being computed or loaded in the background.
     pub fn busy(&self) -> bool {
         let working = |d: &Doc| d.working() || d.symbols.job.is_some() || d.live.as_ref().is_some_and(|l| l.learning());
-        self.debug.busy() || self.debug.learn.busy() || self.debug.unpack.job.is_some() || self.debug.unpack.opening.is_some() || source::busy(self) || self.classes.history.busy() || !self.opening.is_empty() || self.docs.iter().any(working) || self.compare.as_ref().is_some_and(|c| c.job.is_some())
+        self.debug.busy() || self.debug.learn.busy() || self.debug.unpack.job.is_some() || self.debug.unpack.opening.is_some() || source::busy(self) || self.classes.history.busy() || !self.opening.is_empty() || self.docs.iter().any(working) || self.palette.busy() || self.compare.as_ref().is_some_and(|c| c.job.is_some())
     }
 
     pub(super) fn take_id(&mut self) -> u64 {
@@ -244,7 +247,7 @@ impl App {
     fn toast(&mut self, ctx: &Context, text: String, error: bool, offer: Option<chrome::Offer>) {
         // Whoever says that the debugger is needed need not know how to get it.
         let looked = self.debug.view().filter(|v| text == commands::NEEDS && v.alive() && v.looks);
-        let offer = offer.or_else(|| looked.map(|v| chrome::Offer { label: "Attach", actions: vec![Action::Attach(v.pid)] }));
+        let offer = offer.or_else(|| looked.map(|v| chrome::Offer { label: "Debug it", actions: vec![Action::Attach(v.pid)] }));
         let at = ctx.input(|i| i.time);
         self.toasts.retain(|t| t.text != text);
         self.next_id += 1;
@@ -358,6 +361,12 @@ impl App {
                     d.learn(ctx);
                 }
             }
+            Purpose::SymbolFolder => {
+                if !self.settings.symbol_folders.contains(&path) {
+                    self.settings.symbol_folders.push(path);
+                    self.symbol_folders_changed(ctx);
+                }
+            }
             Purpose::SaveAs(id) => {
                 if let Some(i) = self.docs.iter().position(|d| d.id == id) {
                     self.save(ctx, i, Some(path));
@@ -378,6 +387,16 @@ impl App {
         self.pick(ctx, Purpose::Classes);
     }
 
+    /// What is open looks there as well from now on, at once if its PDB was not found yet.
+    fn symbol_folders_changed(&mut self, ctx: &Context) {
+        for d in &mut self.docs {
+            d.symbols_from.folders = self.settings.symbol_folders.clone();
+            if d.missing_pdb().is_some() && d.download.is_none() {
+                d.learn(ctx);
+            }
+        }
+    }
+
     fn pick(&mut self, ctx: &Context, purpose: Purpose) {
         if self.picker.is_some() {
             return;
@@ -389,7 +408,7 @@ impl App {
             Purpose::SaveBytes(_) => doc.map(|d| format!("{}_{:X}.bin", d.name.trim_end_matches(super::live::RUNNING), d.focus().start)),
             _ => None,
         };
-        let saving = name.is_some();
+        let (saving, folder) = (name.is_some(), matches!(purpose, Purpose::SymbolFolder));
         let (symbols, classes) = (matches!(purpose, Purpose::Symbols(_)), matches!(purpose, Purpose::Classes));
         let choose = move || {
             let mut d = rfd::FileDialog::new();
@@ -405,7 +424,7 @@ impl App {
             if let Some(n) = name {
                 d = d.set_file_name(n);
             }
-            if saving { d.save_file() } else { d.pick_file() }
+            if folder { d.pick_folder() } else if saving { d.save_file() } else { d.pick_file() }
         };
         // macOS insists on the main thread; elsewhere the window keeps animating.
         let job = if cfg!(target_os = "macos") {
@@ -668,11 +687,6 @@ impl App {
         let now = ctx.input(|i| i.time);
         match cmd {
             Cmd::Ask => self.palette.ask(String::new()),
-            Cmd::CodeInMiddle => {
-                self.arrange(|p, _| p.apply(Preset::Code.layout()));
-                // Whoever asks for code in the middle wants to work in it.
-                self.reveal(View::Disassembly);
-            }
             Cmd::Palette => {
                 self.arrange(|p, app| app.palette.layouts = p.saved().map(String::from).collect());
                 self.palette.attached = self.debug.state.attached();
@@ -788,16 +802,8 @@ impl App {
             Cmd::GotoSymbol => self.palette.show_mode(palette::Mode::Symbols),
             Cmd::InterpretAs => self.palette.show_mode(palette::Mode::Types),
             Cmd::Rename => {
-                if let Some(va) = self.hot_name() {
-                    return self.act(ctx, Action::AskName(va));
-                }
-                let d = &self.docs[self.active];
-                match d.va(d.focus().start) {
-                    // On a branch or call the target is what wants a name.
-                    Some(here) => {
-                        let va = d.insn_at(d.focus().start).filter(|i| matches!(i.flow, Flow::Jump | Flow::Cond | Flow::Call) && d.in_code()).and_then(|i| i.target).unwrap_or(here);
-                        self.act(ctx, Action::AskName(va));
-                    }
+                match self.subject() {
+                    Some(va) => self.act(ctx, Action::AskName(va)),
                     None => self.say(ctx, "Only addresses in an executable can be named. Add a bookmark instead", true),
                 }
             }
@@ -811,6 +817,11 @@ impl App {
                 self.pick(ctx, Purpose::Symbols(id));
             }
             Cmd::DownloadSymbols => match self.docs[self.active].missing_pdb() {
+                Some(_) if let Err(why) = sym::debug::usable(&self.settings.symbol_server) => {
+                    let offer = chrome::Offer { label: "Preferences", actions: vec![Action::Run(Cmd::Preferences)] };
+                    dialogs::turn_to(ctx, dialogs::Part::Programs);
+                    self.toast(ctx, why.into(), true, Some(offer));
+                }
                 Some(id) => self.dialog = Some(Dialog::ConfirmDownload { pdb: id.name.clone(), server: self.settings.symbol_server.clone() }),
                 None if matches!(self.docs[self.active].know.debug, DebugState::Loaded { .. }) => self.say(ctx, "The symbols for this file are already loaded", false),
                 None => self.say(ctx, "This file does not say which PDB it was built with", true),
@@ -840,8 +851,7 @@ impl App {
                 self.act(ctx, Action::Reveal(View::Search));
             }
             Cmd::Xrefs => {
-                let d = &self.docs[self.active];
-                match d.va(d.focus().start) {
+                match self.subject() {
                     Some(va) => self.act(ctx, Action::FindRefs(va)),
                     None => self.say(ctx, "This position has no virtual address to search for", true),
                 }
@@ -948,6 +958,26 @@ impl App {
                 }
             }
             Action::Ask(text) => self.palette.ask(text),
+            Action::SymbolFolders(None) => self.pick(ctx, Purpose::SymbolFolder),
+            Action::SymbolFolders(Some(i)) => {
+                if i < self.settings.symbol_folders.len() {
+                    self.settings.symbol_folders.remove(i);
+                    self.symbol_folders_changed(ctx);
+                }
+            }
+            Action::Strings(text) => {
+                if let Some(d) = self.doc_mut() {
+                    d.strings.filter = text;
+                    self.reveal(View::Strings);
+                }
+            }
+            Action::FindText(text) => {
+                if let Some(d) = self.doc_mut() {
+                    (d.search.mode, d.search.query, d.search.focus) = (Mode::Text, text, true);
+                    d.start_search(ctx);
+                    self.reveal(View::Search);
+                }
+            }
             Action::Launch(_) | Action::Attach(_) if source::hold_back(self, ctx, &action) => {}
             Action::Launch(l) => {
                 let ctx = ctx.clone();
@@ -1355,68 +1385,52 @@ fn on_doc(doc: &mut Doc, ctx: &Context, cmd: Cmd, now: f64) -> Option<(String, b
     None
 }
 
-/// `runs`: there is a program, which has another tab.
+/// The menu of the bytes. `runs`: there is a program, which has another tab.
 pub(super) fn context_menu(resp: &egui::Response, doc: &mut Doc, runs: bool, actions: &mut Vec<Action>) {
-    let code = doc.image.as_ref().and_then(|i| i.section_at(doc.view.cursor)).is_none_or(|s| s.exec) && doc.arch().0 != Arch::Other;
-    let selected = doc.view.selection(doc.len()).is_some();
     zoom::steady(&resp.ctx, || egui::Popup::context_menu(resp).show(|ui| {
-        ui.set_width(268.0);
-        ui.spacing_mut().item_spacing.y = 1.0;
-        let table = commands::all();
-        let mut item = |ui: &mut Ui, cmd: Cmd| {
-            let Some(d) = table.iter().find(|d| d.cmd == cmd) else { return };
-            let name = if cmd == Cmd::SamePlace { commands::same_place(doc.live.is_some()) } else { &d.name };
-            if menu_item(ui, d.icon, name, &d.keys()) {
-                actions.push(Action::Run(cmd));
+        let (t, at) = (Table::default(), doc.view.cursor);
+        let line = doc.va(at);
+        let code = doc.image.as_ref().and_then(|i| i.section_at(at)).is_none_or(|s| s.exec) && doc.arch().0 != Arch::Other;
+        let mut m = Menu::default();
+        m.top = vec![t.row(Cmd::Copy), menus::sub(ph::COPY_SIMPLE, "Copy as", Format::ALL.map(|f| t.row(Cmd::CopyAs(f))).into()), t.row(Cmd::Paste)];
+        // Where a pointer of the program leads is known only when it is asked for.
+        if runs || doc.follow_target().is_some() {
+            m.go.push(t.row(Cmd::Follow));
+        }
+        if let Some(line) = line {
+            let whom = doc.subject().unwrap_or(line);
+            let (refs, other) = t.references(doc, whom, line);
+            m.go.push(refs);
+            if code {
+                m.go.push(t.row(Cmd::Pseudocode));
             }
-        };
-        item(ui, Cmd::Copy);
-        submenu(ui, ph::COPY_SIMPLE, "Copy as", |ui| {
-            ui.set_width(230.0);
-            ui.spacing_mut().item_spacing.y = 1.0;
-            for f in Format::ALL {
-                item(ui, Cmd::CopyAs(f));
+            if runs {
+                m.go.push(t.named(Cmd::SamePlace, commands::same_place(doc.live.is_some())));
             }
-        });
-        item(ui, Cmd::Paste);
-        gap(ui);
-        for c in [Cmd::Follow, Cmd::Xrefs, Cmd::Bookmark] {
-            item(ui, c);
+            m.know.push(t.rename(doc, whom, line));
+            m.stop.push(t.breakpoint(doc.points.iter().any(|p| p.at == at && p.watch.is_none()), code));
+            m.more.extend(other);
         }
-        if runs && doc.va(doc.view.cursor).is_some() {
-            item(ui, Cmd::SamePlace);
-        }
-        item(ui, Cmd::Explain);
-        // The last two are about a program's memory.
-        for c in [Cmd::Definition, Cmd::CountFromHere, Cmd::TypeFromUse, Cmd::ClassHere, Cmd::WhereFrom, Cmd::ThisIsInput].into_iter().filter(|c| doc.live.is_some() || !matches!(c, Cmd::WhereFrom | Cmd::ThisIsInput)) {
-            item(ui, c);
-        }
-        if doc.va(doc.view.cursor).is_some() {
-            submenu(ui, ph::RECORD, "Breakpoint", |ui| {
-                ui.set_width(300.0);
-                ui.spacing_mut().item_spacing.y = 1.0;
-                for c in if code { &[Cmd::ToggleBreakpoint, Cmd::Condition, Cmd::LogHere][..] } else { &[Cmd::ToggleBreakpoint, Cmd::BreakOnWrite, Cmd::BreakOnUse] } {
-                    item(ui, *c);
-                }
-            });
-        }
-        gap(ui);
+        m.know.extend([Cmd::AddNote, Cmd::InterpretAs, Cmd::Bookmark, Cmd::ClassHere, Cmd::Explain].map(|c| t.row(c)));
+        m.change.push(t.row(Cmd::Transform));
         if code {
-            for c in [Cmd::Nop, Cmd::InvertBranch, Cmd::ForceBranch, Cmd::Signature] {
-                item(ui, c);
-            }
-            gap(ui);
+            m.change.push(t.row(Cmd::Nop));
         }
-        item(ui, Cmd::Transform);
-        item(ui, Cmd::Revert);
-        if selected {
-            item(ui, Cmd::SaveSelection);
+        if doc.buffer.dirty() {
+            m.change.push(t.row(Cmd::Revert));
         }
+        m.more.extend([Cmd::Definition, Cmd::CountFromHere, Cmd::TypeFromUse].map(|c| t.row(c)));
+        if doc.live.is_some() {
+            m.more.extend([Cmd::WhereFrom, Cmd::ThisIsInput].map(|c| t.row(c)));
+        }
+        m.more.push(Item::Line);
+        if code {
+            m.more.extend([Cmd::InvertBranch, Cmd::ForceBranch, Cmd::Signature].map(|c| t.row(c)));
+        }
+        if doc.view.selection(doc.len()).is_some() {
+            m.more.push(t.row(Cmd::SaveSelection));
+        }
+        m.show(ui, 270.0, actions);
     }));
 }
 
-fn gap(ui: &mut Ui) {
-    ui.add_space(3.0);
-    hline(ui);
-    ui.add_space(3.0);
-}

@@ -13,7 +13,7 @@ use service::{Say, Service};
 use std::path::Path;
 use window::{game::*, *};
 
-const NEEDS: &str = "This needs the debugger. Attach to it first";
+const NEEDS: &str = "This needs the debugger. Debug it first";
 /// No program has such a number, so nothing real is ever attached to from here.
 const NOBODY: u32 = u32::MAX - 3;
 
@@ -198,10 +198,24 @@ fn what_needs_the_debugger_offers_it() {
     settle(&mut h, 30);
     assert!(h.state().debug.breakpoints.is_empty());
     shot(&mut h, "look-needs");
+    // The button stands on the message, whose ground is another one in every theme.
+    let theme = h.state().settings.theme.clone();
+    for w in hexed::ui::themes::ALL {
+        h.state_mut().settings.theme = w.spec().key.into();
+        act(&mut h, Action::Debug(Command::Pause));
+        settle(&mut h, 30);
+        shot(&mut h, &format!("look-needs-{}", w.spec().key));
+    }
+    h.state_mut().settings.theme = theme;
+    settle(&mut h, 10);
 
     // It is offered with the message. There is nobody to attach to here, so it is looked at as before.
     let revision = doc(&h).revision;
-    click(&mut h, "Attach");
+    // The bar has the same button, so this is the lower one.
+    let of_message = h.get_all_by_label("Debug it").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap();
+    assert!(of_message.rect().top() > 400.0);
+    of_message.click();
+    settle(&mut h, 2);
     let start = Instant::now();
     while !h.state().messages().iter().any(|m| m.starts_with("Could not attach. ")) {
         assert!(start.elapsed().as_secs() < 20, "{:?}", h.state().messages());

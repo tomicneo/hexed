@@ -1126,7 +1126,7 @@ fn line(name: &str) -> usize {
 fn a_program_with_its_source() {
     for f in LINES.iter() {
         let mut w = Window::new(f);
-        w.palette("Put code in the middle");
+        w.palette("put code in the middle");
         w.settle();
         w.go("play");
         w.key(NONE, Key::F9);

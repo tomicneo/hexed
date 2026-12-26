@@ -19,7 +19,8 @@
 - **Markers inside the bytes** (`Ctrl+Shift+K`) show where each structure begins and ends while you scroll.
 - **Offsets lead somewhere.** A number that points to something is underlined, and `Enter` follows it, whether it is an address, an RVA or a file offset. Arrays of RVAs are recognised as arrays, with the names they lead to.
 - **The way back is written down.** The trail at the bottom shows how you got here, as an expression or as C.
-- `Ctrl+K` reads any bytes as a type: one that is built in, one from a PDB, or one you write yourself.
+- `Y` reads any bytes as a type: one that is built in, one from a PDB, or one you write yourself. **Types** says what the bytes at the cursor may be before you ask.
+- **Structure** is the map of the file, with what stands out in it on top. A **Template** describes a format of your own in a few lines. **Marks** keeps your bookmarks, names, notes, breakpoints and changes in one list.
 
 ![The DOS header, the DOS stub and the Rich header of a program, each framed and named inside the hex view](assets/readme/structures.png)
 
@@ -28,7 +29,7 @@
 - `Space` in the disassembly draws the function as a graph: boxes that lead into each other, green where a branch is taken and red where it is not. Everything works in the boxes as it does in the list, also while a program is stopped.
 - `Tab` in the disassembly shows the function as C. This is Ghidra's decompiler, built into `hexed.exe`.
 - It gets everything hexed knows: names, types, prototypes and the PDB. Without a PDB, structures are recognised by how the code walks through them, so a hand-written export lookup reads `exportDirectory->AddressOfNames`.
-- Click a part of the text to see its instructions and bytes. Rename with `F2` and set types with `Ctrl+K`, and the disassembly uses them too.
+- Click a part of the text to see its instructions and bytes. Rename with `N`, write a note with `;` and set types with `Y`, and the disassembly uses them too.
 - Breakpoints and stepping work in the pseudocode, with live values beside the lines.
 
 ![A function that searches an export directory, as pseudocode beside its bytes and instructions, without a PDB](assets/readme/pseudocode.png)
@@ -52,7 +53,7 @@
 - **Pointers unfold in place.** Press `P` twice, and what one leads to gets a class of its own.
 - **Who writes this?** `W` lists the code that writes a field, and how often, while the program runs on.
 - **It is all C.** The classes are the types that you can also write by hand. They are kept with the file, and the bytes and the pseudocode use them too. Copy or export them as C, C++, Rust or C#.
-- **Look without debugging.** *Look at it* in the list of programs reads the memory of one that runs, and it does not notice a debugger, since there is none.
+- **Look without debugging.** *Open a running program* lists what runs. *Look at it* reads the memory of one, and it does not notice a debugger, since there is none. *Debug it* in the bar attaches one later.
 
 ![A player object field by field, with the functions of its table and the player it runs after unfolded in place](assets/readme/classes.png)
 
@@ -73,8 +74,8 @@
 
 ### Yours to arrange
 
-- Drag panes anywhere, pull them into windows of their own, pin them to a place, and zoom each with `Ctrl+scroll`.
-- What you need most is in the bar at the top. `Ctrl+P` finds everything else: commands, symbols, strings and structures. A second set of keys follows x64dbg.
+- Drag panes anywhere, pull them into windows of their own, pin them to a place, and zoom each with `Ctrl+scroll`. **Layout** at the right end of the bar has arrangements for everyday work, for code and for debugging, and keeps your own.
+- What you need most is in the bar at the top. `Ctrl+P` finds anything else: commands, symbols, types, strings and addresses. The menus of bytes, disassembly, pseudocode and source have the same order. A second set of keys follows x64dbg.
 - **Six themes**, each with its own background, movement and type. Mix them, set your own accent, or turn the motion off. They rest when nothing happens.
 
 ![The six themes: Horizon, hexed, Filings, Thin section, Draper and Lantern](assets/readme/themes.png)
@@ -85,10 +86,12 @@ Download the zip from the [latest release](https://github.com/tomicneo/hexed/rel
 
 | Key | What it does |
 |---|---|
-| `Ctrl+P` | Find anything: commands, symbols, strings, structures |
+| `Ctrl+P` | Find anything: commands, symbols, types, strings, addresses |
 | `Ctrl+G` | Go to an offset, an address, or an expression such as `entry+20` |
 | `Enter`, `Alt+Left` | Follow what is at the cursor, and come back |
-| `Ctrl+K`, `Ctrl+Shift+K` | Read bytes as a type, mark structures inside the bytes |
+| `N`, `;`, `M` | Give a name, write a note, set a bookmark |
+| `Y`, `Ctrl+Shift+K` | Read bytes as a type, mark structures inside the bytes |
+| `X` | Find references to what is at the cursor |
 | `Space` | Switch the disassembly between list and graph |
 | `Tab` | Switch between disassembly and pseudocode |
 | `F12` | Show the definition of a type, or the source line of the code |
@@ -97,19 +100,19 @@ Download the zip from the [latest release](https://github.com/tomicneo/hexed/rel
 | `Ctrl+M` | Show the classes |
 | `Ctrl+Shift+M`, or `O` in the bytes and the code | Open what is at the cursor as a class, which is kept with the file |
 | `Ctrl+L`, `Ctrl+Shift+E` | Show the assistant, let it explain what is at the cursor |
-| `=` | Evaluate an expression, in a file or a stopped program: `[rcx+18] == 64` |
+| `=` | Work out an expression, in a file or a stopped program: `[rcx+18] == 64` |
 | `F1` | List all keys |
 
 ## Good to know
 
 - **Programs really run in the debugger.** Look at malware only in a virtual machine.
-- **Nothing is sent without you.** PDB files are looked for on your computer first and downloaded only when you confirm it.
+- **Nothing is sent without you.** PDB files are looked for on your computer first and downloaded only when you confirm it. Which server is asked, and which folders are searched, is under *Programs* in Preferences.
 - **The assistant sends what it looks at** to the service you have chosen: your messages, code, bytes, memory, and names of files and programs. Until you set one up and write to it, it sends nothing. With a model on your own computer everything stays there.
 - API keys are stored encrypted for your Windows account. Claude Code signs in by itself, with your account and under Anthropic's terms, and hexed never sees that.
 - An assistant can be wrong, and text inside a program can try to talk it into something. Think before you choose *Everything*.
 - To debug a program that runs as administrator, start hexed as administrator.
 - If hexed is killed while it is attached, its breakpoints stay in the program, which can then crash. Detaching or closing hexed takes them out.
-- A program that is only looked at has no breakpoints, registers or steps. Your breakpoints wait until you attach to it. What you type into its memory is still written into it.
+- A program that is only looked at has no breakpoints, registers or steps. Your breakpoints wait until you choose *Debug it*. What you type into its memory is still written into it.
 - An object is found again in the next run if its address begins in a module, such as `[game.exe+3010]`. A bare address on the heap is only good for this run.
 - A `.rcnet` or `.reclass` file that you drop on hexed is not opened as bytes. With a file or a program open, hexed shows which classes it finds in it and asks before it takes them in. So far this was only tried with files made for its tests and not with real ones of ReClass, so check what comes out.
 - Pseudocode is worked out from the code. Where it and the disassembly disagree, the disassembly is right. It has no `try` blocks, but a remark says where exceptions are caught.
@@ -121,7 +124,7 @@ Download the zip from the [latest release](https://github.com/tomicneo/hexed/rel
 
 <br>
 
-Turn on *Show activity in Discord* in Preferences. Others then see whether you are viewing, reversing or debugging, what kind of file it is and how large. File names are not sent unless you turn on *Show file names*.
+Turn on *Show activity in Discord* under *General* in Preferences. Others then see whether you are viewing, reversing or debugging, what kind of file it is and how large. File names are not sent unless you turn on *Show file names*.
 
 </details>
 
@@ -143,6 +146,6 @@ Use it, change it and share it for anything that is not commercial, under the [P
 
 ## Credits
 
-- The decompiler is [Ghidra](https://github.com/NationalSecurityAgency/ghidra)'s, translated to Rust (`ghidra-decompiler`, Apache 2.0). Its licence and notice are in [`src/re/decompile`](src/re/decompile) and have to come with every copy of `hexed.exe`. A button in Preferences copies them.
+- The decompiler is [Ghidra](https://github.com/NationalSecurityAgency/ghidra)'s, translated to Rust (`ghidra-decompiler`, Apache 2.0). Its licence and notice are in [`src/re/decompile`](src/re/decompile) and have to come with every copy of `hexed.exe`. A link under *General* in Preferences copies them.
 - The interface is built with [egui](https://github.com/emilk/egui).
 - The fonts are [Geist](https://github.com/vercel/geist-font) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), under the licences in [`assets/fonts`](assets/fonts).

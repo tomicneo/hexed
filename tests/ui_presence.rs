@@ -10,7 +10,7 @@ use hexed::{
         App,
         commands::Cmd,
         debug::StandIn,
-        dialogs::Dialog,
+        dialogs::{Dialog, Part, turn_to},
         doc::Action,
         settings::Settings,
     },
@@ -281,6 +281,7 @@ fn to_the_end(h: &mut H) {
 fn preferences_from_off_to_connected() {
     let mut s = Server::new();
     let mut h = app(&s);
+    turn_to(&h.ctx, Part::General);
     h.state_mut().dialog = Some(Dialog::Preferences);
     settle(&mut h, 20);
     labelled(&h, "Off. Nothing is sent to Discord");
@@ -322,6 +323,7 @@ fn preferences_when_something_is_wrong() {
     let mut s = Server::new();
     let mut h = app(&s);
     h.state_mut().presence = Presence::at(vec![place()], quick());
+    turn_to(&h.ctx, Part::General);
     h.state_mut().dialog = Some(Dialog::Preferences);
     switch_on(&mut h);
     until(&mut h, Status::Missing);
@@ -348,6 +350,7 @@ fn preferences_when_something_is_wrong() {
 #[test]
 fn preferences_fit_the_smallest_window() {
     let mut h = blank([760.0, 480.0]);
+    turn_to(&h.ctx, Part::General);
     h.state_mut().dialog = Some(Dialog::Preferences);
     switch_on(&mut h);
     until(&mut h, Status::Missing);
@@ -401,6 +404,7 @@ fn draws_nothing_at_rest() {
     assert_eq!(asked.load(Ordering::SeqCst), 0, "asked for a frame with nothing to show");
 
     // With Preferences open the news is worth one, and then it is quiet again.
+    turn_to(&h.ctx, Part::General);
     h.state_mut().dialog = Some(Dialog::Preferences);
     // The card of the running theme moves until nobody has touched anything for a while.
     settle(&mut h, 1400);

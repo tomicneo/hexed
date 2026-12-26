@@ -1437,3 +1437,41 @@ fn fields_by_keyboard() {
     w.key(NONE, Key::ArrowUp);
     assert_eq!(w.doc().focus(), hero + 0x10..hero + 0x14);
 }
+
+/// What stands in the menu that is open, from top to bottom.
+fn entries(h: &H) -> Vec<String> {
+    let one = h.get_by_label("Breakpoint").rect();
+    let mut all: Vec<_> = h.query_all_by(|n| n.bounding_box().is_some()).filter(|n| n.accesskit_node().role() == eframe::egui::accesskit::Role::Button && (n.rect().left() - one.left()).abs() < 1.0 && n.rect().height() < 30.0 && n.accesskit_node().label().is_some_and(|l| !l.starts_with("Close "))).filter_map(|n| Some((n.rect(), n.accesskit_node().label()?))).collect();
+    all.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
+    all.into_iter().map(|a| a.1).collect()
+}
+
+/// Its groups stand in the order that the bytes and the listing have, and it fits a small window.
+#[test]
+fn the_menu_has_the_order_of_the_others() {
+    let mut w = Window::new(&PLAIN);
+    let n = w.show_line("call");
+    w.act(Action::Panes(Do::Fill));
+    w.settle();
+    for (size, tail) in [([1500.0, 900.0], ""), ([760.0, 560.0], "-small")] {
+        w.h.set_size(vec2(size[0], size[1]));
+        w.settle();
+        w.show_line("call");
+        let p = pos2(w.row(n).unwrap().left() + 100.0, w.row(n).unwrap().center().y);
+        w.h.hover_at(p);
+        w.h.step();
+        for pressed in [true, false] {
+            w.h.event(Event::PointerButton { pos: p, button: PointerButton::Secondary, pressed, modifiers: NONE });
+            w.h.step();
+        }
+        w.h.run_steps(20);
+        w.shot(&format!("menu{tail}"));
+        let all = entries(&w.h);
+        println!("{all:?}");
+        let places: Vec<_> = ["Find references", "Rename", "Add note", "Add bookmark", "Explain", "Breakpoint", "Copy"].iter().filter_map(|o| all.iter().position(|a| a.starts_with(o))).collect();
+        assert!(places.len() >= 3 && places.is_sorted() && all.len() <= 14, "{all:?}");
+        assert!(w.h.get_by_label("Copy address").rect().bottom() <= size[1]);
+        w.key(NONE, Key::Escape);
+        w.key(NONE, Key::Escape);
+    }
+}

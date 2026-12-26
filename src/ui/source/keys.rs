@@ -386,7 +386,7 @@ pub(super) fn does(app: &mut App, ctx: &Context, s: &mut Shown, cmd: Cmd) -> boo
                     app.say(ctx, "Virtual address copied", false);
                 }
                 // About an instruction, so that has to be the one at the cursor.
-                Cmd::LogHere | Cmd::Condition => {
+                Cmd::LogHere | Cmd::Condition | Cmd::Bookmark | Cmd::Explain => {
                     let to = entries(&sheet, line).first().copied();
                     let now = ctx.input(|i| i.time);
                     if let Some((d, at)) = app.doc_mut().and_then(|d| Some((to.and_then(|va| d.image.as_ref()?.va_to_offset(va))?, d))).map(|(at, d)| (d, at)) {
@@ -449,7 +449,7 @@ fn included(app: &App, s: &Shown, text: &Text) -> Option<Goal> {
     let tail = name.replace('/', "\\").to_lowercase();
     let known = match &s.page {
         Page::Sheet(s) => s.pdb.lines.files(),
-        _ => super::files(app.doc()?),
+        _ => &super::files(app.doc()?)[..],
     };
     let fits = |f: &&String| f.replace('/', "\\").to_lowercase().strip_suffix(&tail).is_some_and(|rest| rest.ends_with('\\'));
     let file = known.iter().find(fits).cloned().or_else(|| Some(text.path()?.parent()?.join(name).to_str()?.to_string()).filter(|_| end == '"'))?;

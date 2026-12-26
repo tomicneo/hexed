@@ -15,12 +15,13 @@ use crate::{
     ui::{
         anim,
         app::App,
-        commands::{self, Cmd},
+        commands::Cmd,
         doc::{Action, Doc},
         look::Phase,
+        menus::{self, Menu, Table},
         moment,
-        panels::{common::capital, types},
-        panes::zoom,
+        panels::types,
+        panes::{View, zoom},
         theme::{self, *},
         widgets::*,
     },
@@ -158,23 +159,9 @@ pub(super) fn card(ui: &Ui, resp: &Response, tip: &mut Option<Tip>, about: Optio
     }
 }
 
-pub(super) fn menu(ui: &Ui, resp: &Response, all: &[Cmd], actions: &mut Vec<Action>, more: impl FnOnce(&mut Ui, &mut Vec<Action>)) {
-    zoom::steady(ui.ctx(), || resp.context_menu(|ui| {
-        ui.set_width(250.0);
-        ui.spacing_mut().item_spacing.y = 1.0;
-        let table = commands::all();
-        for d in all.iter().filter_map(|c| table.iter().find(|d| d.cmd == *c)) {
-            let name = match d.cmd {
-                Cmd::RunToCursor => "Run to this line",
-                Cmd::CopyOffset => "Copy address",
-                _ => d.name.trim_start_matches("Debug: "),
-            };
-            if menu_item(ui, d.icon, &capital(name), &d.keys()) {
-                actions.push(Action::Run(d.cmd));
-            }
-        }
-        more(ui, actions);
-    }));
+/// The menu of a text. Returns what was chosen of what only the caller knows.
+pub(super) fn menu(ui: &Ui, resp: &Response, actions: &mut Vec<Action>, all: impl FnOnce(&Table) -> Menu) -> Option<usize> {
+    zoom::steady(ui.ctx(), || egui::Popup::context_menu(resp).show(|ui| all(&Table::default()).show(ui, 270.0, actions))).and_then(|r| r.inner)
 }
 
 // ---------------------------------------------------------------- Definitions
@@ -256,25 +243,22 @@ fn definition(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, shape: &Shape, 
             s.chosen = Some(r);
         }
     }
-    menu(ui, resp, &[Cmd::Definition, Cmd::Copy, Cmd::CopyOffset], actions, |ui, actions| {
-        if menu_item(ui, ph::INFO, "Show what it holds", "Space") {
-            s.eye.peek = true;
-        }
-        if shape.at.is_some() && menu_item(ui, ph::PENCIL_SIMPLE, "Change the value", &commands::keys_for(Cmd::Rename)) {
-            actions.push(Action::Run(Cmd::Rename));
-        }
-        if shape.at.is_none() && menu_item(ui, ph::MAP_PIN, "Place it at the cursor", "") {
+    let picked = menu(ui, resp, actions, |t| {
+        let mut m = Menu { go: vec![t.row(Cmd::Definition)], know: vec![menus::own(ph::INFO, "Show what it holds", "Space", 0)], copy: vec![t.row(Cmd::Copy), t.row(Cmd::CopyOffset)], ..Default::default() };
+        let siblings = shape.row.map_or([false; 2], |r| [r.nth > 0, r.nth + 1 < r.count]);
+        m.go.extend(siblings.into_iter().zip([(Cmd::PrevSibling, "Previous one"), (Cmd::NextSibling, "Next one")]).filter(|x| x.0).map(|(_, (cmd, label))| t.named(cmd, label)));
+        m.change.push(if shape.at.is_some() { t.named(Cmd::Rename, "Change the value") } else { menus::own(ph::MAP_PIN, "Place it at the cursor", "", 1) });
+        m
+    });
+    match picked {
+        Some(0) => s.eye.peek = true,
+        Some(_) => {
             let at = doc.focus().start;
             actions.push(Action::SetType(at, shape.ty.clone(), String::new()));
             s.instance(&shape.ty, at);
         }
-        let siblings = shape.row.map_or([false; 2], |r| [r.nth > 0, r.nth + 1 < r.count]);
-        for (_, (cmd, label, icon)) in siblings.into_iter().zip([(Cmd::PrevSibling, "Previous one", ph::ARROW_UP), (Cmd::NextSibling, "Next one", ph::ARROW_DOWN)]).filter(|x| x.0) {
-            if menu_item(ui, icon, label, &commands::keys_for(cmd)) {
-                actions.push(Action::Run(cmd));
-            }
-        }
-    });
+        None => {}
+    }
 }
 
 /// The field for a new value, where the old one stands.
@@ -443,25 +427,26 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, sheet: &Sheet, stop: 
         }
     }
     let stopped = look_stopped(app);
-    let mut all = vec![Cmd::ToggleBreakpoint, Cmd::Condition, Cmd::LogHere];
-    if stopped {
-        all.extend([Cmd::RunToCursor, Cmd::GoOnHere]);
-    }
-    all.extend([Cmd::Definition, Cmd::Copy, Cmd::CopyOffset]);
-    let mut into = None;
-    menu(ui, resp, &all, actions, |ui, _| {
-        if menu_item(ui, ph::INFO, "Show what it holds", "Space") {
-            s.eye.peek = true;
+    let calls = || if stopped { keys::callees(app, sheet, s.eye.caret.0) } else { vec![] };
+    let mut into = vec![];
+    let picked = menu(ui, resp, actions, |t| {
+        let mut m = Menu { go: vec![t.row(Cmd::Definition), menus::item(ph::CODE, "Show in the listing", Action::Reveal(View::Disassembly))], copy: vec![t.row(Cmd::Copy), t.row(Cmd::CopyOffset)], ..Default::default() };
+        m.know = vec![t.row(Cmd::Bookmark), t.row(Cmd::Explain), menus::own(ph::INFO, "Show what it holds", "Space", 0)];
+        let set = marks.iter().any(|m| m.0 == s.eye.caret.0);
+        m.stop.push(t.breakpoint(set, true));
+        if stopped {
+            m.stop.extend([t.named(Cmd::RunToCursor, "Run to this line"), t.row(Cmd::GoOnHere)]);
         }
-        let calls = if stopped { keys::callees(app, sheet, s.eye.caret.0) } else { vec![] };
-        for (name, to) in calls.iter().filter(|_| calls.len() > 1).take(12) {
-            if menu_item(ui, ph::ARROW_ELBOW_DOWN_RIGHT, &format!("Step into {name}"), "") {
-                into = Some(*to);
-            }
+        into = calls();
+        if into.len() > 1 {
+            m.stop.extend(into.iter().take(12).zip(1..).map(|((name, _), n)| menus::own(ph::ARROW_ELBOW_DOWN_RIGHT, &format!("Step into {name}"), "", n)));
         }
+        m
     });
-    if let Some(to) = into {
-        keys::step_to(app, to);
+    match picked {
+        Some(0) => s.eye.peek = true,
+        Some(n) => keys::step_to(app, into[n - 1].1),
+        None => {}
     }
     if let Some(line) = touch.moved {
         keys::go_on_here(app, ui.ctx(), sheet, line);
@@ -516,7 +501,7 @@ fn plain(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, p: &Plain, actions: 
         let at = |n: u32| starts.get(n as usize).copied().unwrap_or(doc.len());
         s.chosen = Some(at(line - 1)..at(line)).filter(|r| !r.is_empty());
     }
-    menu(ui, resp, &[Cmd::Definition, Cmd::ToggleBreakpoint, Cmd::Copy], actions, |_, _| {});
+    menu(ui, resp, actions, |t| Menu { go: vec![t.row(Cmd::Definition)], stop: vec![t.row(Cmd::ToggleBreakpoint)], copy: vec![t.row(Cmd::Copy)], ..Default::default() });
 }
 
 pub(super) fn look_stopped(app: &App) -> bool {

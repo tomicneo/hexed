@@ -113,7 +113,6 @@ pub enum Cmd {
     /// For every reference in the list.
     StopAtAll,
     LogAll,
-    CodeInMiddle,
     /// Go to the conversation.
     Assistant,
     AssistantSetup,
@@ -228,7 +227,7 @@ impl Def {
         use Cmd::*;
         match self.cmd {
             DebugRun => &["start", "go", "resume", "launch"],
-            DebugAttach => &["attach to a program", "look at a program", "process"],
+            DebugAttach => &["attach to a program", "look at a program", "process", "debug it"],
             DebugPause => &["interrupt", "suspend"],
             DebugStop => &["kill", "terminate", "end", "quit"],
             RunToCursor => &["run to selection"],
@@ -302,9 +301,9 @@ pub fn needs_program(cmd: Cmd) -> bool {
     )
 }
 
-/// Why something cannot be done to a program that is only looked at. Whoever says it as a message offers to
-/// attach with it, see `App::toast`.
-pub const NEEDS: &str = "This needs the debugger. Attach to it first";
+/// Why something cannot be done to a program that is only looked at, in the words of the button in the bar.
+/// Whoever says it as a message offers the same with it, see `App::toast`.
+pub const NEEDS: &str = "This needs the debugger. Debug it first";
 
 /// Why there is nothing to show of a program.
 pub const NO_PROGRAM: &str = "This belongs to the debugger. Start a program first";
@@ -350,7 +349,10 @@ pub fn same_place(live: bool) -> &'static str {
 const SINGLE: &[(&str, &str, Cmd)] = &[
     ("Go to address", "g", Cmd::Goto),
     ("Find references", "x", Cmd::Xrefs),
-    ("Add bookmark", "nm", Cmd::Bookmark),
+    ("Rename", "n", Cmd::Rename),
+    ("Add note", ";", Cmd::AddNote),
+    ("Read as a type", "y", Cmd::InterpretAs),
+    ("Add bookmark", "m", Cmd::Bookmark),
     ("Transform", "t", Cmd::Transform),
     ("Find", "/", Cmd::Find),
     ("Evaluate", "=", Cmd::Ask),
@@ -441,7 +443,7 @@ pub fn all() -> Vec<Def> {
         let keys = |k: Option<(Modifiers, Key)>| k.map(|(m, k)| KeyboardShortcut::new(m, k));
         v.push(Def { cmd, name: name.into(), icon, key: keys(key), other: keys(like_x64dbg(cmd).or(key)), global, anywhere, by: owner(cmd) });
     };
-    add(Palette, "Command palette", ph::COMMAND, Some((CTRL, Key::P)));
+    add(Palette, "Find anything", ph::MAGNIFYING_GLASS, Some((CTRL, Key::P)));
     add(Open, "Open file…", ph::FOLDER_OPEN, Some((CTRL, Key::O)));
     add(Save, "Save", ph::FLOPPY_DISK, Some((CTRL, Key::S)));
     add(SaveAs, "Save as…", ph::FLOPPY_DISK_BACK, Some((cs, Key::S)));
@@ -534,7 +536,6 @@ pub fn all() -> Vec<Def> {
     add(WhoWrites, "Find out who writes this field", ph::PENCIL_SIMPLE_LINE, None);
     add(WhoUses, "Find out who uses this field", ph::EYE, None);
     add(WorkOutFields, "Work out its fields", ph::SHAPES, None);
-    add(CodeInMiddle, "Put code in the middle", ph::CODE, None);
     add(Definition, "Show definition", ph::BOOK_OPEN_TEXT, Some((NONE, Key::F12)));
     add(Pseudocode, "Show pseudocode", ph::BRACKETS_CURLY, Some((CTRL, Key::F5)));
     add(Graph, "Switch between list and graph", ph::GRAPH, None);
@@ -646,6 +647,6 @@ mod tests {
             all().into_iter().find(|d| d.cmd == cmd).and_then(|d| d.shortcut()).map(|k| (k.modifiers.alt, k.logical_key))
         };
         assert_eq!([Hands::Hexed, Hands::X64dbg].map(|h| of(h, Cmd::Definition)), [Some((false, Key::F12)), Some((true, Key::F12))]);
-        assert_eq!([Hands::Hexed, Hands::X64dbg].map(|h| of(h, Cmd::CodeInMiddle)), [None, None]);
+        assert_eq!([Hands::Hexed, Hands::X64dbg].map(|h| of(h, Cmd::Graph)), [None, None]);
     }
 }

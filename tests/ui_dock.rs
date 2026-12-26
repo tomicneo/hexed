@@ -8,7 +8,7 @@ use hexed::{
     ui::{
         App,
         commands::Cmd,
-        dialogs::Dialog,
+        dialogs::{Dialog, Part, turn_to},
         doc::{Action, Doc},
         dock,
         look::Look,
@@ -212,6 +212,8 @@ fn context_menu_acts_on_the_whole_instruction() {
     h.get_by_label(&format!("{:X} {}", i.va, i.text())).click_secondary();
     settle(&mut h, 20);
     assert_eq!((doc(&h).view.cursor, doc(&h).selected()), (i.offset, i.offset..i.offset + i.len));
+    h.get_by_label("More").click();
+    settle(&mut h, 20);
     h.get_by_label_contains("Replace with NOPs").click();
     settle(&mut h, 10);
     assert!(ran(&h, Cmd::Nop));
@@ -370,8 +372,12 @@ fn preferences_apply_at_once() {
     let mut h = app_with(Buffer::from_vec((0..64).collect()));
     h.state_mut().dialog = Some(Dialog::Preferences);
     settle(&mut h, 14);
+    h.get_by_label("Larger text").scroll_to_me();
+    settle(&mut h, 14);
     h.get_by_label("Larger text").click();
-    h.step();
+    settle(&mut h, 4);
+    h.get_by_label("Bytes and code").click();
+    settle(&mut h, 14);
     h.get_by_label("32").click();
     settle(&mut h, 6);
     let s = &h.state().settings;
@@ -525,6 +531,22 @@ fn shots_dialogs() {
     settle(&mut h, 14);
     typed(&mut h, "find");
     shot(&mut h, "shortcuts-filter");
+    // The keys of the classes are others on purpose, and stand under their own title.
+    h.state_mut().dialog = None;
+    settle(&mut h, 14);
+    h.state_mut().dialog = Some(Dialog::Shortcuts);
+    settle(&mut h, 14);
+    typed(&mut h, "in classes");
+    shot(&mut h, "shortcuts-classes");
+    for (part, name) in [(Part::Appearance, "appearance"), (Part::Bytes, "bytes"), (Part::Programs, "programs"), (Part::General, "general")] {
+        turn_to(&h.ctx, part);
+        h.state_mut().dialog = Some(Dialog::Preferences);
+        for (size, tail) in [([760.0, 560.0], "-small"), ([1440.0, 900.0], "")] {
+            h.set_size(vec2(size[0], size[1]));
+            settle(&mut h, 20);
+            shot(&mut h, &format!("preferences-{name}{tail}"));
+        }
+    }
 }
 
 /// Names in the listing and the inspector.

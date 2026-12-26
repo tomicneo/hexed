@@ -9,6 +9,7 @@ use super::{
     debug,
     doc::{Action, Doc},
     look::{self, Look, Phase},
+    menus::{self, Item, Table},
     moment,
     moments::{self, Moment},
     panels::{common::link, types as panel},
@@ -1754,11 +1755,11 @@ fn label(ui: &mut Ui, doc: &Doc, i: &Insn, rect: Rect, select: &mut Option<(u64,
     }
     zoom::steady(ui.ctx(), || resp.context_menu(|ui| {
         ui.set_width(230.0);
+        if menu_item(ui, ph::GIT_BRANCH, "Find references", &commands::keys_for(Cmd::Xrefs)) {
+            actions.push(Action::FindRefs(i.va));
+        }
         if menu_item(ui, ph::PENCIL_SIMPLE, "Rename…", &commands::keys_for(Cmd::Rename)) {
             actions.push(Action::AskName(i.va));
-        }
-        if menu_item(ui, ph::GIT_BRANCH, "Find references", "") {
-            actions.push(Action::FindRefs(i.va));
         }
         if menu_item(ui, ph::COPY, "Copy name", "") {
             actions.push(Action::CopyText(name.to_string(), "Name copied"));
@@ -1785,103 +1786,73 @@ struct Menu<'a> {
 
 /// What can be done with an instruction, at most 12 rows. What does not apply is not there.
 fn insn_menu(ui: &mut Ui, m: &Menu, actions: &mut Vec<Action>) {
-    ui.set_width(270.0);
-    let i = m.i;
-    let defs = commands::all();
-    let item = |ui: &mut Ui, cmd: Cmd, label: &str, actions: &mut Vec<Action>| {
-        let Some(d) = defs.iter().find(|d| d.cmd == cmd) else { return };
-        if menu_item(ui, d.icon, label, &d.shortcut().as_ref().map(commands::keys).unwrap_or_default()) {
-            actions.push(Action::Run(cmd));
-        }
-    };
-    // One command is no menu.
-    let group = |ui: &mut Ui, icon: &str, label: &str, all: &[(Cmd, &str)], actions: &mut Vec<Action>| match all {
-        [c] => item(ui, c.0, c.1, actions),
-        _ => submenu(ui, icon, label, |ui| all.iter().for_each(|c| item(ui, c.0, c.1, actions))),
-    };
-    let stops = m.code && m.doc.can_break();
-    let branch = i.target.is_some() && matches!(i.flow, Flow::Jump | Flow::Cond | Flow::Call);
-    let rename = commands::keys_for(Cmd::Rename);
+    let (t, doc, i) = (Table::default(), m.doc, m.i);
+    let whom = doc.whom(i);
+    let stopped = m.look.phase == Phase::Stopped;
+    let runs = m.look.now.is_some_and(|v| v.alive());
+    let mut to = menus::Menu::default();
 
-    if let Some(off) = m.target
-        && menu_item(ui, ph::ARROW_ELBOW_DOWN_RIGHT, "Follow target", &commands::keys_for(Cmd::Follow))
-    {
-        actions.push(Action::Goto(off));
+    if let Some(off) = m.target {
+        to.go.push(t.act(Cmd::Follow, "Follow target", Action::Goto(off)));
+    }
+    let (refs, other) = t.references(doc, whom, i.va);
+    to.go.push(refs);
+    if m.code && doc.image.is_some() {
+        to.go.push(t.row(Cmd::Pseudocode));
+    }
+    if doc.image.is_some() && runs {
+        to.go.push(t.named(Cmd::SamePlace, commands::same_place(doc.live.is_some())));
+    }
+
+    if doc.image.is_some() {
+        to.know.push(t.rename(doc, whom, i.va));
+    }
+    to.know.push(t.row(Cmd::AddNote));
+    if !m.code {
+        to.know.push(t.row(Cmd::InterpretAs));
+    }
+    to.know.extend([t.row(Cmd::Bookmark), t.row(Cmd::Explain)]);
+    if let Some(k) = m.keep {
+        to.know.push(menus::item(ph::CHECK, "Keep as note", Action::KeepNote(i.va, k.clone())));
+    }
+
+    if m.code && doc.can_break() {
+        to.stop.push(t.breakpoint(doc.points.iter().any(|p| p.at == i.offset && p.watch.is_none()), true));
+        let here = t.named(Cmd::RunToCursor, "Run to here");
+        if stopped {
+            to.stop.push(menus::sub(ph::PLAY, "Run", vec![here, t.row(Cmd::GoOnHere), t.row(Cmd::Record)]));
+        } else if runs {
+            to.stop.push(here);
+        }
     }
     if m.next {
-        let (cmd, label) = if i.flow == Flow::Cond { (Cmd::FlipBranch, "Take the other way") } else { (Cmd::Skip, "Skip this instruction") };
-        item(ui, cmd, label, actions);
+        to.stop.push(t.row(if i.flow == Flow::Cond { Cmd::FlipBranch } else { Cmd::Skip }));
     }
-    if stops {
-        let set = m.doc.points.iter().any(|p| p.at == i.offset && p.watch.is_none());
-        let first = if set { "Remove breakpoint" } else { "Set breakpoint" };
-        group(ui, ph::RECORD, "Breakpoint", &[(Cmd::ToggleBreakpoint, first), (Cmd::LogHere, "Log here and go on…"), (Cmd::Condition, "Condition…")], actions);
-    }
+
     if m.look.moment.is_some() {
-        item(ui, Cmd::WhereFrom, "Where this came from", actions);
+        // Where the menu would get too long for it, its key is still there.
+        let all = to.go.len() + to.know.len() + to.stop.len();
+        if all < 11 { &mut to.know } else { &mut to.more }.push(t.row(Cmd::WhereFrom));
     }
-    if m.doc.image.is_some() {
-        // F2 means the target of a branch, and the address itself otherwise.
-        let (va, label) = if branch { (i.target.unwrap(), "Rename target…") } else { (i.va, "Name this address…") };
-        if menu_item(ui, ph::PENCIL_SIMPLE, label, &rename) {
-            actions.push(Action::AskName(va));
-        }
+    to.more.push(t.row(Cmd::Definition));
+    to.more.extend(other);
+    if let Some(v) = i.target.filter(|v| *v != whom) {
+        to.more.push(menus::item(ph::GIT_BRANCH, "Find references to target", Action::FindRefs(v)));
     }
-    item(ui, Cmd::AddNote, "Add note…", actions);
-    if m.doc.image.is_some() && m.look.now.is_some_and(|v| v.alive()) {
-        item(ui, Cmd::SamePlace, commands::same_place(m.doc.live.is_some()), actions);
+    if doc.image.is_some() {
+        let (va, label) = if whom != i.va { (Some(i.va), "Name this address…") } else { (i.target, "Rename target…") };
+        to.more.extend(va.map(|va| menus::item(ph::PENCIL_SIMPLE, label, Action::AskName(va))));
     }
-    if let Some(k) = m.keep
-        && menu_item(ui, ph::CHECK, "Keep as note", "")
-    {
-        actions.push(Action::KeepNote(i.va, k.clone()));
-    }
-    ui.add_space(3.0);
-    hline(ui);
-    ui.add_space(3.0);
-    item(ui, Cmd::Rewrite, "Rewrite instruction…", actions);
-    let mut change = vec![(Cmd::Nop, "Replace with NOPs")];
+    to.more.extend(shape_ui::unsay(doc, i.va).map(|(label, unsay)| menus::item(ph::X, &label, unsay)));
+    to.more.extend([Item::Line, t.row(Cmd::Rewrite), t.row(Cmd::Nop)]);
     if i.flow == Flow::Cond {
-        change.extend([(Cmd::InvertBranch, "Invert conditional branch"), (Cmd::ForceBranch, "Always take branch")]);
+        to.more.extend([t.row(Cmd::InvertBranch), t.row(Cmd::ForceBranch)]);
     }
-    if m.doc.buffer.view().patched_mask(i.offset..i.offset + i.len).contains(&true) {
-        change.push((Cmd::Revert, "Revert to original bytes"));
+    if doc.buffer.view().patched_mask(i.offset..i.offset + i.len).contains(&true) {
+        to.more.push(t.row(Cmd::Revert));
     }
-    group(ui, ph::PROHIBIT, "Change", &change, actions);
-    if stops {
-        let mut run = vec![(Cmd::RunToCursor, "Run to here")];
-        if m.look.phase == Phase::Stopped {
-            run.extend([(Cmd::GoOnHere, "Go on from here"), (Cmd::Record, "Record this function")]);
-        }
-        group(ui, ph::PLAY, "Run", &run, actions);
-    }
-    submenu(ui, ph::DOTS_THREE, "More", |ui| {
-        item(ui, Cmd::Definition, "Show definition", actions);
-        if menu_item(ui, ph::GIT_BRANCH, "Find references to this instruction", "") {
-            actions.push(Action::FindRefs(i.va));
-        }
-        if let Some(t) = i.target
-            && menu_item(ui, ph::GIT_BRANCH, "Find references to target", "")
-        {
-            actions.push(Action::FindRefs(t));
-        }
-        if m.doc.image.is_some()
-            && let Some((va, label)) = if branch { Some((i.va, "Name this address…")) } else { i.target.map(|t| (t, "Rename target…")) }
-            && menu_item(ui, ph::PENCIL_SIMPLE, label, "")
-        {
-            actions.push(Action::AskName(va));
-        }
-        if let Some((label, unsay)) = shape_ui::unsay(m.doc, i.va)
-            && menu_item(ui, ph::X, &label, "")
-        {
-            actions.push(unsay);
-        }
-        if menu_item(ui, ph::COPY, "Copy text", "") {
-            actions.push(Action::CopyText(i.text(), "Instruction copied"));
-        }
-        item(ui, Cmd::CopyAs(Format::Hex), "Copy bytes", actions);
-        item(ui, Cmd::CopyOffset, "Copy address", actions);
-    });
+    to.more.extend([Item::Line, menus::item(ph::COPY, "Copy text", Action::CopyText(i.text(), "Instruction copied")), t.named(Cmd::CopyAs(Format::Hex), "Copy bytes"), t.row(Cmd::CopyOffset)]);
+    to.show(ui, 270.0, actions);
 }
 
 #[cfg(test)]

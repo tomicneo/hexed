@@ -14,7 +14,7 @@ use super::{
     widgets::*,
 };
 use eframe::egui::{
-    self, Align2, Area, Context, CursorIcon, Id, Order, PointerButton, Popup, Rect, ResizeDirection, Response, Role, Sense, Stroke, StrokeKind, Ui, ViewportCommand,
+    self, Align2, Area, Color32, Context, CursorIcon, Id, Order, PointerButton, Popup, Rect, ResizeDirection, Response, Role, Sense, Stroke, StrokeKind, Ui, ViewportCommand,
     WidgetInfo, pos2, vec2,
 };
 
@@ -59,11 +59,11 @@ pub fn titlebar(ui: &mut Ui, rect: Rect, docs: &[Doc], active: usize, compare: O
     // Only its glyph where the files would find no room beside it.
     let whole = right - rect.left() > 400.0;
     let pill = Rect::from_min_max(pos2(right - if whole { 196.0 } else { 46.0 }, rect.top() + 8.0), pos2(right - 12.0, rect.bottom() - 8.0));
-    let (r, t) = hit(ui, pill, Id::unique("palette-pill"), "Search commands");
+    let (r, t) = hit(ui, pill, Id::unique("palette-pill"), "Find anything");
     p.rect(pill, 8.0, fade(HOVER(), t), Stroke::new(1.0, mix(LINE(), LINE_STRONG(), t)), StrokeKind::Inside);
     p.text(pos2(pill.left() + 10.0, pill.center().y), Align2::LEFT_CENTER, ph::MAGNIFYING_GLASS, icon(13.0), mix(FAINT(), DIM(), t));
     if whole {
-        p.text(pos2(pill.left() + 30.0, pill.center().y), Align2::LEFT_CENTER, "Commands", super::theme::ui(12.0), mix(FAINT(), DIM(), t));
+        p.text(pos2(pill.left() + 30.0, pill.center().y), Align2::LEFT_CENTER, "Find anything", super::theme::ui(12.0), mix(FAINT(), DIM(), t));
         p.text(pos2(pill.right() - 10.0, pill.center().y), Align2::RIGHT_CENTER, keys_for(Cmd::Palette), super::theme::ui(11.0), FAINT());
     }
     if r.clicked() {
@@ -438,7 +438,7 @@ pub fn toasts(ctx: &Context, list: &mut Vec<Toast>, bottom: f32, center: f32) {
                     ui.label(egui::RichText::new(&t.text).font(super::theme::ui(12.5)).color(text));
                     if let Some(o) = &t.offer {
                         ui.add_space(4.0);
-                        t.taken |= chip(ui, o.label, false, "").clicked() && alive;
+                        t.taken |= answer(ui, o.label, text).clicked() && alive;
                     }
                 });
             });
@@ -449,6 +449,21 @@ pub fn toasts(ctx: &Context, list: &mut Vec<Toast>, bottom: f32, center: f32) {
             ctx.request_repaint_after_secs(if alive { (t.life() - (now - t.at)).max(0.01) as f32 } else { 0.0 });
         }
     }
+}
+
+/// The button of a message. A message has a background of its own, so its button has the colour of its text.
+fn answer(ui: &mut Ui, label: &str, ink: Color32) -> Response {
+    let g = ui.painter().layout_no_wrap(label.into(), medium(11.5), ink);
+    let (rect, resp) = ui.allocate_exact_size(g.size() + vec2(18.0, 8.0), Sense::click());
+    let h = anim::hover(ui.ctx(), resp.id, resp.hovered());
+    let radius = super::theme::corners().radius(6.0, rect.size());
+    ui.painter().rect(rect, radius, fade(ink, 0.05 + 0.1 * h), Stroke::new(1.0, fade(ink, 0.45 + 0.4 * h)), egui::StrokeKind::Inside);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, ink);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect.expand(2.0), radius, Stroke::new(1.0, ink), egui::StrokeKind::Outside);
+    }
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    resp
 }
 
 /// What there is to do with a file, for who has not opened one yet.

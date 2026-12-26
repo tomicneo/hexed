@@ -324,6 +324,7 @@ impl Do {
             Do::Leads => &["follow", "pointer", "offset", "where it leads"],
             Do::Fill => &["maximise", "maximize", "full screen"],
             Do::Hide => &["collapse", "auto hide"],
+            Do::Apply(Preset::Code) => &["put code in the middle"],
             _ => &[],
         }
     }
@@ -735,6 +736,10 @@ impl Panes {
             }
             Do::Apply(p) => {
                 self.apply(p.layout());
+                if *p == Preset::Code {
+                    // Whoever asks for code in the middle wants to work in it.
+                    self.reveal(View::Disassembly);
+                }
             }
             Do::SaveAs => self.naming = Some((window, String::new())),
             Do::Both => {

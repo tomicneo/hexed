@@ -528,7 +528,7 @@ fn nothing_moves_away_from_the_pointer() {
             for _ in 0..3 {
                 h.step();
             }
-            let now: Vec<_> = ["Open file", "Command palette", "Preferences", "Hex view"].iter().filter_map(|n| h.query_by_label(n)).map(|n| n.rect()).collect();
+            let now: Vec<_> = ["Open file", "Find anything", "Preferences", "Hex view"].iter().filter_map(|n| h.query_by_label(n)).map(|n| n.rect()).collect();
             assert!(now.len() >= 2);
             assert_eq!(*before.get_or_insert(now.clone()), now, "{key} {m:?}");
         }

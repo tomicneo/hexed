@@ -15,6 +15,7 @@ pub mod hexview;
 pub mod learn;
 pub mod live;
 pub mod look;
+pub mod menus;
 pub mod minimap;
 pub mod moment;
 pub mod moments;

@@ -1375,12 +1375,12 @@ fn keys_work_while_a_field_has_the_focus() {
 /// At the smallest size: the code gets the middle and the keyboard, and F9 is about it.
 #[test]
 fn code_in_the_middle_of_a_small_window() {
-    use hexed::ui::panes::View as Pane;
+    use hexed::ui::panes::{Do, Preset, View as Pane};
     let mut f = Fake::new();
     let entry = f.memory.image.entry.unwrap();
     f.act(Action::Goto(f.memory.image.va_to_offset(entry).unwrap()));
     f.h.set_size(vec2(760.0, 560.0));
-    f.run(Cmd::CodeInMiddle);
+    f.act(Action::Panes(Do::Apply(Preset::Code)));
     f.settle();
     let a = f.h.state();
     assert_eq!(a.panes.focused().map(|p| p.view), Some(Pane::Disassembly));

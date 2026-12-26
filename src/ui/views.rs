@@ -384,6 +384,11 @@ impl App {
     pub(super) fn hot_name(&self) -> Option<u64> {
         self.views.lit.name.filter(|n| self.doc().is_some_and(|d| d.id == n.0)).map(|n| n.1)
     }
+
+    /// Whom giving a name and finding references are about: what is pointed at, else what the cursor is on.
+    pub(super) fn subject(&self) -> Option<u64> {
+        self.hot_name().or_else(|| self.doc()?.subject())
+    }
 }
 
 // ---------------------------------------------------------------- Carrying out
@@ -401,6 +406,7 @@ fn whole(a: &Action) -> bool {
             | Panes(_)
             | Layout(_)
             | Unsave(_)
+            | SymbolFolders(_)
             | Shown(..)
             | Look(_)
             | Run(Cmd::NextTab
@@ -553,6 +559,9 @@ impl App {
         let mut actions = vec![];
         if self.palette.open && let Some(d) = self.docs.get_mut(self.active) {
             d.guess();
+        }
+        if self.palette.wants_strings() && let Some(d) = self.docs.get_mut(self.active) {
+            d.start_strings_calmly(ctx);
         }
         self.palette.in_text = self.source.last;
         self.palette.show(ctx, self.docs.get(self.active), &self.debug.look(), &mut actions);

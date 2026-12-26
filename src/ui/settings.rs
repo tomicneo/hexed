@@ -71,6 +71,9 @@ pub enum Names {
     Beside,
 }
 
+/// The symbol server that is asked unless the user names another one.
+pub const MICROSOFT: &str = "https://msdl.microsoft.com/download/symbols";
+
 impl Settings {
     pub fn marked(&self) -> Option<Names> {
         self.structures.then_some(self.structure_names)
@@ -102,7 +105,7 @@ impl Default for Settings {
             recent: vec![],
             bookmarks: BTreeMap::new(),
             projects: BTreeMap::new(),
-            symbol_server: "https://msdl.microsoft.com/download/symbols".into(),
+            symbol_server: MICROSOFT.into(),
             launches: BTreeMap::new(),
             assistant: String::new(),
             symbol_folders: vec![],

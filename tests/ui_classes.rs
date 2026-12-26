@@ -1290,7 +1290,7 @@ fn menus_and_fields_give_the_keyboard_back() {
 
 // ---------------------------------------------------------------- Without the debugger
 
-const NEEDS: &str = "This needs the debugger. Attach to it first";
+const NEEDS: &str = "This needs the debugger. Debug it first";
 /// No program has such a number, so nothing real is ever attached to from here.
 const NOBODY: u32 = u32::MAX - 3;
 
@@ -1396,7 +1396,7 @@ fn what_needs_the_debugger_says_so_in_the_pane() {
     fn heard(h: &mut H, how: &str) {
         settle(h, 5);
         assert_eq!(h.state().messages(), [NEEDS], "{how}");
-        assert!(h.query_by_label("Attach").is_some(), "{how}: {:?}", labels(h));
+        assert!(h.query_all_by_label("Debug it").count() == 2, "{how}: {:?}", labels(h));
         assert!(h.state().program.sent.is_empty() && h.state().classes.pane.who.is_none() && h.state().debug.breakpoints.is_empty(), "{how}");
         assert!(!labels(h).iter().any(|l| l.contains("has written it yet")), "{how}");
         // Messages leave after some seconds.
@@ -1437,7 +1437,7 @@ fn what_needs_the_debugger_says_so_in_the_pane() {
     // Registers belong to a stop.
     act(&mut h, Act::Open { at: "rcx".into(), ty: "Player".into() });
     settle(&mut h, 10);
-    assert!(labels(&h).iter().any(|l| l == NEEDS) && h.query_by_label("Attach").is_some(), "{:?}", labels(&h));
+    assert!(labels(&h).iter().any(|l| l == NEEDS) && h.query_all_by_label("Debug it").count() == 2, "{:?}", labels(&h));
     shot(&mut h, "classes-look-registers");
     // The debugger has let go of it, and it is looked at from now on: a question that was open is over.
     let (mut h, _) = player();

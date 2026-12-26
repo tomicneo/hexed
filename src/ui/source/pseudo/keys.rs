@@ -149,7 +149,7 @@ pub fn does(app: &mut App, ctx: &Context, s: &mut Shown, cmd: Cmd) -> bool {
             app.dialog = Some(Dialog::Note { at, text });
         }
         // About an instruction, so that has to be the one at the cursor.
-        Cmd::LogHere | Cmd::Condition => {
+        Cmd::LogHere | Cmd::Condition | Cmd::Bookmark | Cmd::Explain => {
             let (to, now) = (entry(&page, line), ctx.input(|i| i.time));
             if let Some(d) = app.doc_mut() && let Some(at) = to.and_then(|va| d.image.as_ref()?.va_to_offset(va)) {
                 d.jump(at..at + 1, false, now);
@@ -160,6 +160,12 @@ pub fn does(app: &mut App, ctx: &Context, s: &mut Shown, cmd: Cmd) -> bool {
         _ => return false,
     }
     true
+}
+
+/// Whether the statement at a line has a breakpoint.
+pub(super) fn set(doc: &Doc, page: &Page, line: u32) -> bool {
+    let Some(line) = page.lines.next(line) else { return false };
+    doc.points.iter().any(|p| p.watch.is_none() && doc.va(p.at).is_some_and(|va| page.lines.code(line).any(|r| r.contains(&va))))
 }
 
 const NO_CODE: &str = "There is no code from this line on";

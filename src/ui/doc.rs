@@ -150,6 +150,12 @@ pub enum Action {
     Definition(source::Of),
     /// Show a line of a source file, named as the PDB does.
     Line { file: String, line: u32 },
+    /// Show the strings with this text in the panel for them.
+    Strings(String),
+    /// Look for a text in the bytes.
+    FindText(String),
+    /// Ask for a folder to look for PDBs in, or leave out the one with this number.
+    SymbolFolders(Option<usize>),
     /// Ask where this file of the PDB is on this computer. The answer goes to `source::found`.
     FindSource(String),
     /// Count offsets from this place in the file, or no longer. Handled by `trail::act`, like the next.
@@ -316,13 +322,21 @@ pub struct SearchState {
 
 #[derive(Default)]
 pub struct StringsState {
-    pub hits: Vec<Hit>,
+    /// Shared with whoever goes through them away from the frame.
+    pub hits: Arc<Vec<Hit>>,
     pub job: Option<Job<Vec<Hit>>>,
     pub generation: Option<u64>,
     pub min: usize,
     pub filter: String,
     pub shown: Vec<u32>,
     pub shown_for: Option<(String, usize)>,
+}
+
+impl StringsState {
+    /// All of them, once they are read.
+    pub fn read(&self) -> Option<Arc<Vec<Hit>>> {
+        (self.generation.is_some() && self.job.is_none()).then(|| self.hits.clone())
+    }
 }
 
 #[derive(Default)]
@@ -582,6 +596,8 @@ impl Basis {
 const PAUSE: f64 = 0.35;
 /// Above this, analysis of an edited file would mean copying it on every pause.
 const REANALYSE_LIMIT: u64 = 128 << 20;
+/// Strings of more than this are read only by who asks for them.
+const UNASKED: u64 = 1 << 30;
 /// Seconds without an edit before anything looks at the bytes again.
 const SETTLED: f64 = 0.5;
 /// Seconds between two looks at what was seen. A program that runs tells something all the time.
@@ -1044,6 +1060,29 @@ impl Doc {
         self.strings.job = Some(Job::spawn(Self::wake(ctx), move |t| crate::re::strings::extract(&snap, min, t)));
     }
 
+    /// Whether the strings can be read without being asked for, as somebody only types.
+    pub fn reads_strings(&self) -> bool {
+        (1..=UNASKED).contains(&self.len())
+    }
+
+    /// The same for somebody who may not want them. A few threads of its own leave the others to what is drawn.
+    pub fn start_strings_calmly(&mut self, ctx: &Context) {
+        // Those of a program change all the time, and whoever needs them as they are now has the panel.
+        let old = self.strings.generation.is_none_or(|g| self.live.is_none() && g != self.buffer.generation);
+        if !old || self.strings.job.is_some() || !self.reads_strings() {
+            return;
+        }
+        let (snap, min) = (self.buffer.snapshot(), self.strings.min);
+        self.strings.generation = Some(self.buffer.generation);
+        self.strings.job = Some(Job::spawn(Self::wake(ctx), move |t| {
+            let read = || crate::re::strings::extract(&snap, min, t);
+            match rayon::ThreadPoolBuilder::new().num_threads(4).build() {
+                Ok(few) => few.install(read),
+                Err(_) => read(),
+            }
+        }));
+    }
+
     /// Advance background work. Returns messages worth telling the user about.
     /// Work out what the bytes at the cursor may be, if that is not known.
     pub fn guess(&mut self) {
@@ -1171,7 +1210,7 @@ impl Doc {
             }
         }
         if let Some(h) = jobs::take(&mut self.strings.job) {
-            self.strings.hits = h;
+            self.strings.hits = Arc::new(h);
             self.strings.shown_for = None;
         }
         if let Some(d) = jobs::take(&mut self.digest_job) {

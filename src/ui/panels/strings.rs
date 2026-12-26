@@ -166,7 +166,7 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, _settings: &mut Settings, a
         return;
     }
     let image = doc.image.clone();
-    let hits = std::mem::take(&mut doc.strings.hits);
+    let hits = doc.strings.hits.clone();
     let digits = if doc.len() > u32::MAX as u64 { 12 } else { format!("{:X}", doc.len()).len().max(4) };
     let cw = ui.fonts_mut(|f| f.glyph_width(&mono(11.0), '0'));
     let shown = std::mem::take(&mut doc.strings.shown);
@@ -222,5 +222,4 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, _settings: &mut Settings, a
         }
     });
     doc.strings.shown = shown;
-    doc.strings.hits = hits;
 }

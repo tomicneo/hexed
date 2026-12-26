@@ -324,6 +324,7 @@ fn names_change_places() {
     assert_eq!(now(&mut h, Cmd::ToggleStructures), None);
     // When it is off, asking for the names switches it on.
     assert_eq!(now(&mut h, Cmd::StructureNames), Some(Names::Inside));
+    hexed::ui::dialogs::turn_to(&h.ctx, hexed::ui::dialogs::Part::Bytes);
     now(&mut h, Cmd::Preferences);
     shot(&mut h, "bounds-preferences");
 }

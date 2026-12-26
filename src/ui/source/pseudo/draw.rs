@@ -18,6 +18,7 @@ use crate::{
         debug::{Typed, edit, over},
         doc::{Action, Doc},
         look::Phase,
+        menus::{self, Menu},
         moment,
         panes::{Hold, Pane, View},
         theme::{self, *},
@@ -261,23 +262,29 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, sto
     }
     typing(app, ui, id, s, page, touch.spot, actions);
 
-    let mut all = vec![Cmd::Follow, Cmd::Rename, Cmd::InterpretAs, Cmd::Definition, Cmd::Xrefs, Cmd::ToggleBreakpoint, Cmd::LogHere, Cmd::Condition, Cmd::AddNote, Cmd::Copy, Cmd::CopyOffset];
-    if pane::look_stopped(app) {
-        all.extend([Cmd::RunToCursor, Cmd::GoOnHere]);
-    }
-    let runs = app.debug.view().is_some_and(|v| v.alive());
-    let live = app.docs[i].live.is_some();
-    pane::menu(ui, &resp, &all, actions, |ui, actions| {
-        if runs && menu_item(ui, ph::SWAP, commands::same_place(live), "") {
-            actions.push(Action::Run(Cmd::SamePlace));
+    let (stopped, runs) = (pane::look_stopped(app), app.debug.view().is_some_and(|v| v.alive()));
+    let doc = &app.docs[i];
+    let picked = pane::menu(ui, &resp, actions, |t| {
+        let mut m = Menu::default();
+        m.go = vec![t.row(Cmd::Follow), t.named(Cmd::Xrefs, "Find references"), t.row(Cmd::Definition), t.named(Cmd::Pseudocode, "Show in the listing")];
+        if runs {
+            m.go.push(t.named(Cmd::SamePlace, commands::same_place(doc.live.is_some())));
         }
-        if menu_item(ui, ph::INFO, "Show what it holds", "Space") {
-            s.eye.peek = true;
+        m.know = vec![t.named(Cmd::Rename, "Rename…"), t.row(Cmd::AddNote), t.row(Cmd::InterpretAs), t.row(Cmd::Bookmark), t.row(Cmd::Explain), menus::own(ph::INFO, "Show what it holds", "Space", 0)];
+        m.stop.push(t.breakpoint(keys::set(doc, page, s.eye.caret.0), true));
+        if stopped {
+            m.stop.push(t.named(Cmd::RunToCursor, "Run to this line"));
+            m.more.push(t.row(Cmd::GoOnHere));
         }
-        if menu_item(ui, ph::COPY, "Copy the function as C", "") {
-            actions.push(Action::CopyText(keys::copied(page), "Pseudocode copied"));
-        }
+        m.copy.push(t.row(Cmd::Copy));
+        m.more.extend([t.row(Cmd::CopyOffset), menus::own(ph::COPY, "Copy the function as C", "", 1)]);
+        m
     });
+    match picked {
+        Some(0) => s.eye.peek = true,
+        Some(_) => actions.push(Action::CopyText(keys::copied(page), "Pseudocode copied")),
+        None => {}
+    }
 }
 
 /// The field for another name or type, where the old one stands.

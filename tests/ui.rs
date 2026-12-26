@@ -486,8 +486,7 @@ fn keys_can_be_those_of_x64dbg() {
     run(&mut h, Cmd::Preferences);
     settle(&mut h, 20);
     shot(&mut h, "preferences");
-    // The themes come first.
-    h.get_by_label("x64dbg").scroll_to_me();
+    h.get_by_label("Bytes and code").click();
     settle(&mut h, 20);
     h.get_by_label("x64dbg").click();
     settle(&mut h, 4);
@@ -608,5 +607,55 @@ mod names {
         // Nothing is fetched by looking.
         press(&mut h, Key::Escape);
         assert!(h.state().dialog.is_none() && doc(&h).download.is_none());
+    }
+
+    /// Whatever is typed as the address of the server is only that, and what cannot be one is said there and
+    /// when it is needed.
+    #[test]
+    fn the_symbol_server_and_the_folders_can_be_set() {
+        let (mut h, _) = exe(Panel::Symbols);
+        learn(&mut h, |k| k.debug = DebugState::Missing(pdb()));
+        let ctx = h.ctx.clone();
+        for (typed_in, note, why) in [
+            ("", "Without one, nothing can be downloaded", "No symbol server is set"),
+            ("srv*C:\\cache", "The symbol server's address must start with https:// or http://", "The symbol server's address must start with https:// or http://"),
+            ("https://", "This is not the address of a symbol server", "This is not the address of a symbol server"),
+        ] {
+            h.state_mut().run(&ctx, Cmd::Preferences);
+            settle(&mut h, 14);
+            click(&mut h, "Programs");
+            ctx.memory_mut(|m| m.request_focus(Id::unique("symbol-server")));
+            h.step();
+            h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+            h.key_press(Key::Backspace);
+            settle(&mut h, 4);
+            typed(&mut h, typed_in);
+            assert_eq!(h.state().settings.symbol_server, typed_in);
+            assert!(h.query_by_label(note).is_some() && h.query_by_label("Use Microsoft's").is_some(), "{typed_in}");
+            shot(&mut h, &format!("preferences-server-{}", typed_in.len()));
+            press(&mut h, Key::Escape);
+            settle(&mut h, 14);
+            assert!(h.state().dialog.is_none());
+            // It says so instead of asking whether to download.
+            h.state_mut().run(&ctx, Cmd::DownloadSymbols);
+            settle(&mut h, 14);
+            assert!(h.state().dialog.is_none() && doc(&h).download.is_none() && h.state().messages().contains(&why), "{:?}", h.state().messages());
+        }
+        // The message leads there, as does the button at the left edge.
+        shot(&mut h, "preferences-offered");
+        h.get_all_by_label("Preferences").max_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().click();
+        settle(&mut h, 14);
+        click(&mut h, "Use Microsoft's");
+        assert_eq!(h.state().settings.symbol_server, Settings::default().symbol_server);
+        assert!(h.query_by_label("Use Microsoft's").is_none() && doc(&h).download.is_none());
+        // What is open looks into the folders from then on.
+        h.state_mut().settings.symbol_folders = vec!["C:\\one".into(), "C:\\two".into()];
+        settle(&mut h, 4);
+        shot(&mut h, "preferences-folders");
+        assert!(h.query_by_label("C:\\one").is_some());
+        h.state_mut().act(&ctx, Action::SymbolFolders(Some(0)));
+        settle(&mut h, 4);
+        assert_eq!(h.state().settings.symbol_folders, [std::path::PathBuf::from("C:\\two")]);
+        assert_eq!(doc(&h).symbols_from.folders, h.state().settings.symbol_folders);
     }
 }

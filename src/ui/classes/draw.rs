@@ -1453,7 +1453,7 @@ fn remarks(f: &Seen, x: &Looked, s: &Pane, st: &State) -> Vec<Remark> {
     match &x.why {
         Some(Why::Mistake(m)) => say(m.text.clone(), true, vec![]),
         // Without the debugger there is no such time.
-        Some(Why::Stands) if f.look.looks() => say(NEEDS.into(), false, f.look.now.map(|v| ("Attach", Way::Go(Action::Attach(v.pid)))).into_iter().collect()),
+        Some(Why::Stands) if f.look.looks() => say(NEEDS.into(), false, f.look.now.map(|v| ("Debug it", Way::Go(Action::Attach(v.pid)))).into_iter().collect()),
         Some(Why::Stands) => say("Known only while the program stands".into(), false, vec![]),
         Some(Why::NotThen) => say("Where it was is not known for this moment".into(), false, vec![]),
         Some(Why::Ended) => say("The program has ended".into(), false, vec![]),

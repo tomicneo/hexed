@@ -3,9 +3,9 @@ use super::{
     anim,
     commands::{self, Cmd, Def, Hands},
     doc::{Action, Doc},
-    panels::common::capital,
+    panels::common::{capital, link},
     panes::{self, Do, View},
-    settings::{Names, Settings},
+    settings::{MICROSOFT, Names, Settings},
     stage,
     theme::{self, *},
     themes::pick,
@@ -18,6 +18,7 @@ use crate::{
     re::{
         call,
         patch::{self, Op},
+        sym::debug::usable,
     },
 };
 use eframe::egui::{
@@ -155,12 +156,7 @@ pub fn show(ctx: &Context, dialog: &mut Option<Dialog>, doc: Option<&mut Doc>, s
         ui.interact(a, anchor_id(), Sense::focusable_noninteractive());
         match d {
             Dialog::Transform { op, key } => transform(ui, op, key, doc, actions),
-            Dialog::Preferences => {
-                // Scrolls where the window is too low for all of it, with the bar beside the switches.
-                ui.spacing_mut().scroll.floating_allocated_width = 12.0;
-                let height = ctx.content_rect().height() - 90.0;
-                ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| preferences(ui, settings, map, discord, actions)).inner
-            }
+            Dialog::Preferences => preferences(ui, settings, map, discord, actions),
             Dialog::Shortcuts => shortcuts(ui),
             Dialog::ConfirmClose { name, .. } => confirm(
                 ui,
@@ -383,8 +379,11 @@ fn download(ui: &mut Ui, pdb: &str, server: &str, doc: Option<&mut Doc>) -> Outc
     out
 }
 
-fn own_focus() -> [Id; 3] {
-    [anchor_id(), key_id(), search_id()]
+fn own_focus() -> [Id; 4] {
+    [anchor_id(), key_id(), search_id(), server_id()]
+}
+fn server_id() -> Id {
+    Id::unique("symbol-server")
 }
 fn before_id() -> Id {
     Id::unique("dialog-focus-before")
@@ -607,19 +606,69 @@ pub(super) fn stepper(ui: &mut Ui, value: &mut f32, (least, most, by): (f32, f32
     });
 }
 
+/// The parts of Preferences.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Part {
+    #[default]
+    Appearance,
+    Bytes,
+    Programs,
+    General,
+}
+
+/// How high the part below the switch is, unless the window is lower. All are the same, so that the switch stays
+/// under the pointer.
+const PART: f32 = 470.0;
+
+/// Preferences open at this part. The last one is known as long as hexed runs.
+pub fn turn_to(ctx: &Context, part: Part) {
+    ctx.data_mut(|d| d.insert_temp(Id::unique("preferences-part"), part));
+}
+
 fn preferences(ui: &mut Ui, s: &mut Settings, map: bool, discord: Status, actions: &mut Vec<Action>) -> Outcome {
+    let id = Id::unique("preferences-part");
+    let mut part: Part = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     heading(ui, "Preferences");
     ui.add_space(14.0);
-    pick::themes(ui, s);
+    if segmented(ui, "preferences", &[(Part::Appearance, "Appearance"), (Part::Bytes, "Bytes and code"), (Part::Programs, "Programs"), (Part::General, "General")], &mut part) {
+        turn_to(ui.ctx(), part);
+    }
+    ui.add_space(14.0);
+    // Scrolls where the window is too low for all of it, with the bar beside the switches.
+    ui.spacing_mut().scroll.floating_allocated_width = 12.0;
+    let height = PART.min(ui.ctx().content_rect().height() - 170.0);
+    ScrollArea::vertical().id_salt(("preferences", part as u8)).max_height(height).min_scrolled_height(height).auto_shrink(false).show(ui, |ui| match part {
+        Part::Appearance => appearance(ui, s),
+        Part::Bytes => bytes_and_code(ui, s, map, actions),
+        Part::Programs => programs(ui, s, actions),
+        Part::General => general(ui, s, discord, actions),
+    });
+    Outcome::Stay
+}
+
+fn parted(ui: &mut Ui) {
     ui.add_space(8.0);
     hline(ui);
     ui.add_space(8.0);
+}
 
+fn appearance(ui: &mut Ui, s: &mut Settings) {
+    // Room for the outline of a theme.
+    ui.add_space(2.0);
+    pick::themes(ui, s);
+    parted(ui);
     setting(ui, "Font size", |ui| stepper(ui, &mut s.font_size, (9.0, 24.0, 0.5), ("Smaller text", "Larger text"), |v| format!("{v:.1}")));
     let whole = panes::zoom::INTERFACE;
     setting(ui, "Interface size", |ui| {
         stepper(ui, &mut s.interface, (*whole.start(), *whole.end(), 0.05), ("Smaller interface", "Larger interface"), |v| format!("{:.0} %", v * 100.0))
     });
+    switch(ui, "Reduce motion", &mut s.reduce_motion);
+    switch(ui, "Mouse pointer of hexed", &mut s.own_pointer);
+}
+
+fn bytes_and_code(ui: &mut Ui, s: &mut Settings, map: bool, actions: &mut Vec<Action>) {
+    setting(ui, "Keys", |ui| segmented(ui, "hands", &[(Hands::Hexed, "hexed"), (Hands::X64dbg, "x64dbg")], &mut s.hands));
+    parted(ui);
     setting(ui, "Columns", |ui| segmented(ui, "columns", &[(0, "Fit"), (8, "8"), (16, "16"), (24, "24"), (32, "32")], &mut s.columns));
     setting(ui, "Addresses", |ui| segmented(ui, "addresses", &[(false, "File offset"), (true, "Virtual address")], &mut s.show_va));
     setting(ui, "Byte colours", |ui| segmented(ui, "colors", &ByteColors::ALL.map(|c| (c, c.label())), &mut s.colors));
@@ -631,11 +680,8 @@ fn preferences(ui: &mut Ui, s: &mut Settings, map: bool, discord: Status, action
     for (i, b) in [0x00, 0x04, 0x1B, 0x48, 0x65, 0x78, 0x80, 0x9C, 0xC7, 0xE8, 0xFF, 0x00].into_iter().enumerate() {
         ui.painter().text(pos2(rect.left() + 140.0 + i as f32 * cw * 2.9, rect.center().y), Align2::LEFT_CENTER, format!("{b:02X}"), font.clone(), byte_color(b, s.colors));
     }
-    ui.add_space(10.0);
-    hline(ui);
-    ui.add_space(8.0);
-    setting(ui, "Keys", |ui| segmented(ui, "hands", &[(Hands::Hexed, "hexed"), (Hands::X64dbg, "x64dbg")], &mut s.hands));
-    ui.add_space(4.0);
+    ui.add_space(2.0);
+    parted(ui);
     switch(ui, "Mark where structures begin and end", &mut s.structures);
     if s.structures {
         setting(ui, "Their names", |ui| segmented(ui, "structure-names", &[(Names::Inside, "Inside the bytes"), (Names::Beside, "Beside them")], &mut s.structure_names));
@@ -646,24 +692,73 @@ fn preferences(ui: &mut Ui, s: &mut Settings, map: bool, discord: Status, action
         actions.push(Action::Shown(View::Map, shown));
     }
     switch(ui, "Show the toolbar", &mut s.toolbar);
-    switch(ui, "Reduce motion", &mut s.reduce_motion);
-    switch(ui, "Mouse pointer of hexed", &mut s.own_pointer);
+}
+
+/// Where the names and lines of programs come from.
+fn programs(ui: &mut Ui, s: &mut Settings, actions: &mut Vec<Action>) {
+    let title = |ui: &mut Ui, text: &str| {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+        text_at(ui, pos2(r.left(), r.center().y - 2.0), text, theme::ui(13.0), TEXT(), r.width());
+    };
+    title(ui, "Symbol server");
+    ui.scope(|ui| {
+        // Room for the outline of the field.
+        ui.set_width(ui.available_width() - 2.0);
+        // Nothing is asked for here: only "Download" goes to the server, and it says first what it sends.
+        let wrong = usable(&s.symbol_server).err().filter(|_| !s.symbol_server.trim().is_empty());
+        field(ui, server_id(), &mut s.symbol_server, "https://", ph::GLOBE, true, wrong.is_some());
+        let (text, color) = match wrong {
+            Some(why) => (why, ERROR()),
+            None if s.symbol_server.trim().is_empty() => ("Without one, nothing can be downloaded", FAINT()),
+            None => ("Asked for the PDB of a program, and only when you say so", FAINT()),
+        };
+        hint_line(ui, text, color);
+    });
+    if s.symbol_server.trim() != MICROSOFT {
+        ui.add_space(4.0);
+        if button(ui, "Use Microsoft's", Tone::Quiet).clicked() {
+            s.symbol_server = MICROSOFT.into();
+        }
+        ui.add_space(4.0);
+    }
+    parted(ui);
+    title(ui, "Symbol folders");
+    if s.symbol_folders.is_empty() {
+        hint_line(ui, "PDBs are looked for beside the program and where it was built", FAINT());
+    }
+    for (i, f) in s.symbol_folders.iter().enumerate() {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+        let path = f.display().to_string();
+        text_at(ui, r.left_center(), &path, mono(12.0), DIM(), r.width() - 40.0);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &path));
+        resp.on_hover_text(&path);
+        let mut u = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(r.right() - 32.0, r.top() + 2.0), r.max)));
+        if icon_button(&mut u, ph::TRASH, "Do not look in this folder any more", 26.0).clicked() {
+            actions.push(Action::SymbolFolders(Some(i)));
+        }
+    }
+    ui.add_space(6.0);
+    if button(ui, "Add folder…", Tone::Quiet).clicked() {
+        actions.push(Action::SymbolFolders(None));
+    }
+}
+
+fn general(ui: &mut Ui, s: &mut Settings, discord: Status, actions: &mut Vec<Action>) {
     switch(ui, "Keep the original as .bak on first save", &mut s.backup);
-    ui.add_space(8.0);
-    hline(ui);
-    ui.add_space(8.0);
     activity(ui, s, discord);
+    parted(ui);
     setting(ui, "Assistant", |ui| {
         if button(ui, "Services and permissions…", Tone::Quiet).clicked() {
             actions.push(Action::Run(Cmd::AssistantSetup));
         }
     });
-    setting(ui, "Pseudocode", |ui| {
-        if button(ui, "Copy its licence", Tone::Quiet).on_hover_text("It is made with the decompiler of Ghidra, under the Apache License 2.0").clicked() {
+    parted(ui);
+    hint_line(ui, "Pseudocode is made with the decompiler of Ghidra", FAINT());
+    ui.horizontal(|ui| {
+        if link(ui, "Copy its licence", false).on_hover_text("The Apache License 2.0").clicked() {
             actions.push(Action::CopyText(format!("{}\n{}", crate::re::decompile::NOTICE, crate::re::decompile::LICENSE), "Licence copied"));
         }
     });
-    Outcome::Stay
 }
 
 /// What Discord may show, and how that is going.
@@ -707,7 +802,7 @@ fn group(c: Cmd) -> usize {
         | WhereFrom | ThisIsInput | GoOnHere | RunOut | RunToNew | FlipBranch | Skip | Hold | KeepValue | Learn | NewRound | Forget | SamePlace | CompareModule | ModuleAsFile | BreakOnWrite
         | BreakOnUse | StopAtThrow | StopAtLoad | StopAtThread | StopAtText | StopAtAll | LogAll => 5,
         Explain | WhyStopped | Assistant | AllowOnce | Deny | Rename | InterpretAs | TypeFromUse | AddNote | LoadSymbols | DownloadSymbols | Xrefs | Bookmark | Signature | UniqueSignature | Compare | EndCompare | ToggleEndian | ClassHere | NewClass | ImportClasses | ExportClasses | WhoWrites | WhoUses | WorkOutFields => 3,
-        Show(_) | CodeInMiddle | AssistantSetup | Classes | ToggleLeft | ToggleRight | ToggleToolbar | ToggleGutter | ToggleStructures | StructureNames | Columns(_) | Preferences | Theme | NextTheme | FullLight | Shortcuts => 4,
+        Show(_) | AssistantSetup | Classes | ToggleLeft | ToggleRight | ToggleToolbar | ToggleGutter | ToggleStructures | StructureNames | Columns(_) | Preferences | Theme | NextTheme | FullLight | Shortcuts => 4,
     }
 }
 
@@ -778,7 +873,9 @@ fn shortcuts(ui: &mut Ui) -> Outcome {
     rows.extend(own(PANES));
     groups.push(("Panes", rows));
     groups.push(("In the grid", own(GRID)));
-    groups.push(("Single keys in the hex column", commands::singles()));
+    groups.push(("Single keys in bytes and code", commands::singles()));
+    groups.push(("In Classes", super::classes::keys::listed()));
+    groups.push(("In Find anything", own(super::palette::PREFIXES)));
     for g in &mut groups {
         let all = q.len() > 2 && g.0.to_lowercase().starts_with(&q);
         g.1.retain(|(a, b)| all || hit(a, b));

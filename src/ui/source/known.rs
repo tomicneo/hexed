@@ -351,7 +351,7 @@ pub struct Known {
     pub(super) main: Option<Range<u64>>,
     /// The call that is shown, where this document has it.
     pub(super) stop: Option<super::follow::Stop>,
-    pub(super) files: Vec<String>,
+    pub(super) files: Arc<Vec<String>>,
     /// Goes up whenever something could be answered better than before.
     pub(super) version: u64,
     lines: RefCell<Cache<u64, super::At>>,
@@ -494,9 +494,10 @@ impl Known {
     fn changed(&mut self) {
         self.version += 1;
         *self.lines.borrow_mut() = Cache::default();
-        self.files = self.modules.iter().filter_map(Module::open).flat_map(|l| l.pdb.lines.files()).cloned().collect();
+        let mut files: Vec<String> = self.modules.iter().filter_map(Module::open).flat_map(|l| l.pdb.lines.files()).cloned().collect();
         // The user's own files among a thousand of others.
-        self.files.sort_by_key(|f| ground::whose(f).is_some());
+        files.sort_by_key(|f| ground::whose(f).is_some());
+        self.files = Arc::new(files);
     }
 
     /// The user is back from somewhere else, where files may have been edited.

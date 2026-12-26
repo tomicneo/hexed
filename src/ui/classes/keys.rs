@@ -223,6 +223,20 @@ pub const TABLE: &[(Do, &str, &str, Keys, Group)] = &[
     (Do::Declaration, "Show the declaration", ph::FILE_CODE, Keys::Of(Cmd::Definition), Group::Class),
 ];
 
+/// These have a key and no place in the menu.
+const UNLISTED: &[(Do, &str)] = &[(Do::Goto, "Go to an address"), (Do::Filter, "Filter the fields"), (Do::StopOnUse, "Stop when it is used"), (Do::OnlyChanged, "Only what changed")];
+
+/// What can be done among the rows, with all keys of each, for the list of shortcuts.
+pub fn listed() -> Vec<(String, String)> {
+    let labelled = TABLE.iter().filter(|t| !t.1.is_empty()).map(|t| (t.0, t.1));
+    let keys = |what: Do| {
+        let mut all: Vec<String> = TABLE.iter().filter(|t| t.0 == what).map(|t| t.3.text()).filter(|k| !k.is_empty()).collect();
+        all.dedup();
+        all.join(" or ")
+    };
+    labelled.chain(UNLISTED.iter().copied()).map(|(what, name)| (name.to_string(), keys(what))).filter(|r| !r.1.is_empty()).collect()
+}
+
 /// The first key of something, for the menu and for tooltips.
 pub fn text(what: Do) -> String {
     TABLE.iter().find(|t| t.0 == what).map(|t| t.3.text()).unwrap_or_default()

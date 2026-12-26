@@ -33,6 +33,21 @@ impl Partial {
     }
 }
 
+/// Whether something can be the address of a symbol server, or what is wrong with it. Asks nobody.
+pub fn usable(server: &str) -> Result<(), &'static str> {
+    let server = server.trim();
+    if server.is_empty() {
+        return Err("No symbol server is set");
+    }
+    let Some(host) = server.strip_prefix("https://").or_else(|| server.strip_prefix("http://")) else {
+        return Err("The symbol server's address must start with https:// or http://");
+    };
+    if host.starts_with(['/', ':', '?', '#']) || host.is_empty() || server.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return Err("This is not the address of a symbol server");
+    }
+    Ok(())
+}
+
 /// Download a PDB into `cache` and return where it is. Only called when the user asks.
 /// The error is a plain sentence. Sends nothing but the PDB's name and key.
 pub fn download(id: &PdbId, server: &str, cache: &Path, token: &Token) -> Result<PathBuf, String> {
@@ -43,11 +58,9 @@ pub fn download(id: &PdbId, server: &str, cache: &Path, token: &Token) -> Result
     if !(33..=40).contains(&id.key.len()) || !id.key.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err("The PDB's key is not one a symbol server would know".into());
     }
+    usable(server)?;
     let server = server.trim().trim_end_matches('/');
     let secure = server.starts_with("https://");
-    if !secure && !server.starts_with("http://") {
-        return Err("The symbol server's address must start with https:// or http://".into());
-    }
     let folder = cache.join(&id.name).join(&id.key);
     let target = folder.join(&id.name);
     if open(&target, token).is_ok_and(|d| pdb::key(&d).as_ref() == Ok(&id.key)) {

@@ -503,8 +503,8 @@ fn classes_are_laid_over_a_program_that_runs() {
         window::shot(&mut h, &format!("look-class-{}", ptr * 8));
         // Who writes it is not known like this, and nothing of the program is touched to find out.
         write(&mut h, "w");
-        until(&mut h, "it says what is needed", |h| h.state().messages() == ["This needs the debugger. Attach to it first"]);
-        assert!(h.query_by_label("Attach").is_some() && h.state().classes.pane.who.is_none());
+        until(&mut h, "it says what is needed", |h| h.state().messages() == ["This needs the debugger. Debug it first"]);
+        assert!(h.query_all_by_label("Debug it").count() == 2 && h.state().classes.pane.who.is_none());
 
         // The program gets a number and answers.
         open(&mut h, &place("question"));
@@ -548,7 +548,7 @@ fn classes_are_laid_over_a_program_that_runs() {
         until(&mut h, "its value", |h| value(h, "beats").is_some());
         h.state_mut().act(&ctx, Action::Attach(child.0.id()));
         until(&mut h, "it is debugged", |h| h.state().debug.view().is_some_and(|v| v.stopped() && !v.looks) && !h.state().busy());
-        assert!(!h.state().messages().contains(&"This needs the debugger. Attach to it first"), "that is done");
+        assert!(!h.state().messages().contains(&"This needs the debugger. Debug it first"), "that is done");
         h.state_mut().run(&ctx, Cmd::DebugRun);
         until(&mut h, "it runs", |h| h.state().debug.view().unwrap().status == Status::Running);
         h.state_mut().run(&ctx, Cmd::WhoWrites);

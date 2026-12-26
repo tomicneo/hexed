@@ -19,7 +19,7 @@ mod names;
 mod pdb;
 mod types;
 
-pub use fetch::download;
+pub use fetch::{download, usable};
 pub(crate) use {
     names::{compact, parts},
     pdb::{Bytes, Map, key, with},
