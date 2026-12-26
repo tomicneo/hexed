@@ -2776,7 +2776,8 @@ pub fn renamed_ask(question: &str, old: &str, new: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Whether many at once are what they are one by one, with all slots at hand. Says how many worked.
+    /// Whether many at once are what they are one by one, with all slots at hand, and whether they worked. Both ways
+    /// refuse the same ones. Why may differ, as only the slots around a place are looked at for it.
     fn same_as_alone(source: &str, ops: &[Op]) -> bool {
         let y = Yours::read(source, &Types::default(), 8);
         let read = y.taken_apart("A").unwrap();
@@ -2788,11 +2789,12 @@ mod tests {
         let (mut one, mut many) = (Work::new(&y, &read, &|| true), Work::new(&y, &read, &|| true));
         let (a, b) = (plain.iter().try_for_each(|o| one.apply(o)), many.each(ops, Work::place, Work::apply));
         let (a, b) = (done(a, one), done(b, many));
-        if let (Ok(a), Ok(b)) = (&a, &b) && let Some((a, b)) = a.1.iter().zip(&b.1).find(|(a, b)| a != b) {
-            panic!("{a:?} is {b:?} after {ops:?} in\n{source}");
+        match (&a, &b) {
+            (Err(_), Err(_)) => return false,
+            (Ok(a), Ok(b)) if let Some((a, b)) = a.1.iter().zip(&b.1).find(|(a, b)| a != b) => panic!("{a:?} is {b:?} after {ops:?} in\n{source}"),
+            _ => assert_eq!(a, b, "{ops:?} in\n{source}"),
         }
-        assert_eq!(a, b, "{ops:?} in\n{source}");
-        a.is_ok()
+        true
     }
 
     #[test]
@@ -2803,10 +2805,14 @@ mod tests {
             (seed >> 8) as usize % n
         };
         let mut worked = 0;
+        // Changes with a new name, with bytes put in, and with some taken out.
+        let mut with = [0; 3];
         for case in 0..3000 {
             let mut source = String::from("struct A {\n");
             for i in 0..20 + any(80) {
-                source += &match any(9) {
+                source += &match any(10) {
+                    // Called like one that gets its name from its place, which is mostly another one.
+                    9 => format!("    int field_{:X};\n", 4 * i),
                     0..3 => format!("    BYTE unknown_{i}[{}];\n", 1 + any(24)),
                     3 => format!("    int a{i};\n"),
                     4 => format!("    char c{i}; // letter {i}\n"),
@@ -2830,14 +2836,29 @@ mod tests {
             }
             let kind = any(4);
             let mut covered = 0;
+            // By how much those behind have moved, which can only be told from the first to the last.
+            let (mut moved, ordered) = (0, case % 3 != 0);
             let mut ops = vec![];
             for (offset, len, name) in rows {
-                if kind < 3 && case % 3 != 0 && offset < covered {
+                if kind < 3 && ordered && offset < covered {
                     continue;
                 }
                 let (ty, size) = [("int", 4), ("char", 1), ("double", 8), ("void *", 8), ("float[3]", 12)][any(5)];
+                let old = offset;
+                let offset = offset.checked_add_signed(moved).unwrap();
                 let at = At { offset, len, name };
-                ops.push(match (kind, any(12)) {
+                ops.push(match (kind, any(24)) {
+                    // Some of these names are taken, or will be by one that is called after its place.
+                    (_, 12 | 13) => Op::Rename { at, name: vec![format!("field_{offset:X}"), format!("field_{:X}", offset + 8), format!("unknown_{:X}", offset + 8), format!("own_{old:X}"), "a1".into()].swap_remove(any(5)) },
+                    (_, 14) => {
+                        let len = 1 + any(16) as u32;
+                        moved += if ordered { len as i32 } else { 0 };
+                        Op::Insert { at: offset, len }
+                    }
+                    (_, 15) => {
+                        moved -= if ordered { len as i32 } else { 0 };
+                        Op::Remove { from: offset, len }
+                    }
                     (_, 0) => Op::Unknown { from: offset, len },
                     (_, 1) => Op::Comment { at, text: "seen".into() },
                     (_, 2) => Op::Type { at, ty: ty.into(), over: Over::Shift },
@@ -2847,11 +2868,21 @@ mod tests {
                     (2, _) if at.name.is_empty() && size <= len => Op::Fields(vec![New { offset, ty: ty.into(), name: ["", "same"][any(2)].into(), comment: String::new() }]),
                     _ => Op::Type { at, ty: ty.into(), over: Over::Cover },
                 });
-                covered = offset + len.max(size);
+                covered = old + len.max(size);
             }
             // As few as work, so that not all of them end at the first that does not.
             ops.truncate(1 + any(ops.len().max(1)));
-            worked += same_as_alone(&source, &ops) as usize;
+            // Where one of them is refused, those before it may still work.
+            let whole = ops.len();
+            while !ops.is_empty() && !same_as_alone(&source, &ops) {
+                ops.truncate(ops.len() / 2);
+            }
+            if !ops.is_empty() {
+                worked += (ops.len() == whole) as usize;
+                let any = |is: fn(&Op) -> bool| ops.len() > 1 && ops.iter().any(is);
+                let has = [any(|o| matches!(o, Op::Rename { .. })), any(|o| matches!(o, Op::Insert { .. })), any(|o| matches!(o, Op::Remove { .. }))];
+                with.iter_mut().zip(has).for_each(|(n, has)| *n += has as usize);
+            }
             let mut fields = vec![];
             for o in &ops {
                 if let Op::Fields(all) = o {
@@ -2860,8 +2891,8 @@ mod tests {
             }
             worked += (!fields.is_empty() && same_as_alone(&source, &[Op::Fields(fields)])) as usize;
         }
-        println!("{worked} worked");
-        assert!(worked > 400);
+        println!("{worked} worked as a whole, {with:?} with names, bytes put in and bytes taken out");
+        assert!(worked > 400 && with.iter().all(|n| *n > 200), "{worked} {with:?}");
     }
 
     #[test]
