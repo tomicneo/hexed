@@ -65,6 +65,16 @@ pub enum Failed {
 }
 
 impl Graph {
+    /// Whether there is little enough of it for `plan` to make a picture.
+    pub fn fits(&self) -> bool {
+        if self.blocks.is_empty() {
+            return false;
+        }
+        let (back, layer) = layers(self);
+        let edges = self.blocks.iter().enumerate().flat_map(|(from, b)| b.out.iter().zip(&back[from]).map(move |(&(to, _), &back)| (from, to, back)));
+        self.blocks.len() + edges.map(|(from, to, back)| through(&layer, from, to, back).len()).sum::<usize>() <= LONGEST
+    }
+
     /// The block and the instruction in it that a file offset belongs to.
     pub fn find(&self, at: u64) -> Option<(usize, usize)> {
         // Blocks can overlap where code jumps into the middle of an instruction. One that has an
@@ -341,9 +351,14 @@ fn layers(g: &Graph) -> (Vec<Vec<bool>>, Vec<usize>) {
     (back, layer)
 }
 
+/// The layers in which a line makes room for itself between the boxes.
+fn through(layer: &[usize], from: usize, to: usize, back: bool) -> Range<usize> {
+    if back { layer[to]..layer[from] + 1 } else { layer[from] + 1..layer[to] }
+}
+
 /// Give every box its place. `sizes` are theirs. `None` if there is too much for a picture.
 pub fn plan(g: &Graph, sizes: &[At]) -> Option<Plan> {
-    if g.blocks.is_empty() {
+    if !g.fits() {
         return None;
     }
     let (back, layer) = layers(g);
@@ -354,9 +369,8 @@ pub fn plan(g: &Graph, sizes: &[At]) -> Option<Plan> {
         for (k, &(to, way)) in b.out.iter().enumerate() {
             let back = back[from][k];
             let mut line = Line { from, to, way, back, links: vec![], beside: vec![], off: [0.0; 2] };
-            let through = if back { layer[to]..layer[from] + 1 } else { layer[from] + 1..layer[to] };
             let mut last = (!back).then_some(from);
-            for l in through {
+            for l in through(&layer, from, to, back) {
                 nodes.push(Node { layer: l, wide: 0.0, x: 0.0, block: false });
                 let new = nodes.len() - 1;
                 if back {
@@ -373,9 +387,6 @@ pub fn plan(g: &Graph, sizes: &[At]) -> Option<Plan> {
                 links.push(Link { ends: [last?, to], off: [0.0; 2] });
             }
             lines.push(line);
-            if nodes.len() > LONGEST {
-                return None;
-            }
         }
     }
     let mut net = Net::new(nodes, links, &lines, g.first);

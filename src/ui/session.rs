@@ -46,6 +46,8 @@ pub struct Program {
     home: Option<u64>,
     /// What was loaded while it ran. The program of the end has nothing any more.
     modules: Arc<[Module]>,
+    /// Files that were saved under another path while it ran. Its breakpoints get their names once it has ended.
+    renamed: Vec<Renamed>,
     /// The user has changed the program, and whether that was said already.
     changed: (bool, bool),
     pub edits: change::Edits,
@@ -54,6 +56,15 @@ pub struct Program {
     pub(super) refused: Option<&'static str>,
     /// Commands sent to a stand-in for a session, for tests to look at.
     pub sent: Vec<Command>,
+}
+
+/// A file that is another one now, with its breakpoints.
+#[derive(Clone)]
+pub(super) struct Renamed {
+    pub from: Option<PathBuf>,
+    pub to: PathBuf,
+    /// What it was called, which is what places in it go by.
+    pub name: String,
 }
 
 /// Why nothing can be changed in some programs that are looked at.
@@ -252,14 +263,15 @@ pub fn act(app: &mut App, ctx: &Context, action: Action) {
         Action::Stop { places, then } => {
             put(app, places.into_iter().map(|(place, trigger)| Breakpoint { trigger, then, ..Breakpoint::at(place) }).collect());
         }
-        Action::SetPoint(id, b) => {
+        Action::SetPoint(id, was, b) => {
             if out_of_reach(app, [&b.place].into_iter()) {
                 return;
             }
-            // Without a debugger they have no numbers.
+            // Without a debugger they have no numbers. Events have no place to tell them apart by, so the one that
+            // this is about is looked for first.
             let n = match app.debug.view().filter(|v| v.debugged()).zip(id) {
                 Some((v, id)) => v.breakpoints.iter().find(|x| x.id == id).map(|x| x.id as usize),
-                None => Set::of(app).find(&b).map(|x| x.0),
+                None => was.and_then(|was| number(app, &was)).or_else(|| Set::of(app).find(&b).map(|x| x.0)),
             };
             match n {
                 Some(n) => exchange(app, n, b),
@@ -268,7 +280,7 @@ pub fn act(app: &mut App, ctx: &Context, action: Action) {
         }
         // Nothing of the program is touched by it, so this is possible while one is only looked at.
         Action::Waiting(b, what) => {
-            let Some(i) = app.debug.breakpoints.iter().position(|x| *x == b).filter(|_| !app.debug.debugged()) else { return };
+            let Some(i) = number(app, &b).filter(|_| !app.debug.debugged()) else { return };
             match what {
                 Wait::Turn => app.debug.breakpoints[i].enabled ^= true,
                 Wait::Remove => _ = app.debug.breakpoints.remove(i),
@@ -399,8 +411,25 @@ pub(super) fn pieces(at: u64, len: u64) -> Option<Vec<(u64, u8)>> {
     (out.len() <= 4).then_some(out)
 }
 
-/// Breakpoints that are set, by where they are. Each has its number in the program or, without one, in
-/// the list.
+/// Breakpoints that are set, each with its number in the program or, without one, in the list.
+fn numbered(app: &App) -> Vec<(usize, Breakpoint)> {
+    match app.debug.view().filter(|v| v.debugged()) {
+        Some(v) => v.breakpoints.iter().filter(|b| !b.spec.quiet).map(|b| (b.id as usize, b.spec.clone())).collect(),
+        None => app.debug.breakpoints.iter().cloned().enumerate().collect(),
+    }
+}
+
+/// The number of this very one. Of several that say the same, it is the one that is kept with the same files.
+fn number(app: &App, b: &Breakpoint) -> Option<usize> {
+    let mut all = numbered(app);
+    // What the engine makes of its texts is no part of it.
+    let plain = |b: &Breakpoint| Breakpoint { lowered: Default::default(), ..b.clone() };
+    let b = plain(b);
+    all.retain(|x| plain(&x.1) == b);
+    all.iter().find(|x| x.1.homes.0 == b.homes.0).or(all.first()).map(|x| x.0)
+}
+
+/// The same by where they are.
 struct Set {
     view: Option<Arc<View>>,
     by: HashMap<Place, Vec<(usize, Breakpoint)>>,
@@ -409,12 +438,8 @@ struct Set {
 impl Set {
     fn of(app: &App) -> Self {
         let view = app.debug.view().filter(|v| v.debugged());
-        let all: Vec<_> = match &view {
-            Some(v) => v.breakpoints.iter().filter(|b| !b.spec.quiet).map(|b| (b.id as usize, b.spec.clone())).collect(),
-            None => app.debug.breakpoints.iter().cloned().enumerate().collect(),
-        };
         let mut set = Self { view, by: HashMap::new() };
-        all.into_iter().for_each(|(n, b)| set.add(n, b));
+        numbered(app).into_iter().for_each(|(n, b)| set.add(n, b));
         set
     }
     fn add(&mut self, n: usize, b: Breakpoint) {
@@ -1122,7 +1147,7 @@ impl App {
         change::leave(self, ctx);
         self.put_away_memory(ctx.input(|i| i.time));
         self.debug.refused = None;
-        self.program = Program { home: self.doc().map(|d| d.id), ..Default::default() };
+        self.program = Program { home: self.doc().map(|d| d.id), renamed: std::mem::take(&mut self.program.renamed), ..Default::default() };
         self.forget_run();
     }
 
@@ -1239,6 +1264,12 @@ impl App {
         Some(va..va + (r.end - r.start))
     }
 
+    /// Where the instruction that the cursor is on begins in the program.
+    pub(super) fn instruction_live(&self) -> Option<u64> {
+        let d = self.doc()?;
+        Some(d.va(d.beginning(d.focus().start))?.wrapping_add(self.debug.look().on(d).slide))
+    }
+
     pub(super) fn send(&mut self, mut c: Command) {
         if let Some(v) = self.debug.view().filter(|v| v.alive() && v.looks) {
             match c {
@@ -1331,7 +1362,9 @@ impl App {
             let (looked, modules) = (self.docs[i].va(self.docs[i].focus().start), self.program.modules.clone());
             self.close(i);
             let place = |d: &Doc| in_file(d, looked?, &modules);
-            let home = self.docs.iter().position(|d| Some(d.id) == self.program.home).or_else(|| self.docs.iter().position(|d| place(d).is_some()));
+            // The file that has what was read there, and the one that was in front before the start if none has.
+            let first = self.docs.iter().position(|d| Some(d.id) == self.program.home);
+            let home = first.filter(|i| place(&self.docs[*i]).is_some()).or_else(|| self.docs.iter().position(|d| place(d).is_some())).or(first);
             if was_active && let Some(home) = home {
                 self.active = home;
                 // Whoever was reading there goes on reading, in the file.
@@ -1460,10 +1493,20 @@ impl App {
         let memory = self.debug.memory_doc;
         let alive = self.debug.view().filter(|v| v.alive());
         let waiting: Vec<&Breakpoint> = self.debug.breakpoints.iter().filter(|b| !b.quiet && !self.debug.debugged()).collect();
-        let files: Vec<String> = self.docs.iter().filter(|d| !waiting.is_empty() && d.buffer.path.is_some()).map(|d| d.name.clone()).collect();
+        let files: Vec<(String, PathBuf)> = self.docs.iter().filter(|_| !waiting.is_empty()).filter_map(|d| Some((d.name.clone(), d.buffer.path.clone()?))).collect();
+        // What is done to one that is kept with a file that is closed would not last, so it is shown again with that.
+        let kept = |b: &Breakpoint| b.homes.0.is_empty() || b.homes.0.iter().any(|h| files.iter().any(|f| same_path(&f.1, h)));
         for d in &mut self.docs {
-            let other = |n: &str| d.live.is_none() && !n.eq_ignore_ascii_case(&d.name) && files.iter().any(|f| f.eq_ignore_ascii_case(n));
-            let mine = |b: &&&Breakpoint| d.image.is_some() && !matches!(&b.place, Place::Module(n, _) | Place::Export(n, _) if other(n));
+            let own = |n: &str| d.live.is_none() && n.eq_ignore_ascii_case(&d.name);
+            let other = |n: &str| d.live.is_none() && files.iter().any(|f| f.0.eq_ignore_ascii_case(n));
+            let mine = |b: &&&Breakpoint| {
+                d.image.is_some()
+                    && match &b.place {
+                        Place::Module(n, _) | Place::Export(n, _) if own(n) => true,
+                        Place::Module(n, _) | Place::Export(n, _) if other(n) => false,
+                        _ => kept(b),
+                    }
+            };
             if !waiting.iter().filter(mine).copied().eq(&d.waiting) {
                 d.waiting = waiting.iter().filter(mine).copied().cloned().collect();
             }
@@ -1667,11 +1710,73 @@ impl App {
     /// Note for new breakpoints which file they are for, while that is still the one in front. They come from
     /// many places, so this looks at all of them.
     pub(super) fn home_points(&mut self) {
+        if !self.debug.debugged() {
+            self.rename_all(|_| true);
+        }
         if self.debug.debugged() || self.debug.breakpoints.iter().all(|b| !b.homes.0.is_empty()) {
             return;
         }
         let Some(home) = self.home_of_points() else { return };
         self.debug.breakpoints.iter_mut().filter(|b| b.homes.0.is_empty()).for_each(|b| b.homes.0.push(home.clone()));
+    }
+
+    /// Breakpoints as the program that is about to start needs them. One that is started again under the name that a
+    /// file had before has them where it had them.
+    pub(super) fn points_for(&mut self, program: &Path) {
+        self.rename_all(|r| !program.file_name().is_some_and(|n| n.eq_ignore_ascii_case(&r.name)));
+    }
+
+    fn rename_all(&mut self, wanted: impl Fn(&Renamed) -> bool) {
+        for r in self.program.renamed.clone().iter().filter(|r| wanted(r)) {
+            self.rename_points(r);
+        }
+    }
+
+    /// Breakpoints in a file that was saved under another name go by that one from now on. The old file has its own
+    /// again when it is opened.
+    fn rename_points(&mut self, r: &Renamed) {
+        let name = r.to.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        if name.eq_ignore_ascii_case(&r.name) {
+            return;
+        }
+        // Another file may still be called that.
+        let taken = self.docs.iter().any(|d| d.live.is_none() && d.name.eq_ignore_ascii_case(&r.name));
+        for b in &mut self.debug.breakpoints {
+            let has = |p: &Path| b.homes.0.iter().any(|h| same_path(h, p));
+            if r.from.as_ref().is_some_and(|f| has(f)) || taken && !has(&r.to) {
+                continue;
+            }
+            if let Place::Module(n, _) | Place::Export(n, _) = &mut b.place
+                && n.eq_ignore_ascii_case(&r.name)
+            {
+                n.clone_from(&name);
+            }
+        }
+    }
+
+    /// Breakpoints that are kept with a file go along when it is saved under another path. Those of a program that
+    /// runs stay where it has them until it ends.
+    pub(super) fn points_follow(&mut self, r: Renamed) {
+        let moved = |b: &Breakpoint| {
+            let from = r.from.as_ref()?;
+            let i = b.homes.0.iter().position(|h| same_path(h, from))?;
+            let mut b = b.clone();
+            b.homes.0[i].clone_from(&r.to);
+            Some(b)
+        };
+        for b in &mut self.debug.breakpoints {
+            if let Some(new) = moved(b) {
+                *b = new;
+            }
+        }
+        if let Some(v) = self.debug.view().filter(|v| v.debugged()) {
+            for (id, b) in v.breakpoints.iter().filter(|b| !b.spec.quiet).filter_map(|b| Some((b.id, moved(&b.spec)?))) {
+                self.send(Command::ChangeBreakpoint(id, b));
+            }
+        } else {
+            self.rename_points(&r);
+        }
+        self.program.renamed.push(r);
     }
 
     /// Breakpoints to keep with a file. Those that are not in a file that is open go with the one they

@@ -130,8 +130,9 @@ pub enum Action {
     KeepEdits(super::change::Edits),
     /// Set breakpoints, or log, at each of these.
     Stop { places: Vec<(Place, Trigger)>, then: Then },
-    /// Exchange the breakpoint of this number, or the one at the same place, or else set it.
-    SetPoint(Option<u32>, Breakpoint),
+    /// Exchange the breakpoint of this number, or the one that was like the second, or one at the same place, or
+    /// else set it.
+    SetPoint(Option<u32>, Option<Breakpoint>, Breakpoint),
     /// The C prototype of the function at an address. Empty takes it back.
     SetProto(u64, String),
     /// Name and type of a stack slot, by function and offset from the stack pointer at its entry.
@@ -859,6 +860,15 @@ impl Doc {
         all.into_iter().find(|i| pos < i.offset + i.len)
     }
 
+    /// Where what is said or done about an instruction belongs: where that begins. Other places stay as they are.
+    pub fn beginning(&self, at: u64) -> u64 {
+        let code = self.image.as_ref().and_then(|i| i.section_at(at)).is_some_and(|s| s.exec);
+        // The graph also shows what is reached by a jump into the middle of another instruction.
+        let drawn = self.disasm.graph.as_ref().and_then(|g| g.as_ref().ok());
+        let shown = drawn.is_some_and(|s| s.graph.find(at).is_some_and(|(b, i)| s.graph.blocks[b].insns[i].offset == at));
+        if code && !shown { self.insn_at(at).map_or(at, |i| i.offset) } else { at }
+    }
+
     /// Whether commands are about something that executes, or the file does not say.
     pub fn in_code(&self) -> bool {
         self.image.as_ref().and_then(|i| i.section_at(self.focus().start)).is_none_or(|s| s.exec)
@@ -1286,10 +1296,17 @@ impl Doc {
         self.facts_job = None;
         self.know_job = None;
         (self.seen_job, self.seen_for) = (None, None);
-        self.search.job = None;
+        // What would not be asked for again counts as not asked for yet.
+        if self.search.job.take().is_some() {
+            self.search.dirty_at = Some(0.0);
+        }
         self.search.refs_job = None;
-        self.strings.job = None;
-        self.digest_job = None;
+        if self.strings.job.take().is_some() {
+            self.strings.generation = None;
+        }
+        if self.digest_job.take().is_some() {
+            self.digests = None;
+        }
         self.scan_job = None;
         self.signature_job = None;
     }

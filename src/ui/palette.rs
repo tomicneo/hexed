@@ -1672,7 +1672,7 @@ fn own_deeds(doc: &Doc, look: &Look, typed: &str) -> Vec<Entry> {
     if let Some(ask) = ask.filter(|_| truth) {
         if let Some((place, Trigger::Execute, _)) = session::stop_here(doc, look, doc.focus()).filter(|s| stops(&s.0)) {
             let condition = session::bare(&stored).to_string();
-            v.push(Entry::new("Stop here when it holds", ph::FUNNEL_SIMPLE, Action::SetPoint(None, Breakpoint { condition, ..Breakpoint::at(place) })));
+            v.push(Entry::new("Stop here when it holds", ph::FUNNEL_SIMPLE, Action::SetPoint(None, None, Breakpoint { condition, ..Breakpoint::at(place) })));
         }
         if commands::possible(Cmd::RunUntil, look, false).is_ok() {
             v.push(Entry::new("Run until it holds", ph::HOURGLASS, Action::Debug(Command::RunUntil(ask))));
@@ -1754,7 +1754,7 @@ fn deeds(doc: &Doc, look: &Look, typed: &str, ask: &Ask) -> Vec<Entry> {
     if !matches!(value, Ok(Value::Text(_)))
         && let Some((place, Trigger::Execute, _)) = session::stop_here(doc, look, doc.focus()).filter(|s| stops(&s.0))
     {
-        v.push(Entry::new("Stop here when it holds", ph::FUNNEL_SIMPLE, Action::SetPoint(None, Breakpoint { condition: bare, ..Breakpoint::at(place) })));
+        v.push(Entry::new("Stop here when it holds", ph::FUNNEL_SIMPLE, Action::SetPoint(None, None, Breakpoint { condition: bare, ..Breakpoint::at(place) })));
     }
     if commands::possible(Cmd::RunUntil, look, false).is_ok() && !matches!(value, Ok(Value::Text(_))) {
         v.push(Entry::new("Run until it holds", ph::HOURGLASS, Action::Debug(Command::RunUntil(ask.clone()))));
@@ -1834,12 +1834,12 @@ fn told(doc: &Doc, look: &Look, prompt: &Prompt, typed: &str, own: bool) -> Resu
     match prompt {
         Prompt::Condition(all) => {
             let condition = if typed.is_empty() { String::new() } else { asking.at(all[0].1.place.clone()).lasting(&source::say::stored(typed, own)).map_err(|e| e.text)?.0 };
-            Ok(all.iter().map(|(id, b)| Action::SetPoint(*id, Breakpoint { condition: condition.clone(), ..b.clone() })).collect())
+            Ok(all.iter().map(|(id, b)| Action::SetPoint(*id, Some(b.clone()), Breakpoint { condition: condition.clone(), ..b.clone() })).collect())
         }
         Prompt::Log(all) => {
             let log = source::say::log_stored(typed, own);
             asking.at(all[0].1.place.clone()).template(&log).map_err(|e| e.text)?;
-            Ok(all.iter().map(|(id, b)| Action::SetPoint(*id, Breakpoint { log: log.clone(), ..b.clone() })).collect())
+            Ok(all.iter().map(|(id, b)| Action::SetPoint(*id, Some(b.clone()), Breakpoint { log: log.clone(), ..b.clone() })).collect())
         }
         Prompt::Returned { pops } => {
             let (value, taken) = typed.split_once(',').map_or((typed, None), |(v, t)| (v, Some(t)));

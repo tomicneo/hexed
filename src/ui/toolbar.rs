@@ -48,6 +48,11 @@ pub(super) fn tool(ui: &mut Ui, at: Rect, id: Id, glyph: &str, name: &str, keys:
     })
 }
 
+/// The place at the right end. What is always there has it, so that it never moves.
+fn outermost(rect: Rect) -> Rect {
+    Rect::from_min_size(pos2(rect.right() - EDGE - BUTTON, rect.center().y - BUTTON / 2.0), vec2(BUTTON, BUTTON))
+}
+
 // ---------------------------------------------------------------- What can be done
 
 pub fn is_pdb(d: &Doc) -> bool {
@@ -133,6 +138,30 @@ impl App {
         if self.settings.toolbar && !self.docs.is_empty() { HEIGHT } else { 0.0 }
     }
 
+    /// What can be shown or not, with its button and whether it is there.
+    fn views(&self) -> Vec<(Cmd, &'static str, &'static str, bool)> {
+        use Cmd::*;
+        let mut views = vec![
+            (Pseudocode, ph::BRACKETS_CURLY, "Pseudocode", self.panes.is_open(View::Pseudo)),
+            (ToggleLeft, ph::SIDEBAR_SIMPLE, "Side panel", self.is_shown(Kind::Side)),
+            (ToggleDebugPanel, ph::SQUARE_SPLIT_VERTICAL, "Debugger panel", self.is_shown(Kind::Debug)),
+            (ToggleRight, ph::SQUARE_SPLIT_HORIZONTAL, "Inspector and code", self.is_shown(Kind::Detail)),
+        ];
+        views.retain(|v| v.0 != ToggleDebugPanel || self.debug.shows());
+        views
+    }
+
+    /// The one button that is there also when the toolbar is not, at the end of the controls of the debugger.
+    /// Returns where they have to end.
+    pub(super) fn layout_button(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) -> f32 {
+        let at = outermost(rect);
+        let button = tool(ui, at, Id::unique(("toolbar", "Layout")), ph::LAYOUT, "Layout", None, Ok(()), mix(DIM(), TEXT(), 0.4));
+        actions.extend(self.layouts(ui, &button, &self.views()));
+        ui.painter().hline(at.left() - GAP..=rect.right(), rect.bottom() - 0.5, Stroke::new(1.0, LINE()));
+        ui.painter().vline(at.left() - GAP / 2.0, rect.center().y - 8.0..=rect.center().y + 8.0, Stroke::new(1.0, LINE_STRONG()));
+        at.left() - GAP
+    }
+
     /// `busy`: the controls of the debugger are in its place, and only its right end stays: as much of it as leaves
     /// them the room to say why the program stopped. Returns where that begins.
     pub(super) fn toolbar(&mut self, ui: &mut Ui, rect: Rect, busy: bool, actions: &mut Vec<Action>) -> f32 {
@@ -152,16 +181,9 @@ impl App {
         let around = [(Back, ph::ARROW_LEFT, "Back"), (Forward, ph::ARROW_RIGHT, "Forward"), (Goto, ph::ARROW_BEND_DOWN_RIGHT, "Go to address"), (Find, ph::MAGNIFYING_GLASS, "Find")];
 
         // ---- From the right: what is shown. It is the same with a program and without one ----
-        let mut views = vec![
-            (Pseudocode, ph::BRACKETS_CURLY, "Pseudocode", self.panes.is_open(View::Pseudo)),
-            (ToggleLeft, ph::SIDEBAR_SIMPLE, "Side panel", self.is_shown(Kind::Side)),
-            (ToggleDebugPanel, ph::SQUARE_SPLIT_VERTICAL, "Debugger panel", self.is_shown(Kind::Debug)),
-            (ToggleRight, ph::SQUARE_SPLIT_HORIZONTAL, "Inspector and code", self.is_shown(Kind::Detail)),
-        ];
-        views.retain(|v| v.0 != ToggleDebugPanel || self.debug.shows());
-        // The one that is always there is outermost, so that it never moves.
-        let mut right = rect.right() - EDGE - BUTTON;
-        let at = Rect::from_min_size(pos2(right, y - BUTTON / 2.0), vec2(BUTTON, BUTTON));
+        let views = self.views();
+        let at = outermost(rect);
+        let mut right = at.left();
         let layout = tool(ui, at, Id::unique(("toolbar", "Layout")), ph::LAYOUT, "Layout", None, Ok(()), mix(DIM(), TEXT(), 0.4));
         let wide = rect.width() >= ROOMY;
         let (switches, ways) = (views.len() as f32 * BUTTON, around.len() as f32 * BUTTON + GAP);

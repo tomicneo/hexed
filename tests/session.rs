@@ -7,7 +7,7 @@ use hexed::{
     core::buffer::Buffer,
     dbg::{Armed, Batch, Breakpoint, Command, Entry, Frame, Group, Memory, Module, Past, Place, Reason, Region, RegionKind, Register, Spot, Status, View, What, moment::When},
     re::{image::{self, Arch, Image}, seen::{Folder, Kinds, Store}, types::Origin},
-    ui::{App, commands::Cmd, debug::StandIn, doc::{Action, Doc}, settings::Settings},
+    ui::{App, commands::Cmd, debug::StandIn, dialogs::Dialog, doc::{Action, Doc, Wait}, panes::View as Pane, settings::Settings},
 };
 use std::{path::Path, sync::{Arc, Mutex}};
 
@@ -1940,4 +1940,270 @@ fn unsaved_changes_are_those_the_disk_does_not_have() {
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
     std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
     assert_eq!(patches(&f), (vec![], Some("the file on disk is another one by now")));
+}
+
+/// What is done about an instruction is done where it begins, wherever in it the cursor is.
+#[test]
+fn the_middle_of_an_instruction_means_all_of_it() {
+    let mut f = Fake::new().start();
+    let ip = f.ip();
+    let i = f.doc().disasm.insns.iter().find(|i| i.va > ip && i.len > 3).unwrap().clone();
+    // As a click in the bytes does it.
+    let len = f.doc().len();
+    f.h.state_mut().doc_mut().unwrap().view.move_to(i.offset + 2, false, len);
+    f.settle();
+    assert_eq!(f.doc().focus().start, i.offset + 2);
+    let sent = sent_by(&mut f, Cmd::RunToCursor);
+    assert!(matches!(sent[..], [Command::RunTo(a)] if a == i.va), "{sent:?}, not {:X}", i.va);
+    f.h.state_mut().program.sent.clear();
+    f.run(Cmd::GoOnHere);
+    // It may ask first.
+    f.run(Cmd::GoOnHere);
+    let sent = std::mem::take(&mut f.h.state_mut().program.sent);
+    assert!(matches!(sent[..], [Command::GoOn(a), ..] if a == i.va), "{sent:?}, not {:X}", i.va);
+    let note = |f: &Fake| if let Some(Dialog::Note { at, .. }) = &f.h.state().dialog { Some(*at) } else { None };
+    f.run(Cmd::AddNote);
+    assert_eq!(note(&f), Some(i.offset));
+    f.h.state_mut().dialog = None;
+    // One that is there already is the one that is meant.
+    f.act(Action::Note(i.offset + 2, "here".into()));
+    f.run(Cmd::AddNote);
+    assert_eq!(note(&f), Some(i.offset + 2));
+    f.h.state_mut().dialog = None;
+
+    // A listing that was begun there on purpose shows an instruction there.
+    f.act(Action::Note(i.offset + 2, String::new()));
+    f.act(Action::Reveal(Pane::Disassembly));
+    f.h.get_by_label("Disassemble from the cursor").click();
+    f.settle();
+    let i = f.doc().disasm.insns[0].clone();
+    assert_eq!(i.offset, f.doc().focus().start);
+    let sent = sent_by(&mut f, Cmd::RunToCursor);
+    assert!(matches!(sent[..], [Command::RunTo(a)] if a == i.va), "{sent:?}");
+    // Data has no instructions.
+    f.act(Action::GotoAddress(STACK + 0x41));
+    f.run(Cmd::AddNote);
+    assert_eq!(note(&f), Some(f.doc().focus().start));
+}
+
+/// A breakpoint that waits is a place in the file it is listed in, whatever a program has there.
+#[test]
+fn a_breakpoint_that_waits_leads_to_its_place_in_the_file() {
+    let mut f = Fake::new();
+    let entry = f.memory.image.entry.unwrap();
+    let at = f.memory.image.va_to_offset(entry).unwrap();
+    f.act(Action::Goto(at));
+    f.run(Cmd::ToggleBreakpoint);
+    f.view.looks = true;
+    f.view.status = Status::Running;
+    f.show();
+    f.act(Action::Activate(0));
+    f.act(Action::Goto(0x80));
+    f.act(Action::Reveal(Pane::Marks));
+    let name = f.file().image.as_ref().unwrap().locate(entry).unwrap();
+    let click = |f: &mut Fake| {
+        f.h.get_by_label(&format!("Breakpoint {name}")).click();
+        f.settle();
+        f.h.run_steps(60);
+        assert_eq!((f.doc().id, f.doc().focus().start), (f.file, at), "{:?}", f.h.state().messages());
+    };
+    click(&mut f);
+    // The same once the program is gone.
+    f.view.status = Status::Exited(0);
+    f.show();
+    f.act(Action::Goto(0x80));
+    click(&mut f);
+}
+
+/// Events have no place to tell them apart by. The one whose condition is asked for is the one that gets it.
+#[test]
+fn a_condition_goes_to_the_event_it_was_asked_for() {
+    let mut f = Fake::new();
+    let throws = |condition: &str| Breakpoint { trigger: Trigger::Throw(0), condition: condition.into(), ..Breakpoint::at(Place::Anywhere) };
+    f.h.state_mut().debug.breakpoints = vec![throws("rcx == 1"), throws("rcx == 2"), throws("")];
+    f.settle();
+    let conditions = |f: &Fake| f.h.state().debug.breakpoints.iter().map(|b| b.condition.clone()).collect::<Vec<_>>();
+    for (n, wanted) in [(2, ["rcx == 1", "rcx == 2", "rcx == 7"]), (1, ["rcx == 1", "rcx == 7", "rcx == 7"])] {
+        let b = f.h.state().debug.breakpoints[n].clone();
+        f.act(Action::Waiting(b, Wait::Condition));
+        f.h.key_press_modifiers(eframe::egui::Modifiers::COMMAND, Key::A);
+        f.typed("rcx == 7");
+        f.press(Key::Enter);
+        f.settle();
+        assert!(!f.h.state().palette.open);
+        assert_eq!(conditions(&f), wanted);
+    }
+    // Of two that say the same it is the one that is kept with the same files.
+    f.act(Action::Waiting(f.h.state().debug.breakpoints[0].clone(), Wait::Remove));
+    f.h.state_mut().debug.breakpoints[1].homes.0 = vec!["C:/elsewhere/other.exe".into()];
+    let b = f.h.state().debug.breakpoints[1].clone();
+    f.act(Action::Waiting(b, Wait::Turn));
+    assert_eq!(f.h.state().debug.breakpoints.iter().map(|b| b.enabled).collect::<Vec<_>>(), [true, false]);
+}
+
+/// A copy of the tool in a folder of its own.
+fn copy(what: &str, name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let folder = std::env::temp_dir().join(format!("hexed-{what}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(name);
+    std::fs::copy(TOOL, &path).unwrap();
+    (folder, path)
+}
+
+/// Saved under another name, a file keeps its breakpoints, and the old one its own.
+#[test]
+fn breakpoints_go_with_a_file_that_is_saved_elsewhere() {
+    let (folder, old) = copy("saved", "old.exe");
+    let mut f = Fake::of(&old, Settings::default());
+    let ctx = f.h.ctx.clone();
+    let entry = f.memory.image.entry.unwrap();
+    f.act(Action::Goto(f.memory.image.va_to_offset(entry).unwrap()));
+    f.run(Cmd::ToggleBreakpoint);
+    f.run(Cmd::StopAtThrow);
+    // Closed and opened again, the old file has them on disk.
+    f.act(Action::CloseTab(0));
+    f.h.state_mut().add(Buffer::open(&old).unwrap());
+    f.settle();
+    let rva = entry - f.memory.image.base;
+    let of = |name: &str| [(Place::Module(name.into(), rva), Trigger::Execute), (Place::Anywhere, Trigger::Throw(0))];
+    assert_eq!(f.points(), of("old.exe"));
+    let new = folder.join("new.exe");
+    assert!(f.h.state_mut().save(&ctx, 0, Some(new.clone())));
+    f.settle();
+    assert_eq!((f.points(), f.doc().points.len(), f.doc().waiting.len()), (of("new.exe").to_vec(), 1, 2));
+    f.act(Action::CloseTab(0));
+    let kept = |f: &Fake, name: &str| f.h.state().settings.projects.iter().find(|p| p.0.file_name().unwrap() == name).map(|p| p.1.breakpoints.iter().map(|b| (b.place.clone(), b.trigger)).collect::<Vec<_>>());
+    assert_eq!((kept(&f, "new.exe"), kept(&f, "old.exe")), (Some(of("new.exe").to_vec()), Some(of("old.exe").to_vec())));
+
+    // While a program runs from the old one its places stay, and only where they are kept changes.
+    let (mut settings, mut f) = (f.h.state().settings.clone(), f);
+    settings.projects.retain(|p, _| p.file_name().unwrap() == "old.exe");
+    f.h.state_mut().debug.breakpoints.clear();
+    f.h.state_mut().program = Default::default();
+    f.h.state_mut().settings = settings;
+    f.h.state_mut().add(Buffer::open(&old).unwrap());
+    f.settle();
+    let armed = |f: &Fake| (1..).zip(f.h.state().debug.breakpoints.clone()).map(|(id, spec)| Armed { id, address: None, hits: 0, error: String::new(), spec }).collect::<Vec<_>>();
+    f.view.breakpoints = armed(&f);
+    f.view.modules = vec![Module { name: "old.exe".into(), path: old.clone(), ..f.view.modules[0].clone() }].into();
+    f.show();
+    f.h.state_mut().program.sent.clear();
+    assert!(f.h.state_mut().save(&ctx, 0, Some(new.clone())));
+    f.settle();
+    let sent = std::mem::take(&mut f.h.state_mut().program.sent);
+    let changed: Vec<_> = sent.iter().filter_map(|c| if let Command::ChangeBreakpoint(id, b) = c { Some((*id, b.clone())) } else { None }).collect();
+    assert_eq!(changed.iter().map(|c| (c.1.place.clone(), c.1.trigger)).collect::<Vec<_>>(), of("old.exe"));
+    let end = new.file_name();
+    assert!(changed.iter().all(|c| c.1.homes.0.len() == 1 && c.1.homes.0[0].file_name() == end), "{changed:?}");
+    changed.into_iter().for_each(|(id, b)| f.view.breakpoints[id as usize - 1].spec = b);
+    f.view.revision += 1;
+    f.show();
+    f.view.status = Status::Exited(0);
+    f.show();
+    assert_eq!(f.points(), of("new.exe"));
+    drop(f);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// What is kept with a file that is closed cannot be changed for good, so it is not offered. It is not gone either.
+#[test]
+fn breakpoints_of_a_closed_file_wait_for_it() {
+    let (folder, other) = copy("closed", "other.exe");
+    let mut f = Fake::of(&other, Settings::default());
+    f.run(Cmd::StopAtThrow);
+    f.h.state_mut().add(Buffer::open(Path::new(TOOL)).unwrap());
+    f.settle();
+    f.run(Cmd::StopAtLoad);
+    let listed = |f: &Fake| f.doc().waiting.iter().map(|b| b.trigger).collect::<Vec<_>>();
+    assert_eq!(listed(&f), [Trigger::Throw(0), Trigger::Load]);
+    f.act(Action::CloseTab(0));
+    assert_eq!((listed(&f), f.points().len()), (vec![Trigger::Load], 2), "a program that starts still gets both");
+    f.h.state_mut().add(Buffer::open(&other).unwrap());
+    f.settle();
+    assert_eq!((listed(&f), f.points().len()), (vec![Trigger::Throw(0), Trigger::Load], 2));
+    let b = f.doc().waiting[0].clone();
+    f.act(Action::Waiting(b, Wait::Remove));
+    f.act(Action::CloseTab(1));
+    f.h.state_mut().add(Buffer::open(&other).unwrap());
+    f.settle();
+    assert_eq!(listed(&f), [Trigger::Load], "taken away for good");
+    drop(f);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// At the end one goes on reading in the file that has what was read, whichever was started.
+#[test]
+fn the_end_leads_to_the_file_that_was_read() {
+    let (folder, library) = copy("read", "game.dll");
+    let mut f = Fake::new();
+    let base = BASE + (1 << 32);
+    let own = Module { name: "game.dll".into(), path: library.clone(), base, size: f.view.modules[0].size, build: f.memory.image.build.clone() };
+    f.view.modules = [&f.view.modules[..], &[own]].concat().into();
+    let more: Vec<Region> = f.view.regions.iter().filter(|r| r.kind == RegionKind::Image).map(|r| Region { range: r.range.start + (1 << 32)..r.range.end + (1 << 32), ..r.clone() }).collect();
+    f.view.regions = [&f.view.regions[..], &more].concat().into();
+    f.h.state_mut().add(Buffer::open(&library).unwrap());
+    f.settle();
+    f.act(Action::Activate(0));
+    // There is no such program, but this is the file that was in front before it.
+    f.act(Action::LookAt(u32::MAX - 3));
+    f.show();
+    let rva = f.memory.image.entry.unwrap() - f.memory.image.base;
+    f.act(Action::GotoAddress(base + rva));
+    assert!(f.doc().live.is_some());
+    f.view.status = Status::Exited(0);
+    f.show();
+    assert_eq!((f.doc().name.as_str(), f.at()), ("game.dll", Some(f.memory.image.base + rva)));
+    drop(f);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// A file made from a program looks for symbols beside that as well, whatever the settings say.
+#[test]
+fn a_folder_of_its_own_outlives_the_settings() {
+    let mut f = Fake::of(Path::new(TOOL), Settings { symbol_folders: vec!["C:/one".into(), "C:/two".into()], ..Default::default() });
+    let folders = |f: &Fake| f.doc().symbols_from.folders.iter().map(|p| p.display().to_string()).collect::<Vec<_>>();
+    f.h.state_mut().docs[0].symbols_from.folders.push("C:/game".into());
+    f.act(Action::SymbolFolders(Some(0)));
+    assert_eq!(folders(&f), ["C:/two", "C:/game"]);
+    f.act(Action::SymbolFolders(Some(0)));
+    assert_eq!(folders(&f), ["C:/game"]);
+}
+
+/// Saving stops whatever reads the file. What nobody asks for again by hand goes on afterwards.
+#[test]
+fn saving_only_interrupts_what_is_being_read() {
+    let (folder, path) = copy("reading", "tool.exe");
+    let mut f = Fake::of(&path, Settings::default());
+    let ctx = f.h.ctx.clone();
+    let va = f.memory.image.entry.unwrap();
+    f.act(Action::Reveal(Pane::Strings));
+    let app = f.h.state_mut();
+    app.docs[0].strings.hits = Default::default();
+    app.docs[0].start_strings(&ctx);
+    (app.docs[0].search.mode, app.docs[0].search.query) = (hexed::core::search::Mode::Text, "This program".into());
+    app.docs[0].start_search(&ctx);
+    app.act(&ctx, Action::FindRefs(va));
+    app.run(&ctx, Cmd::Save);
+    f.settle();
+    // Strings are read when somebody looks at them.
+    f.act(Action::Reveal(Pane::Strings));
+    f.settle();
+    let d = f.doc();
+    assert!(!d.strings.hits.is_empty(), "there are strings in it");
+    assert!(d.search.ran && !d.search.matches.is_empty(), "and what was looked for");
+    assert!(d.search.refs.as_ref().is_some_and(|r| r.0 == va));
+    // So does a comparison, which hears of no change.
+    f.h.state_mut().add(Buffer::open(Path::new(TOOL)).unwrap());
+    f.act(Action::Activate(0));
+    f.act(Action::Goto(0x40));
+    f.act(Action::Write(0x40, vec![0xEE], ""));
+    f.h.state_mut().act(&ctx, Action::CompareWith(1));
+    f.h.step();
+    f.h.state_mut().run(&ctx, Cmd::Save);
+    f.settle();
+    f.act(Action::Goto(0));
+    f.run(Cmd::NextDiff);
+    assert_eq!(f.doc().view.cursor, 0x40);
+    drop(f);
+    let _ = std::fs::remove_dir_all(folder);
 }

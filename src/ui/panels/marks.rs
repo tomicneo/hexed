@@ -280,7 +280,12 @@ fn waiting(ui: &mut Ui, doc: &Doc, b: &Breakpoint, va: Option<u64>, looks: bool,
         text_at(ui, pos2(x, y2), "Stops every time", small, FAINT(), edge - x);
     }
     if resp.clicked() && let Some(va) = va {
-        actions.push(Action::GotoAddress(va));
+        // In a file it is a place in that file, also while a program is there that has it elsewhere.
+        actions.push(match doc.image.as_ref().filter(|_| doc.live.is_none()).map(|i| i.va_to_offset(va)) {
+            None => Action::GotoAddress(va),
+            Some(Some(at)) => Action::Goto(at),
+            Some(None) => Action::Error("The file has no bytes for this place. It is only there while the program runs".into()),
+        });
     }
 }
 

@@ -300,7 +300,7 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, show_bytes: bool, walked: b
         if ground.clicked() {
             // To the end that is farther from where it was clicked.
             let far = |b: usize| pointer.map_or(0.0, |p| place(b).distance_to_pos(p));
-            let to = if far(e.to) >= far(e.from) { s.graph.blocks[e.to].insns[0].offset } else { s.graph.blocks[e.from].range().end - 1 };
+            let to = if far(e.to) >= far(e.from) { s.graph.blocks[e.to].insns[0].offset } else { s.graph.blocks[e.from].insns[s.graph.blocks[e.from].insns.len() - 1].offset };
             rows.select = Some((to, false));
             ui.data_mut(|d| d.insert_temp(id.with("walk"), true));
         }

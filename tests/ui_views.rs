@@ -586,7 +586,7 @@ fn the_end_of_the_toolbar_stays_where_it_is() {
             }
         }
     }
-    // The switches are lit by what is open, and turn that off. Without the toolbar the controls have it all.
+    // The switches are lit by what is open, and turn that off. Without the toolbar the way to them stays.
     h.set_size(vec2(1500.0, 900.0));
     start(h.state_mut(), Status::Stopped(Reason::Step));
     settle(&mut h, 40);
@@ -598,8 +598,17 @@ fn the_end_of_the_toolbar_stays_where_it_is() {
         tap(&mut h, p);
         assert!(seen(&h, v), "{name}");
     }
+    let there = at(&h, "Layout");
     act(&mut h, Action::Run(Cmd::ToggleToolbar));
-    assert!(names.iter().all(|n| at(&h, n).is_none()));
+    settle(&mut h, 40);
+    assert!(names[..8].iter().all(|n| at(&h, n).is_none()));
+    assert!(there.is_some() && at(&h, "Layout") == there && status(&h).right() <= there.unwrap().left());
+    tap(&mut h, there.unwrap().center());
+    settle(&mut h, 20);
+    shot(&mut h, "tools-none-layout");
+    let row = h.query_all_by_label_contains("Debugger panel").map(|n| n.rect().center()).next().expect("the switch");
+    tap(&mut h, row);
+    assert!(!seen(&h, View::Registers));
 }
 
 /// The popup of the toolbar says which of the two arrangements it changes, and can make them one.

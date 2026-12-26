@@ -390,7 +390,7 @@ fn set_breakpoint(app: &App, a: &Args) -> Result<Deed, String> {
         let b = b.clone();
         Deed::new(what, move |app, ctx| {
             let before = app.dialog.take();
-            app.act(ctx, Action::SetPoint(None, b.clone()));
+            app.act(ctx, Action::SetPoint(None, None, b.clone()));
             let asks = matches!(app.dialog, Some(Dialog::ConfirmTouch { .. }));
             app.dialog = before;
             if asks {

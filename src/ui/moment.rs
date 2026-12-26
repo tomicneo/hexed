@@ -233,7 +233,7 @@ pub fn walk(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
         return false;
     }
     let Some(r) = app.debug.told.recording.clone() else { return false };
-    let row = app.selected_live().map(|r| r.start);
+    let row = app.instruction_live();
     let stops: Vec<u64> = app.debug.view().map_or(vec![], |v| v.breakpoints.iter().filter(|b| b.spec.enabled && b.spec.trigger.runs()).filter_map(|b| b.address).collect());
     let when = match walk_to(&r, n as usize, cmd, row, &stops) {
         Some(m) => When::Step(m as u32),
@@ -370,7 +370,7 @@ fn go_on(app: &mut App, ctx: &Context) {
         app.debug.look_at(When::Now);
         return app.send(r.rewind(n as usize, whole.is_ok()));
     }
-    match app.selected_live().map(|r| r.start) {
+    match app.instruction_live() {
         Some(at) => go_to(app, ctx, at),
         None => app.say(ctx, NO_ADDRESS, true),
     }

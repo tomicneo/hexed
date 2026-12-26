@@ -78,15 +78,17 @@ pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
 fn switch(app: &mut App, ctx: &Context) {
     let drawn = app.doc().is_some_and(|d| d.disasm.light.drawn);
     app.settings.graph = !(app.settings.graph && drawn);
-    if app.settings.graph
-        && let Some(d) = app.doc()
-        && let Err(e) = Graph::read(d.buffer.view(), d.image.as_ref(), d.mode(), d.code())
-    {
-        let why = match e {
-            Failed::NoFunction => "There is no function at the cursor, so the list stays until there is one".into(),
-            Failed::TooLarge(n) => format!("This function has {} blocks, which is too much for a graph", commas(n as u64)),
+    if app.settings.graph && let Some(d) = app.doc() {
+        let why = match Graph::read(d.buffer.view(), d.image.as_ref(), d.mode(), d.code()) {
+            Err(Failed::NoFunction) => Some("There is no function at the cursor, so the list stays until there is one".into()),
+            Err(Failed::TooLarge(n)) => Some(format!("This function has {} blocks, which is too much for a graph", commas(n as u64))),
+            Ok(g) if g.find(d.code()).is_none() => Some("No way through the function leads to the cursor, so the list stays until one does".into()),
+            Ok(g) if !g.fits() => Some(format!("The {} blocks of this function lead to each other in too many ways for a graph", commas(g.blocks.len() as u64))),
+            Ok(_) => None,
         };
-        app.act(ctx, Action::Toast(why));
+        if let Some(why) = why {
+            app.act(ctx, Action::Toast(why));
+        }
     }
     if !drawn {
         app.act(ctx, Action::Reveal(View::Disassembly));
@@ -976,6 +978,10 @@ pub fn disassembly(ui: &mut Ui, doc: &mut Doc, look: &Look, settings: &Settings,
     let sec = doc.image.as_ref().and_then(|i| i.section_at(doc.code()));
     let code = doc.image.is_none() || sec.is_some_and(|s| s.exec);
     let mut lit = None;
+    if !code {
+        // The keys would still go through the boxes that were there before.
+        doc.disasm.graph = None;
+    }
     if settings.graph && code && graph::ready(ui, doc, look, show_bytes, settings.source_lines).is_ok() {
         let led = graph::led(ui, doc);
         graph::show(ui, doc, look, show_bytes, led, &mut lit, actions);

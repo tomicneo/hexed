@@ -134,3 +134,50 @@ fn where_there_is_no_function_there_is_a_list() {
     settle(&mut h, 20);
     shot(&mut h, "graph-7-none");
 }
+
+/// A click on a line leads to its other end, and at the upper one to the jump, not into the middle of it.
+#[test]
+fn a_line_leads_to_an_instruction_at_either_end() {
+    let (mut h, g) = at_function(9..26);
+    listing(&mut h);
+    press(&mut h, Key::Space);
+    settle(&mut h, 60);
+    let first = &g.blocks[g.first];
+    let row = |h: &H, i: &hexed::re::disasm::Insn| h.query_all_by_label_contains(&format!("{:X} ", i.va)).map(|n| n.rect()).find(|r| r.width() > 60.0);
+    let below = row(&h, first.insns.last().unwrap()).unwrap();
+    let lower = first.out.iter().filter_map(|o| row(&h, &g.blocks[o.0].insns[0])).filter(|r| r.top() > below.bottom()).min_by(|a, b| a.top().total_cmp(&b.top())).expect("the next box");
+    // Close to the lower box the upper one is farther, and the other way round.
+    let (jump, begins) = (first.insns.last().unwrap().offset, |at: u64| g.blocks.iter().any(|b| b.insns[0].offset == at));
+    for (y, x, back) in [(lower.top() - 12.0, lower.center().x, true), (below.bottom() + 12.0, below.center().x, false)] {
+        let line = (-20..20).map(|n| pos2(x + n as f32 * 3.0, y)).find(|p| {
+            h.hover_at(*p);
+            h.run_steps(2);
+            h.output().platform_output.cursor_icon == egui::CursorIcon::PointingHand
+        });
+        click_at(&mut h, line.expect("a line between them"), PointerButton::Primary);
+        settle(&mut h, 40);
+        let to = doc(&h).code();
+        assert!(if back { to == jump } else { to != first.insns[0].offset && begins(to) }, "{to:X}, and the jump is at {jump:X}");
+        go(&mut h, first.insns[0].offset..first.insns[0].offset + 1);
+        press(&mut h, Key::Space);
+        press(&mut h, Key::Space);
+        settle(&mut h, 60);
+    }
+}
+
+/// Memory can stop being code while it is looked at. Then the keys belong to the list again.
+#[test]
+fn the_keys_come_back_to_the_list_where_code_was() {
+    let (mut h, _) = at_function(9..26);
+    listing(&mut h);
+    press(&mut h, Key::Space);
+    assert!(drawn(&h));
+    let at = doc(&h).code();
+    let mut image = (**doc(&h).image.as_ref().unwrap()).clone();
+    image.sections.iter_mut().for_each(|s| s.exec = !s.range().contains(&at));
+    learn(&mut h, |k| k.image = Some(Arc::new(image)));
+    assert!(!drawn(&h) && doc(&h).code() == at);
+    listing(&mut h);
+    press(&mut h, Key::ArrowDown);
+    assert!(doc(&h).code() > at, "still at {at:X}");
+}

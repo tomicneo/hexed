@@ -364,7 +364,7 @@ impl App {
             Purpose::SymbolFolder => {
                 if !self.settings.symbol_folders.contains(&path) {
                     self.settings.symbol_folders.push(path);
-                    self.symbol_folders_changed(ctx);
+                    self.symbol_folders_changed(ctx, self.settings.symbol_folders.len() - 1);
                 }
             }
             Purpose::SaveAs(id) => {
@@ -387,10 +387,12 @@ impl App {
         self.pick(ctx, Purpose::Classes);
     }
 
-    /// What is open looks there as well from now on, at once if its PDB was not found yet.
-    fn symbol_folders_changed(&mut self, ctx: &Context) {
+    /// What is open looks there as well from now on, at once if its PDB was not found yet. `had`: how many folders
+    /// there were, which are the first ones of every file. Behind them are its own.
+    fn symbol_folders_changed(&mut self, ctx: &Context, had: usize) {
         for d in &mut self.docs {
-            d.symbols_from.folders = self.settings.symbol_folders.clone();
+            let all = &mut d.symbols_from.folders;
+            all.splice(..had.min(all.len()), self.settings.symbol_folders.iter().cloned());
             if d.missing_pdb().is_some() && d.download.is_none() {
                 d.learn(ctx);
             }
@@ -436,17 +438,20 @@ impl App {
         self.picker = Some((purpose, job));
     }
 
-    fn save(&mut self, ctx: &Context, i: usize, to: Option<PathBuf>) -> bool {
+    /// Save a document where it came from, or under the path `to`. `false`: it was not saved.
+    pub fn save(&mut self, ctx: &Context, i: usize, to: Option<PathBuf>) -> bool {
         let id = self.docs[i].id;
         let Some(path) = to.clone().or_else(|| self.docs[i].buffer.path.clone()) else {
             self.pick(ctx, Purpose::SaveAs(id));
             return false;
         };
-        if let Some(c) = &mut self.compare {
-            c.job = None;
+        if let Some(c) = &mut self.compare
+            && c.job.take().is_some()
+        {
+            c.done = None;
         }
         let doc = &mut self.docs[i];
-        doc.cancel_jobs();
+        let (from, called) = (doc.buffer.path.clone(), doc.name.clone());
         if to.is_none() && self.settings.backup && doc.buffer.dirty() {
             let mut bak = path.clone().into_os_string();
             bak.push(".bak");
@@ -458,11 +463,21 @@ impl App {
                 return false;
             }
         }
-        match doc.buffer.save(&path) {
+        let asked = doc.search.refs_job.as_ref().map(|j| j.0);
+        doc.cancel_jobs();
+        let saved = doc.buffer.save(&path);
+        // References that were being looked for are still wanted.
+        if let Some(va) = asked {
+            find_refs(doc, ctx, va);
+        }
+        match saved {
             Ok(()) => {
                 doc.disk_warning = false;
                 doc.name = file_name(&path);
                 let name = doc.name.clone();
+                if let Some(to) = doc.buffer.path.clone().filter(|p| from.as_ref().is_none_or(|f| !session::same_path(f, p))) {
+                    self.points_follow(session::Renamed { from, to, name: called });
+                }
                 moments::tell(ctx, moments::Moment::Save);
                 self.say(ctx, format!("Saved {name}"), false);
                 true
@@ -773,7 +788,7 @@ impl App {
                 let d = &self.docs[self.active];
                 let memory = self.debug.memory_doc;
                 let view = self.debug.view().filter(|v| v.stopped());
-                let place = Space::of(d, memory).zip(d.va(d.focus().start)).and_then(|(space, va)| debug::place(space, va, view.as_deref()));
+                let place = Space::of(d, memory).zip(d.va(d.beginning(d.focus().start))).and_then(|(space, va)| debug::place(space, va, view.as_deref()));
                 let Some(place) = place else { return self.no_place(ctx) };
                 if let Some(v) = view {
                     match v.address(&place) {
@@ -809,7 +824,8 @@ impl App {
             }
             Cmd::AddNote => {
                 let d = &self.docs[self.active];
-                let at = d.focus().start;
+                // One that is there already is meant, wherever it is. A new one goes with the instruction.
+                let at = Some(d.focus().start).filter(|at| d.know.notes.contains_key(at)).unwrap_or_else(|| d.beginning(d.focus().start));
                 self.dialog = Some(Dialog::Note { at, text: d.know.notes.get(&at).cloned().unwrap_or_default() });
             }
             Cmd::LoadSymbols => {
@@ -962,7 +978,7 @@ impl App {
             Action::SymbolFolders(Some(i)) => {
                 if i < self.settings.symbol_folders.len() {
                     self.settings.symbol_folders.remove(i);
-                    self.symbol_folders_changed(ctx);
+                    self.symbol_folders_changed(ctx, self.settings.symbol_folders.len() + 1);
                 }
             }
             Action::Strings(text) => {
@@ -983,6 +999,7 @@ impl App {
                 let ctx = ctx.clone();
                 self.new_program(&ctx);
                 self.debug.end();
+                self.points_for(&l.program);
                 self.debug.state.origin = Some(debug::Origin::Launch(l.clone()));
                 let program = l.program.clone();
                 let (l, main) = source::first(self, &ctx, l);
@@ -1143,6 +1160,11 @@ impl eframe::App for App {
         let room = Rect::from_min_max(rail.right_top(), pos2(all.right(), rail.bottom()));
         let (tools, controls) = (self.toolbar_height(), debug::height(&ctx, &mut self.debug));
         let (mut strip, room) = room.split_top_bottom_at_y(room.top() + tools.max(controls));
+        // Without a toolbar the way to the panels is beside the controls.
+        if tools == 0.0 && has_doc && self.debug.active() {
+            let top = Rect::from_min_size(strip.min, vec2(strip.width(), debug::BAR));
+            strip.max.x = self.layout_button(&mut child(ui, top, top.with_max_y(top.top() + controls.min(debug::BAR)), "toolbar"), top, &mut actions);
+        }
         if tools > 0.0 {
             // The controls of the debugger take its place, or the most of it, and cover it while they come.
             let top = strip.with_max_y(strip.top() + tools);

@@ -38,7 +38,8 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, _settings: &mut Settings, actions: &mut 
     let asked_key = panes::id(("stats-asked", doc.id));
     let want = (range.clone(), doc.buffer.generation);
     let asked: Option<(Range<u64>, u64)> = ui.data(|d| d.get_temp(asked_key));
-    let current = asked.as_ref() == Some(&want);
+    // Saving stops it, and then there is nothing to wait for.
+    let current = asked.as_ref() == Some(&want) && (doc.digest_job.is_some() || doc.digests.is_some());
     let n = range.end - range.start;
     let mut go = !current && n <= AUTO_LIMIT && !ui.input(|i| i.pointer.primary_down());
     if !current && n > AUTO_LIMIT {
