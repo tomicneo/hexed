@@ -590,10 +590,23 @@ fn the_option_is_in_preferences_and_in_the_palette() {
         h.event(Event::Text("full light".into()));
         h.run_steps(20);
     };
+    // Where no command fits, the palette keeps Enter until all names are looked through. What is offered must
+    // not change before that, or Enter would mean something else.
+    let enter = |h: &mut H| {
+        h.key_press(Key::Enter);
+        h.run_steps(20);
+        let start = Instant::now();
+        while h.state().palette.busy() {
+            assert!(start.elapsed().as_secs() < 30, "the palette never comes to an end");
+            std::thread::sleep(Duration::from_millis(4));
+            h.step();
+        }
+        h.run_steps(10);
+        assert!(!h.state().palette.open);
+    };
     ask(&mut h);
     shot(&mut h, "option-palette");
-    h.key_press(Key::Enter);
-    h.run_steps(30);
+    enter(&mut h);
     assert!(!h.state().settings.full_light, "the palette turns it off again");
     // Other themes have no lamp.
     h.state_mut().settings.theme = "horizon".into();
@@ -604,8 +617,7 @@ fn the_option_is_in_preferences_and_in_the_palette() {
     h.key_press(Key::Escape);
     h.run_steps(30);
     ask(&mut h);
-    h.key_press(Key::Enter);
-    h.run_steps(20);
+    enter(&mut h);
     assert!(!h.state().settings.full_light);
     // Unless it is borrowed, and then both places have it.
     skin::change(&mut h.state_mut().settings, Own { base: "horizon".into(), background: Some(LANTERN.into()), ..Default::default() });
@@ -616,8 +628,7 @@ fn the_option_is_in_preferences_and_in_the_palette() {
     h.key_press(Key::Escape);
     h.run_steps(30);
     ask(&mut h);
-    h.key_press(Key::Enter);
-    h.run_steps(20);
+    enter(&mut h);
     assert!(h.state().settings.full_light);
 }
 
