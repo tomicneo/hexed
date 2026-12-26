@@ -4,7 +4,7 @@ mod window;
 use hexed::{
     dbg::{Armed, Batch, Breakpoint, Past, Place, Reason, Status, Then, Trigger, View as State, moment::When},
     re::know::Project,
-    ui::classes::{Act, draw, keys, model::Key as Row, rows::Wants},
+    ui::classes::{Act, commit, draw, keys, model::Key as Row, rows::Wants},
     ui::{debug::StandIn, panes::Do},
 };
 use egui_kittest::kittest::NodeT;
@@ -587,6 +587,33 @@ fn an_answer_nobody_waits_for_costs_no_frames() {
             assert!(!ours(&h), "{what}: {:?}", h.ctx.repaint_causes());
         }
     }
+}
+
+/// The text is read once for each change of it, and not again when names and types have followed. A long one is
+/// read aside, while the rows are still those of before.
+#[test]
+fn a_long_text_is_read_aside() {
+    let filler: String = (0..commit::INLINE / 90).map(|i| format!("struct Filler_{i} {{\n    int first;\n    float second;\n    BYTE unknown_8[24];\n    int64_t last;\n}};\n")).collect();
+    let text = |name: &str| format!("struct Player {{\n    int {name};\n}};\n{filler}");
+    let (mut h, _) = pane(&text("health"), &[("rcx", "Player")]);
+    settle(&mut h, 30);
+    let ctx = h.ctx.clone();
+    let yours = |h: &H| h.state().classes.pane.yours.as_ref().unwrap().1.clone();
+    let revision = |h: &H| h.state().docs[h.state().active].revision;
+    for (was, name) in [("health", "life"), ("life", "blood")] {
+        let (before, old) = (revision(&h), yours(&h));
+        let shown = |h: &H, name: &str| labels(h).iter().any(|l| l.starts_with(name));
+        assert!(shown(&h, was) && **old.source() == *text(was));
+        h.state_mut().act(&ctx, Action::SetSource(text(name)));
+        h.step();
+        assert!(Arc::ptr_eq(&old, &yours(&h)) && shown(&h, was), "nobody waited for it");
+        assert!(waited(&mut h, &|h| **yours(h).source() == *text(name)));
+        let new = yours(&h);
+        assert!(waited(&mut h, &|h| revision(h) != before), "names and types follow");
+        settle(&mut h, 30);
+        assert!(Arc::ptr_eq(&new, &yours(&h)) && shown(&h, name), "it is the same text, {:?}", labels(&h));
+    }
+    rest(&mut h);
 }
 
 /// All rows of a large class are changed by one key. Nothing of that holds up the window, neither the change itself

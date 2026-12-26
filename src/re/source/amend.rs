@@ -255,6 +255,12 @@ impl Yours {
         &self.source
     }
 
+    /// Whether this is what `source` says next to these types, which may have the user's own among them.
+    pub fn is_of(&self, source: &str, types: &Types) -> bool {
+        let known = types.libs.iter().filter(|l| l.name != "Yours");
+        *self.source == *source && self.lib.ptr == types.ptr() && known.clone().count() + 1 == self.types.libs.len() && known.zip(&self.types.libs[1..]).all(|(a, b)| Arc::ptr_eq(a, b))
+    }
+
     /// Everything known, with what is written here in front.
     pub fn types(&self) -> &Types {
         &self.types

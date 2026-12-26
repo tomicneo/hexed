@@ -1,5 +1,6 @@
 //! What the parts of the classes hand to each other.
 use super::{edit, guess, memory, rows, who};
+use crate::core::jobs::Job;
 use crate::re::{
     know::Object,
     source::amend::{At, Expect, Op, Yours},
@@ -133,8 +134,9 @@ pub struct Pane {
     pub choice: Option<Choice>,
     /// The focused row, while the key for a breakpoint is about its field.
     pub watching: Option<Id>,
-    /// What was read of the text, by where it is kept and `Doc::revision`.
-    pub yours: Option<((Home, u64), Arc<Yours>)>,
+    /// What was read of the text, by where that is kept, and a newer one if that takes longer than a frame.
+    pub yours: Option<(Home, Arc<Yours>)>,
+    pub(super) reading: Option<(Home, Job<Yours>)>,
     pub(in crate::ui) watch: Option<Arc<Watch>>,
     /// Since the last frame.
     pub(super) drawn: bool,

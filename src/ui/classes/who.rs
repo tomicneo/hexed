@@ -4,6 +4,7 @@
 //! they are never kept, and go as soon as nobody asks any more. Those of the user are never touched. Where
 //! one of them tells the same already, none is set beside it.
 use super::{
+    commit,
     guess::{self, PAD},
     home,
     model::{For, Key, Pane},
@@ -319,7 +320,7 @@ fn sought<'a>(app: &'a App, look: impl Fn(&Doc) -> Look<'a>) -> Result<(&'a Doc,
 /// is newer than what is known of the document while somebody types.
 fn row(app: &App, d: &Doc, look: &Look, source: &str, object: &Object, key: &Key) -> (Option<Focus>, Arc<str>) {
     let (va, way) = origin(d, look, &object.at);
-    let yours = Yours::read(source, &amend::others(&d.know.types), d.know.types.ptr());
+    let yours = commit::read(app, d.id).filter(|y| **y.source() == *source).unwrap_or_else(|| Arc::new(Yours::read(source, &amend::others(&d.know.types), d.know.types.ptr())));
     let types = yours.types();
     let memory = app.debug.memory().filter(|_| d.live.is_some());
     let read = |va: u64| {

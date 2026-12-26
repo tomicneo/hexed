@@ -3,7 +3,7 @@
 //! What is wanted from memory is asked of `Pages`, which reads it within a budget, so a row may say "…" for a
 //! frame. While the program runs `Watch` looks after what is on screen, and at rest nothing is drawn at all.
 use super::{
-    edit, guess, home,
+    commit, edit, guess, home,
     keys::{self, Do},
     memory::{Byte, Source, Spans},
     menu,
@@ -15,7 +15,7 @@ use super::{
 use crate::{
     core::{
         ask::Mistake,
-        jobs::{self, Job},
+        jobs::{self, Job, Poll},
     },
     dbg::{Region, RegionKind, SharedMemory, View, moment::When},
     re::{
@@ -325,11 +325,7 @@ fn content(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, st: &mut State, act
     let Some(project) = app.project_at(&home) else { return };
     let ctx = ui.ctx().clone();
     let types = &doc.know.types;
-    // The text is the newest there is, and names and types follow it after a pause.
-    if s.yours.as_ref().is_none_or(|(k, y)| *k != (home.clone(), doc.revision) || **y.source() != *project.source) {
-        s.yours = Some(((home.clone(), doc.revision), Arc::new(Yours::read(&project.source, &amend::others(types), types.ptr()))));
-    }
-    let yours = s.yours.as_ref().unwrap().1.clone();
+    let yours = written(&ctx, s, &home, &project, types);
     let n = s.tab.get(&home).copied().unwrap_or(0).min(project.objects.len().saturating_sub(1));
     let f = Seen { app, doc, look: objects::look(app, doc), home, project: &project, yours, n };
     let mut u = child(ui, rect, rect, "classes");
@@ -365,6 +361,36 @@ fn content(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, st: &mut State, act
         return another(ui, rect, &f, s, st, actions);
     }
     object(ui, rect, &f, o, s, st, actions);
+}
+
+/// What the user wrote. The text is the newest there is, and names and types follow it after a pause. A long one
+/// is read aside, and until that is done the rows are those of the last one.
+fn written(ctx: &Context, s: &mut Pane, home: &Home, project: &Project, types: &Types) -> Arc<Yours> {
+    let is = |y: &Yours| y.is_of(&project.source, types);
+    if let Some((of, job)) = s.reading.take().filter(|r| r.0 == *home && !s.yours.as_ref().is_some_and(|(h, y)| h == home && is(y))) {
+        match job.poll() {
+            Poll::Pending => s.reading = Some((of, job)),
+            // There may be more letters by now, but it is newer than the last one.
+            Poll::Ready(y) => s.yours = Some((of, Arc::new(y))),
+            Poll::Failed => {}
+        }
+    }
+    let last = s.yours.as_ref().filter(|(h, _)| h == home).map(|(_, y)| y.clone());
+    let (known, ptr) = (|| amend::others(types), types.ptr());
+    match last {
+        Some(y) if !is(&y) && project.source.len() >= commit::INLINE => {
+            if s.reading.is_none() {
+                let (source, known) = (project.source.clone(), known());
+                s.reading = Some((home.clone(), Job::spawn(Doc::wake(ctx), move |_| Yours::read(&source, &known, ptr))));
+            }
+            y
+        }
+        last => {
+            let y = last.filter(|y| is(y)).unwrap_or_else(|| Arc::new(Yours::read(&project.source, &known(), ptr)));
+            s.yours = Some((home.clone(), y.clone()));
+            y
+        }
+    }
 }
 
 /// Another object is shown than in the last frame: put away what was unfolded, and bring back how that one

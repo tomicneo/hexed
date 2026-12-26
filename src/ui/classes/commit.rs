@@ -356,8 +356,8 @@ fn carry(app: &mut App, ctx: &Context, doc: u64, act: &Act, p: Planned, yours: O
         return app.say(ctx, Refusal::Stale.to_string(), true);
     }
     let Some(home) = home(app, doc) else { return };
-    if let Some((y, d)) = yours.zip(app.docs.iter().find(|d| d.id == doc)) {
-        app.classes.pane.yours = Some(((home.clone(), d.revision), Arc::new(y)));
+    if let Some(y) = yours {
+        app.classes.pane.yours = Some((home.clone(), Arc::new(y)));
     }
     follow(app, named);
     // Opening and closing tabs changes nothing of the classes.
@@ -481,7 +481,7 @@ pub(super) fn read(app: &App, doc: u64) -> Option<Arc<Yours>> {
     let d = app.docs.iter().find(|d| d.id == doc)?;
     let home = home(app, doc)?;
     let p = app.project_at(&home)?;
-    let known = app.classes.pane.yours.as_ref().filter(|(key, y)| key.0 == home && key.1 == d.revision && **y.source() == *p.source);
+    let known = app.classes.pane.yours.as_ref().filter(|(key, y)| *key == home && y.is_of(&p.source, &d.know.types));
     Some(known.map_or_else(|| Arc::new(Yours::read(&p.source, &amend::others(&d.know.types), d.know.types.ptr())), |k| k.1.clone()))
 }
 
@@ -1006,6 +1006,10 @@ fn turn(app: &mut App, ctx: &Context, redo: bool) {
                 }
                 let named = names(app);
                 if app.edit_classes(ctx, &now, !redo) {
+                    // Whoever is at a row stays there, and does not see for a moment how it was before.
+                    if let Some((doc, y)) = subject(app).and_then(|d| Some((d, read(app, d)?))) {
+                        app.classes.pane.yours = home(app, doc).map(|h| (h, y));
+                    }
                     follow(app, named);
                     // Only that much of it is there to be turned the other way.
                     *all = now;
