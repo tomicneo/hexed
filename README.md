@@ -43,6 +43,15 @@
 
 ![A C++ program stopped at a breakpoint, with source, disassembly, bytes, variables and calls](assets/readme/debugger.png)
 
+### Classes over live memory
+
+- **See an object field by field, while the program runs.** `Ctrl+M` opens the classes. What changes glows, and `=` types another value.
+- **Work out what it is as you look.** One key makes a number, a fraction, a pointer or a text of unknown bytes, and `N` names them. Beside those that are still unknown stands what they may be: a pointer and what it leads to, a text, a number.
+- **Pointers unfold in place.** Press `P` twice, and what one leads to gets a class of its own.
+- **Who writes this?** `W` lists the code that writes a field, and how often, while the program runs on.
+- **It is all C.** The classes are the types that you can also write by hand. They are kept with the file, and the bytes and the pseudocode use them too. Copy or export them as C, C++, Rust or C#.
+- **Look without debugging.** *Look at it* in the list of programs reads the memory of one that runs, and it does not notice a debugger, since there is none.
+
 ### An assistant that asks first
 
 - **It explains and debugs with you.** `Ctrl+Shift+E` explains what is at the cursor. It reads code, sets breakpoints, runs, steps and changes memory and registers, all in the window you are looking at.
@@ -80,6 +89,8 @@ Download the zip from the [latest release](https://github.com/tomicneo/hexed/rel
 | `F12` | Show the definition of a type, or the source line of the code |
 | `F5`, `F9`, `F10`, `F11` | Run, set a breakpoint, step over, step into |
 | `Alt+F10` | Look one stop back |
+| `Ctrl+M` | Go to the classes |
+| `Ctrl+Shift+M`, or `O` in the bytes and the code | Open what is at the cursor as a class, which is kept with the file |
 | `Ctrl+L`, `Ctrl+Shift+E` | Open the assistant, let it explain what is at the cursor |
 | `=` | Ask a question about a file or a stopped program: `[rcx+18] == 64` |
 | `F1` | List all keys |
@@ -93,6 +104,9 @@ Download the zip from the [latest release](https://github.com/tomicneo/hexed/rel
 - An assistant can be wrong, and text inside a program can try to talk it into something. Think before you choose *Everything*.
 - To debug a program that runs as administrator, start hexed as administrator.
 - If hexed is killed while it is attached, its breakpoints stay in the program, which can then crash. Detaching or closing hexed takes them out.
+- A program that is only looked at has no breakpoints, registers or steps. Your breakpoints wait until you attach to it. What you type into its memory is still written into it.
+- An object is found again in the next run if its address begins in a module, such as `[game.exe+3010]`. A bare address on the heap is only good for this run.
+- A `.rcnet` or `.reclass` file that you drop on hexed is not opened as bytes. With a file or a program open, hexed shows which classes it finds in it and asks before it takes them in. So far this was only tried with files made for its tests and not with real ones of ReClass, so check what comes out.
 - Pseudocode is worked out from the code. Where it and the disassembly disagree, the disassembly is right. It has no `try` blocks, but a remark says where exceptions are caught.
 - Call stacks of 32-bit programs can miss a call, and variables of optimised C++ code are only as right as the PDB.
 - .NET programs and drivers can be read but not debugged as such. There is no debugger for ARM programs.
