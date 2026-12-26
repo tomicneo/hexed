@@ -25,6 +25,7 @@
 
 ### Pseudocode that knows Windows
 
+- `Space` in the disassembly draws the function as a graph: boxes that lead into each other, green where a branch is taken and red where it is not. Everything works in the boxes as it does in the list, also while a program is stopped.
 - `Tab` in the disassembly shows the function as C. This is Ghidra's decompiler, built into `hexed.exe`.
 - It gets everything hexed knows: names, types, prototypes and the PDB. Without a PDB, structures are recognised by how the code walks through them, so a hand-written export lookup reads `exportDirectory->AddressOfNames`.
 - Click a part of the text to see its instructions and bytes. Rename with `F2` and set types with `Ctrl+K`, and the disassembly uses them too.
@@ -87,6 +88,7 @@ Download the zip from the [latest release](https://github.com/tomicneo/hexed/rel
 | `Ctrl+G` | Go to an offset, an address, or an expression such as `entry+20` |
 | `Enter`, `Alt+Left` | Follow what is at the cursor, and come back |
 | `Ctrl+K`, `Ctrl+Shift+K` | Read bytes as a type, mark structures inside the bytes |
+| `Space` | Switch the disassembly between list and graph |
 | `Tab` | Switch between disassembly and pseudocode |
 | `F12` | Show the definition of a type, or the source line of the code |
 | `F5`, `F9`, `F10`, `F11` | Run, set a breakpoint, step over, step into |

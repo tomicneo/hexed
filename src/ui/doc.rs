@@ -344,6 +344,8 @@ pub struct DisasmState {
     pub arch: Option<Arch>,
     pub thumb: bool,
     pub scroll_to: Option<usize>,
+    /// The function at the cursor as boxes, while it is shown that way.
+    pub graph: Option<super::dock::graph::Kept>,
     pub light: Spotlight,
 }
 

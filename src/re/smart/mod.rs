@@ -9,7 +9,7 @@ mod rank;
 mod resource;
 mod survey;
 
-pub use code::{compares, debug_check};
+pub use code::{Body, body, compares, debug_check};
 pub use layout::plausible;
 
 use super::{

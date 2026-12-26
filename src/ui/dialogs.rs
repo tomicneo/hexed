@@ -702,7 +702,7 @@ fn group(c: Cmd) -> usize {
     match c {
         Open | Save | SaveAs | Reload | Close | NextTab | PrevTab => 0,
         Undo | Redo | Copy | CopyAs(_) | CopyOffset | Paste | SelectAll | SaveSelection | Transform | Rewrite | Nop | InvertBranch | ForceBranch | Revert | ExportPatches | ToggleInsert => 1,
-        Palette | Ask | Goto | GotoSymbol | Back | Forward | Follow | Definition | Pseudocode | CountFromHere | NextSibling | PrevSibling | Find | FindNext | FindPrev | NextDiff | PrevDiff => 2,
+        Palette | Ask | Goto | GotoSymbol | Back | Forward | Follow | Definition | Pseudocode | Graph | CountFromHere | NextSibling | PrevSibling | Find | FindNext | FindPrev | NextDiff | PrevDiff => 2,
         DebugRun | DebugAttach | DebugPause | DebugStop | DebugDetach | DebugRestart | StepInto | StepOver | StepOut | RunToCursor | ToggleBreakpoint | ShowNext | ToggleDebugPanel | FocusDebugPanel | LogHere | Condition | LookBack | LookAhead | Record | RunUntil
         | WhereFrom | ThisIsInput | GoOnHere | RunOut | RunToNew | FlipBranch | Skip | Hold | KeepValue | Learn | NewRound | Forget | CompareModule | ModuleAsFile | BreakOnWrite
         | BreakOnUse | StopAtAll | LogAll => 5,
@@ -721,6 +721,7 @@ const GRID: &[(&str, &str)] = &[
     ("Switch between hex and text", "Tab"),
     ("From the disassembly to its pseudocode and back", "Tab"),
     ("From there to the bytes", "Shift Tab"),
+    ("Disassembly as a graph, and back", "Space"),
     ("Clear the selection", "Escape"),
     ("Select like bytes", "Double-click"),
     ("Select a row", "Triple-click"),

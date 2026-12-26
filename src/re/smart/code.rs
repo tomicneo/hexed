@@ -74,17 +74,7 @@ pub fn detect(input: &Input) -> Vec<Insight> {
     };
     let at = if focus.contains(&input.cursor) { input.cursor } else { focus.start };
     let Some((arch, within)) = code_at(input, at) else { return vec![] };
-    let mut env = Env { snap: input.snap, image: input.image.map(|i| &**i), arch, os: Os::Other, guard_check: [0; 2], guard_dispatch: [0; 2] };
-    let pe = bounds::pe(&env);
-    match &pe {
-        Some(p) => {
-            env.os = if p.kernel { Os::WindowsKernel } else { Os::Windows };
-            (env.guard_check, env.guard_dispatch) = (p.guard_check, p.guard_dispatch);
-        }
-        // Shellcode is Windows code far more often than not.
-        None if env.image.is_none_or(|i| i.format.starts_with("PE")) => env.os = Os::Windows,
-        None => {}
-    }
+    let (env, pe) = env(input.snap, input.image.map(|i| &**i), arch);
     if let Some(i) = jump_table(&env, pe.as_ref(), &within, at) {
         return vec![i];
     }
@@ -128,6 +118,86 @@ pub fn detect(input: &Input) -> Vec<Insight> {
     out.truncate(MAX_INSIGHTS - func.is_some() as usize);
     out.extend(func);
     out
+}
+
+fn env<'a>(snap: &'a Snapshot, image: Option<&'a Image>, arch: Arch) -> (Env<'a>, Option<Pe>) {
+    let mut env = Env { snap, image, arch, os: Os::Other, guard_check: [0; 2], guard_dispatch: [0; 2] };
+    let pe = bounds::pe(&env);
+    match &pe {
+        Some(p) => {
+            env.os = if p.kernel { Os::WindowsKernel } else { Os::Windows };
+            (env.guard_check, env.guard_dispatch) = (p.guard_check, p.guard_dispatch);
+        }
+        // Shellcode is Windows code far more often than not.
+        None if env.image.is_none_or(|i| i.format.starts_with("PE")) => env.os = Os::Windows,
+        None => {}
+    }
+    (env, pe)
+}
+
+/// A whole function, for whoever follows all of its ways. File offsets throughout.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Body {
+    pub range: Range<u64>,
+    /// Parts of it that the compiler has put elsewhere.
+    pub parts: Vec<Range<u64>>,
+    /// Jumps through a table, and where each can go.
+    pub switches: Vec<(u64, Vec<u64>)>,
+    /// Where the first of those tables begins, if it lies behind the code. From there on it is data.
+    pub data: u64,
+}
+
+/// The most code that is taken for one function.
+const WHOLE: u64 = 0x4_0000;
+
+/// The function around `at`, with the ways that its instructions do not say themselves.
+pub fn body(snap: &Snapshot, image: Option<&Image>, arch: Arch, at: u64) -> Option<Body> {
+    if !matches!(arch, Arch::X86 | Arch::X64 | Arch::Arm64) || at >= snap.len() {
+        return None;
+    }
+    let within = match image {
+        Some(i) => {
+            let s = i.section_at(at).filter(|s| s.exec && s.va != 0)?;
+            s.offset..s.offset.saturating_add(s.size.min(s.vsize)).min(snap.len())
+        }
+        None => 0..snap.len(),
+    };
+    if !within.contains(&at) {
+        return None;
+    }
+    let (env, pe) = env(snap, image, arch);
+    let found = |at| bounds::find(&env, pe.as_ref(), &within, at);
+    let mut func = found(at)?;
+    // From a part that lies elsewhere to the function it belongs to.
+    if let Some(main) = func.parent.and_then(|va| env.offset(va)).and_then(found).filter(|f| f.parent.is_none()) {
+        func = main;
+    }
+    let mut range = func.range.start..func.range.end.min(func.range.start + WHOLE);
+    if arch == Arch::Arm64 {
+        range.start &= !3;
+    }
+    let (va, code) = (func.va, snap.slice(range.clone()));
+    let t = Trace::run(&env, range.start, va, &code);
+    let mut out = Body { range: range.clone(), data: u64::MAX, ..Default::default() };
+    for s in t.steps.iter().filter(|s| matches!(s.flow, Flow::Jump | Flow::Cond)) {
+        let Some(to) = env.offset(s.to).filter(|to| within.contains(to) && !range.contains(to)) else { continue };
+        if out.parts.iter().all(|p| !p.contains(&to))
+            && let Some(f) = found(to).filter(|f| f.parent == Some(va))
+        {
+            out.parts.push(f.range);
+        }
+    }
+    let cx = Ctx { env, pe, func: Some(func), t, focus: range.clone() };
+    for (k, w) in cx.whats() {
+        let What::Switch { table, cases } = w else { continue };
+        let at = cx.t.offset(k);
+        let Some((_, _, to, _)) = cx.ways(table, cases.map(|c| c.1), at) else { continue };
+        for from in [Some(table.at), table.via].into_iter().flatten().filter_map(|va| cx.env.offset(va)).filter(|o| *o > at && range.contains(o)) {
+            out.data = out.data.min(from);
+        }
+        out.switches.push((at, to));
+    }
+    Some(out)
 }
 
 /// Architecture and limits of the code that holds `at`, if it is code at all.
@@ -758,7 +828,9 @@ impl Ctx<'_> {
         }
     }
 
-    fn switch(&self, t: &Table, cases: Option<u64>, r: Range<u64>) -> Option<Insight> {
+    /// Where a jump through a table at the offset `near` can go: how many cases there are, how many entries,
+    /// the different places in order, and how sure that is.
+    fn ways(&self, t: &Table, cases: Option<u64>, near: u64) -> Option<(u64, u64, Vec<u64>, f32)> {
         let img = self.env.image;
         let start = self.env.offset(t.at)?;
         let home = self.func.as_ref().map(|f| f.range.clone());
@@ -775,7 +847,7 @@ impl Ctx<'_> {
             let va = if self.env.arch == Arch::X86 { va as u32 as u64 } else { va };
             let off = self.env.offset(va)?;
             // A known case count allows cold cases that live far away.
-            let far = cases.is_some() || off.abs_diff(r.start) < 0x1_0000;
+            let far = cases.is_some() || off.abs_diff(near) < 0x1_0000;
             let ok = home.as_ref().is_some_and(|h| h.contains(&off)) || far && img.is_none_or(|i| i.section_at(off).is_some_and(|s| s.exec));
             ok.then_some(off)
         };
@@ -801,9 +873,12 @@ impl Ctx<'_> {
         let mut to: Vec<u64> = (0..slots).map(entry).collect::<Option<_>>()?;
         to.sort_unstable();
         to.dedup();
-        if to.len() < 2 {
-            return None;
-        }
+        (to.len() > 1).then_some((count, slots, to, confidence))
+    }
+
+    fn switch(&self, t: &Table, cases: Option<u64>, r: Range<u64>) -> Option<Insight> {
+        let (count, slots, to, confidence) = self.ways(t, cases, r.start)?;
+        let start = self.env.offset(t.at)?;
         let table = start..start + slots * t.size as u64;
         let title = match (cases, t.via) {
             (Some(_), _) => format!("Switch with {count} cases"),

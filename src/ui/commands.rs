@@ -132,6 +132,8 @@ pub enum Cmd {
     Definition,
     /// Of the function at the cursor, or back to its instructions.
     Pseudocode,
+    /// The function as boxes that lead into each other, or as a list again.
+    Graph,
     /// Offsets from the place at the cursor, or as usual again.
     CountFromHere,
     /// Along the array or list that the way here led through.
@@ -240,6 +242,7 @@ impl Def {
             AddNote => &["comment"],
             Rename => &["label"],
             Goto => &["jump to"],
+            Graph => &["flow chart", "control flow", "blocks", "boxes", "ida"],
             Xrefs => &["xrefs", "cross references"],
             Assistant | AssistantSetup | Explain => &["ai", "chat", "claude", "gpt", "llm"],
             Classes | ClassHere | NewClass | ImportClasses | ExportClasses | WorkOutFields => &["reclass", "struct"],
@@ -252,7 +255,7 @@ impl Def {
 pub fn owner(cmd: Cmd) -> By {
     use Cmd::*;
     match cmd {
-        Rewrite => By::Dock,
+        Rewrite | Graph => By::Dock,
         LookBack | LookAhead | Record | RunUntil | WhereFrom | GoOnHere | ThisIsInput => By::Moment,
         RunOut | Hold | KeepValue => By::Debug,
         ToggleBreakpoint | LogHere | Condition | BreakOnWrite | BreakOnUse | StopAtAll | LogAll | FlipBranch | Skip => By::Session,
@@ -489,6 +492,7 @@ pub fn all() -> Vec<Def> {
     add(CodeInMiddle, "Put code in the middle", ph::CODE, None);
     add(Definition, "Show definition", ph::BOOK_OPEN_TEXT, Some((NONE, Key::F12)));
     add(Pseudocode, "Show pseudocode", ph::BRACKETS_CURLY, Some((CTRL, Key::F5)));
+    add(Graph, "Switch between list and graph", ph::GRAPH, None);
     add(CountFromHere, "Count from here", ph::RULER, None);
     add(NextSibling, "Next sibling", ph::ARROW_DOWN, Some((ALT, Key::ArrowDown)));
     add(PrevSibling, "Previous sibling", ph::ARROW_UP, Some((ALT, Key::ArrowUp)));

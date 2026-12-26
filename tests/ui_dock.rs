@@ -1582,6 +1582,25 @@ mod stops {
         assert_eq!(bytes_at(&h, JE, 5), before);
     }
 
+    /// The boxes show what the list shows at a stop, and an instruction can be typed anew in them too.
+    #[test]
+    fn a_stop_is_shown_in_the_graph() {
+        let mut h = open();
+        h.state_mut().settings.graph = true;
+        go(&mut h, off(JE)..off(JE) + 1);
+        begin(&mut h, StandIn { batch: told(), ..StandIn::new(view(1, JE, false), Some(laid())) });
+        settle(&mut h, 40);
+        assert!(matches!(h.state().doc().unwrap().disasm.graph, Some(Ok(_))));
+        shot(&mut h, "graph-stopped");
+        let ctx = h.ctx.clone();
+        h.state_mut().run(&ctx, Cmd::Rewrite);
+        settle(&mut h, 10);
+        typed(&mut h, "jne 0");
+        shot(&mut h, "graph-rewrite");
+        press(&mut h, Key::Escape);
+        assert!(matches!(h.state().doc().unwrap().disasm.graph, Some(Ok(_))));
+    }
+
     #[test]
     fn the_map_has_a_lane_for_what_ran() {
         let mut h = open();

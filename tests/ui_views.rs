@@ -1164,8 +1164,10 @@ fn pinned_panes_say_what_they_are_pinned_to() {
     shot(&mut h, "pinned-tabs");
     // A long name keeps its end, where the offset is, and one behind is shortened before it becomes an icon.
     assert!(width(&h, 1) < 200.0, "{}", width(&h, 1));
+    h.set_size(vec2(1470.0, 900.0));
+    h.run_steps(60);
     let all = width(&h, 2);
-    h.set_size(vec2(1330.0, 900.0));
+    h.set_size(vec2(1360.0, 900.0));
     h.run_steps(60);
     shot(&mut h, "pinned-tabs-narrow");
     assert!((60.0..all - 40.0).contains(&width(&h, 2)), "{} of {all}", width(&h, 2));

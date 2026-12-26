@@ -18,6 +18,8 @@ pub struct Settings {
     pub structure_names: Names,
     /// The line of the source above its instructions in the listing.
     pub source_lines: bool,
+    /// The code of a function as boxes that lead into each other.
+    pub graph: bool,
     /// Values at the ends of the lines of a text.
     pub source_values: bool,
     /// The key of a preset or the name of an own theme, see `skin::find`.
@@ -85,6 +87,7 @@ impl Default for Settings {
             structures: false,
             structure_names: Names::Inside,
             source_lines: false,
+            graph: false,
             source_values: true,
             theme: super::themes::ALL[0].spec().key.into(),
             themes: String::new(),

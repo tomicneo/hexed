@@ -6,6 +6,7 @@ pub mod disasm;
 pub mod eval;
 pub mod evidence;
 pub mod flow;
+pub mod graph;
 pub mod heap;
 pub mod image;
 pub mod imports;

@@ -1,4 +1,6 @@
 //! The right dock: data inspector above, disassembly below.
+pub mod graph;
+
 use super::{
     anim,
     app::App,
@@ -31,6 +33,7 @@ use crate::{
         eval::{self, Operand},
         evidence::Evidence,
         flow::Want,
+        graph::{Failed, Graph},
         image::{Arch, Image, Symbol},
         phrase::{Tone, Word, plain},
         types::{self, read, win32},
@@ -44,8 +47,13 @@ use std::ops::Range;
 
 /// Commands that belong to the listing.
 pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
-    if cmd != Cmd::Rewrite {
-        return false;
+    match cmd {
+        Cmd::Rewrite => {}
+        Cmd::Graph => {
+            switch(app, ctx);
+            return true;
+        }
+        _ => return false,
     }
     let at = app.active;
     let Some(d) = app.docs.get_mut(at) else { return true };
@@ -62,6 +70,26 @@ pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
     }
     ctx.request_repaint();
     true
+}
+
+/// From the list to the graph and back. Where there is nothing to see of either, the graph comes up.
+fn switch(app: &mut App, ctx: &Context) {
+    let drawn = app.doc().is_some_and(|d| d.disasm.light.drawn);
+    app.settings.graph = !(app.settings.graph && drawn);
+    if app.settings.graph
+        && let Some(d) = app.doc()
+        && let Err(e) = Graph::read(d.buffer.view(), d.image.as_ref(), d.mode(), d.code())
+    {
+        let why = match e {
+            Failed::NoFunction => "There is no function at the cursor, so the list stays until there is one".into(),
+            Failed::TooLarge(n) => format!("This function has {} blocks, which is too much for a graph", commas(n as u64)),
+        };
+        app.act(ctx, Action::Toast(why));
+    }
+    if !drawn {
+        app.act(ctx, Action::Reveal(View::Disassembly));
+    }
+    ctx.request_repaint();
 }
 
 /// The bytes that `text` stands for in place of an instruction. Called as it is typed.
@@ -697,7 +725,7 @@ pub(super) fn disassembly_tools(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings
     let mut show_bytes = ui.data(|d| d.get_temp(bytes_id)).unwrap_or(false);
     let mut tools = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
     tools.spacing_mut().item_spacing.x = 4.0;
-    if icon_button(&mut tools, ph::CROSSHAIR, "Disassemble from the cursor", 26.0).clicked() {
+    if !settings.graph && icon_button(&mut tools, ph::CROSSHAIR, "Disassemble from the cursor", 26.0).clicked() {
         ui.data_mut(|d| d.insert_temp(exact_id(), true));
         // It may look the same afterwards.
         let same = doc.disasm.anchor == doc.code() && !doc.disasm.insns.is_empty();
@@ -715,8 +743,11 @@ pub(super) fn disassembly_tools(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings
             actions.push(Action::Toast(if settings.source_lines { "Source lines are on, but none is known for the code shown here" } else { "Source lines are off" }.into()));
         }
     }
-    // The toolbar has it too, so the name of the pane and the processor come first.
+    // Without room the name of the pane and the processor come first: Space does the one, the toolbar has the other.
     let name = galley(&tools, "Disassembly", medium(13.0), Color32::PLACEHOLDER, f32::INFINITY).size().x;
+    if tools.available_width() > name + 96.0 && icon_toggle(&mut tools, ph::GRAPH, if settings.graph { "Show as a list  Space" } else { "Show as a graph  Space" }, 26.0, settings.graph).clicked() {
+        actions.push(Action::Run(Cmd::Graph));
+    }
     if tools.available_width() > name + 126.0 && icon_button(&mut tools, ph::BRACKETS_CURLY, "Show pseudocode", 26.0).clicked() {
         actions.push(Action::Run(Cmd::Pseudocode));
     }
@@ -809,7 +840,7 @@ fn travel(doc: &mut Doc, key: Key, page: usize) {
 }
 
 /// The keys of the listing. Letters are commands, as they are beside the bytes, and digits do nothing.
-fn keyboard(ui: &Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
+fn keyboard(ui: &Ui, doc: &mut Doc, drawn: bool, actions: &mut Vec<Action>) {
     ui.memory_mut(|m| m.set_focus_lock_filter(listing_id(), EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: false }));
     let page = ((ui.available_height() / LINE_H) as usize).saturating_sub(2).max(1);
     for e in ui.input(|i| i.events.clone()) {
@@ -817,6 +848,14 @@ fn keyboard(ui: &Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
             Event::Text(s) => actions.extend(s.chars().filter_map(commands::single).map(Action::Run)),
             Event::Copy => actions.extend(doc.insn_at(doc.code()).map(|i| Action::CopyText(i.text(), "Instruction copied"))),
             Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if modifiers.is_none() || modifiers.shift_only() => actions.push(if !modifiers.shift && source::has_pseudocode(doc) { Action::Run(Cmd::Pseudocode) } else { Action::Reveal(View::Bytes) }),
+            Event::Key { key: Key::Space, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none() => actions.push(Action::Run(Cmd::Graph)),
+            Event::Key { key, pressed: true, modifiers, .. } if modifiers.is_none() && drawn => {
+                let to = doc.disasm.graph.as_ref().and_then(|g| g.as_ref().ok()).and_then(|s| graph::walk(s, s.graph.find(doc.code())?, key));
+                if let Some(to) = to {
+                    doc.pick(to..to + 1);
+                    doc.disasm.scroll_to = Some(0);
+                }
+            }
             Event::Key { key: key @ (Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown | Key::Home | Key::End), pressed: true, modifiers, .. } if modifiers.is_none() => travel(doc, key, page),
             _ => {}
         }
@@ -852,10 +891,14 @@ pub fn disassembly(ui: &mut Ui, doc: &mut Doc, look: &Look, settings: &Settings,
             reach(doc, at);
         }
     }
-    if all.has_focus() {
-        keyboard(ui, doc, actions);
-    }
     let show_bytes = ui.data(|d| d.get_temp(bytes_id())).unwrap_or(false);
+    if !settings.graph {
+        doc.disasm.graph = None;
+    }
+    if all.has_focus() {
+        let drawn = matches!(doc.disasm.graph, Some(Ok(_)));
+        keyboard(ui, doc, drawn, actions);
+    }
     let exact = ui.data_mut(|d| d.remove_temp::<bool>(exact_id())).is_some();
     let anchored = update(doc, exact);
 
@@ -863,6 +906,12 @@ pub fn disassembly(ui: &mut Ui, doc: &mut Doc, look: &Look, settings: &Settings,
     let sec = doc.image.as_ref().and_then(|i| i.section_at(doc.code()));
     let code = doc.image.is_none() || sec.is_some_and(|s| s.exec);
     let mut lit = None;
+    if settings.graph && code && graph::ready(ui, doc, look, show_bytes, settings.source_lines).is_ok() {
+        let led = graph::led(ui, doc);
+        graph::show(ui, doc, look, show_bytes, led, &mut lit, actions);
+        doc.view.highlight = lit.or(doc.view.highlight.take());
+        return;
+    }
     listing(ui, doc, look, show_bytes, settings.source_lines, code, anchored, &mut lit, actions);
     if lit.is_some() {
         doc.view.highlight = lit;
@@ -1044,9 +1093,8 @@ fn target_span(tokens: &[(Tok, String)], target: Option<u64>, name: Option<&str>
     found
 }
 
-#[expect(clippy::too_many_arguments)]
-fn listing(ui: &mut Ui, doc: &mut Doc, look: &Look, show_bytes: bool, show_lines: bool, code: bool, anchored: bool, hover: &mut Option<Range<u64>>, actions: &mut Vec<Action>) {
-    let mut insns = std::mem::take(&mut doc.disasm.insns);
+/// What the lines of a run of instructions are, and on which each instruction is.
+fn lines(doc: &Doc, insns: &[Insn], show_lines: bool) -> (Vec<Line>, Vec<usize>) {
     let mut lines = Vec::with_capacity(insns.len() + 16);
     let mut line_of = Vec::with_capacity(insns.len());
     let mut above = None;
@@ -1061,29 +1109,358 @@ fn listing(ui: &mut Ui, doc: &mut Doc, look: &Look, show_bytes: bool, show_lines
         line_of.push(lines.len());
         lines.push(Line::Insn(n));
     }
+    (lines, line_of)
+}
+
+/// A row for an instruction and all that can be done with it, the same in the list and in the graph.
+struct Rows<'a> {
+    doc: &'a Doc,
+    look: &'a Look<'a>,
+    /// What the innermost call says, to which the next instruction belongs, whichever is selected.
+    ev: Evidence<'a>,
+    /// Values on the stack are those of the call that is selected.
+    selected: Evidence<'a>,
+    rows: remark::State,
+    calm: remark::Calm,
+    /// Where the cursor is.
+    current: Option<u64>,
+    /// The instruction of an earlier moment. What runs next only now is marked beside it.
+    ip: Option<u64>,
+    /// Where it takes a look at whether something ran, whatever did not can step back.
+    round: bool,
+    code: bool,
+    /// The list has the keyboard.
+    keys: bool,
+    show_bytes: bool,
+    /// How many bytes and digits there is room for.
+    fit: usize,
+    digits: usize,
+    small: egui::FontId,
+    /// The width of a letter, of a small one, and of what stands before the instruction.
+    cw: f32,
+    sw: f32,
+    gutter: f32,
+    addr_w: f32,
+    bytes_w: f32,
+    /// What a click has chosen, and whether all of the instruction.
+    select: Option<(u64, bool)>,
+    hot: Option<u64>,
+    unlit: bool,
+    hover: &'a mut Option<Range<u64>>,
+    actions: &'a mut Vec<Action>,
+}
+
+impl<'a> Rows<'a> {
+    #[expect(clippy::too_many_arguments)]
+    fn new(ui: &Ui, doc: &'a Doc, mut rows: remark::State, look: &'a Look<'a>, innermost: &'a Look<'a>, show_bytes: bool, code: bool, wide: bool, gutter: f32, hover: &'a mut Option<Range<u64>>, actions: &'a mut Vec<Action>) -> Rows<'a> {
+        let ev = innermost.on(doc);
+        rows.keep(&ev, doc);
+        let (font, small) = (mono(12.0), mono(11.0));
+        let [cw, sw] = [&font, &small].map(|f| ui.fonts_mut(|fonts| fonts.glyph_width(f, '0')));
+        let (digits, fit) = (digits(doc, &ev), if wide { 8 } else { 4 });
+        Rows {
+            calm: rows.calm,
+            current: None,
+            ip: look.moment.filter(|m| m.when != When::Now).and_then(|m| m.view.ip()),
+            round: look.recording.is_some() && matches!(look.moment.map(|m| m.when), Some(When::Step(_))),
+            keys: ui.memory(|m| m.has_focus(listing_id())),
+            selected: look.on(doc),
+            addr_w: digits as f32 * sw + 12.0,
+            bytes_w: if show_bytes { fit as f32 * 2.0 * sw + 14.0 } else { 0.0 },
+            select: None,
+            hot: None,
+            unlit: false,
+            doc,
+            look,
+            ev,
+            rows,
+            code,
+            show_bytes,
+            fit,
+            digits,
+            small,
+            cw,
+            sw,
+            gutter,
+            hover,
+            actions,
+        }
+    }
+
+    fn then(&self, i: &Insn) -> bool {
+        self.ip == Some(i.va.wrapping_add(self.ev.slide))
+    }
+
+    /// The one instruction that has values.
+    fn is_next(&self, i: &Insn) -> bool {
+        if self.ip.is_some() { self.then(i) } else { self.doc.next == Some(i.offset) }
+    }
+
+    /// The name above an instruction.
+    fn heading(&mut self, ui: &mut Ui, i: &Insn, rect: Rect) {
+        let text_x = rect.left() + self.gutter + 7.0;
+        let name = i.label.as_deref().unwrap_or_default();
+        let edge = text_at(ui, pos2(text_x, rect.center().y + 1.0), name, medium(11.5), LINK(), rect.right() - text_x);
+        label(ui, self.doc, i, Rect::from_min_max(pos2(text_x - 4.0, rect.top()), pos2(edge + 4.0, rect.bottom())), &mut self.select, &mut self.hot, self.actions);
+    }
+
+    /// The line of the source above what was made from it.
+    fn line(&mut self, ui: &mut Ui, i: &Insn, rect: Rect) {
+        let (text_x, y, right) = (rect.left() + self.gutter + 7.0, rect.center().y, rect.right());
+        let Some(l) = source::line_at(self.doc, i.va) else { return };
+        let x = text_at(ui, pos2(text_x, y), &l.short(), self.small.clone(), LINE_STRONG(), right - text_x);
+        text_at(ui, pos2(x + 10.0, y), l.text.trim(), self.small.clone(), FAINT(), right - x - 10.0);
+        let resp = ui.interact(rect.with_min_x(text_x), panes::id(("insn-line", self.doc.id, i.offset)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, l.short()));
+        if resp.hovered() {
+            ui.painter().hline(text_x..=x, rect.bottom() - 3.5, Stroke::new(1.0, DIM()));
+        }
+        if resp.clicked() {
+            self.actions.push(Action::Line { file: l.file.to_string(), line: l.line });
+        }
+    }
+
+    fn insn(&mut self, ui: &mut Ui, i: &Insn, rect: Rect) {
+        let (then, next) = (self.then(i), self.is_next(i));
+        let Rows { doc, look, ev, selected, rows, calm, current, ip, round, code, keys, show_bytes, fit, digits, small, cw, sw, gutter, addr_w, bytes_w, select, hot, unlit, hover, actions } = self;
+        let around = |va: u64| doc.image.as_ref().and_then(|i| remark::began(i, va));
+        let (y, right, text_x) = (rect.center().y, rect.right(), rect.left() + *gutter + 7.0);
+        let id = panes::id(("insn", doc.id, i.offset));
+        if doc.next == Some(i.offset) {
+            world().wash(ui.painter(), Wash::NextRow, &[(rect, [5.0; 4])]);
+        }
+        if source::lit(doc, i.va) {
+            world().wash(ui.painter(), Wash::Lit, &[(rect, [5.0; 4])]);
+        }
+        let resp = ui.interact(rect, id, Sense::click());
+        let range = i.offset..i.offset + i.len;
+        // Also while the pointer is on something in it.
+        if resp.hovered() || resp.contains_pointer() || resp.context_menu_opened() {
+            ui.painter().rect_filled(rect, 5.0, fade(TEXT(), 0.06));
+            **hover = Some(range.clone());
+        }
+        let here = *current == Some(i.offset);
+        let tint = moment::tint(look, doc, i.va);
+        if let Some(ran) = tint.ran {
+            world().mark(ui.painter(), pos2(text_x - 3.0, y), Mark::Ran(ran, LINE_H));
+        }
+        if *code && doc.can_break() {
+            stop_mark(ui, doc, i, then, Rect::from_min_size(rect.min, vec2(*gutter, LINE_H)), select, actions);
+        }
+        let dim = |c| if *round && tint.ran == Some(false) { fade(c, 0.6) } else { c };
+        let low = i.va & (u64::MAX >> (64 - 4 * (*digits).min(16)));
+        ui.painter().text(pos2(text_x, y), Align2::LEFT_CENTER, format!("{low:0digits$X}", digits = *digits), small.clone(), dim(if here { LINK() } else { FAINT() }));
+        let mut x = text_x + *addr_w;
+        if *show_bytes {
+            let b = doc.buffer.view().slice(i.offset..i.offset + i.len.min(*fit as u64));
+            let mut s: String = b.iter().map(|b| format!("{b:02X}")).collect();
+            if i.len > *fit as u64 {
+                s.replace_range(*fit * 2 - 2.., "…");
+            }
+            ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, s, small.clone(), dim(FAINT()));
+            x += *bytes_w;
+        }
+
+        let offset = |va: u64| match &doc.image {
+            Some(img) => img.va_to_offset(va),
+            None => (va < doc.len()).then_some(va),
+        };
+        let target = i.target.and_then(offset);
+        let name = i.target.and_then(|t| doc.image.as_ref()?.name_at(t));
+        if rows.rewrite.as_ref().is_some_and(|r| r.at == i.offset && r.pane == Some(rewrite_id())) {
+            return;
+        }
+        // What can be clicked by itself. Targets come later and lie above.
+        let all = rows.row(ev, i, next).parts.clone();
+        let place = |span: &Range<usize>| Rect::from_min_max(pos2(x + span.start as f32 * *cw, rect.top() + 2.0), pos2((x + span.end as f32 * *cw).min(right - 4.0), rect.bottom() - 2.0));
+        if let Some((_, same)) = rows.lit.as_ref().filter(|(within, _)| *code && *within == around(i.va)) {
+            for p in all.iter().filter(|p| !matches!(p.kind, Of::Place(_)) || p.name.starts_with('[')).filter(|p| p.same() == *same && place(&p.span).is_positive()) {
+                ui.painter().rect_filled(place(&p.span).expand2(vec2(1.5, 0.0)), 3.0, HIT());
+            }
+        }
+        // A place in a file that no program was made of is one in this file.
+        let go = |va: u64| match offset(va.wrapping_sub(selected.slide)).filter(|_| selected.moment.is_none()) {
+            Some(off) => Action::Goto(off),
+            None => Action::GotoAddress(va),
+        };
+        let mut touched = None;
+        for (n, p) in all.iter().enumerate().filter(|(_, p)| *code && place(&p.span).is_positive()) {
+            let l = ui.interact(place(&p.span), id.with(("part", n)), Sense::click());
+            if !near(&l) && !l.clicked() && !l.secondary_clicked() && !l.context_menu_opened() {
+                continue;
+            }
+            if l.hovered() {
+                **hover = Some(range.clone());
+            }
+            let found = rows.find(selected, i, p);
+            // A register is all over the place, so a plain click only shows where.
+            let goes = found.as_ref().and_then(|f| f.to(p.kind)).filter(|_| !matches!(p.kind, Of::Register(_)) || ui.input(|i| i.modifiers.command));
+            if l.hovered() && goes.is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                ui.painter().hline(place(&p.span).x_range(), rect.bottom() - 3.5, Stroke::new(1.0, LINK()));
+            }
+            if l.clicked() || l.secondary_clicked() {
+                *select = Some((i.offset, l.secondary_clicked()));
+                rows.lit = Some((around(i.va), p.same()));
+            }
+            if l.clicked() && let Some(to) = goes {
+                actions.push(go(to));
+            }
+            // Another one whose card is still open makes way for the one under the pointer.
+            if touched.is_none() || !near(&l) || l.hovered() {
+                touched = Some((l, p, found));
+            }
+        }
+        // The name of the target lies above the part that it is, and does and offers the same.
+        let own = target.and_then(|off| Some((off, i.target?, target_span(&rows.row(ev, i, next).tokens, i.target, name)?)));
+        let own = own.filter(|o| place(&o.2).is_positive()).map(|o| {
+            let l = ui.interact(place(&o.2), id.with(("target", o.2.start)), Sense::click());
+            let part = all.iter().rev().find(|p| *code && !matches!(p.kind, Of::Register(_)) && p.span.start <= o.2.start && o.2.end <= p.span.end);
+            let part = part.filter(|_| near(&l) || l.clicked() || l.secondary_clicked() || l.context_menu_opened());
+            let part = part.and_then(|p| Some((p, rows.find(selected, i, p)?)));
+            (l, o, part)
+        });
+        let row = rows.row(ev, i, next);
+        let mut job = LayoutJob::default();
+        for (tok, s) in &row.tokens {
+            let kind = if padding(i) { theme::Role::FAINT } else { kind_of(*tok, i.flow) };
+            job.append(s, 0.0, TextFormat::simple(mono_in((world().spec().token)(kind), 12.0), dim(role(kind))));
+        }
+        job.wrap = TextWrapping::truncate_at_width(right - x - 4.0);
+        let g = ui.painter().layout_job(job);
+        let end = x + g.size().x;
+        ui.painter().galley(pos2(x, y - g.size().y / 2.0), g, TEXT());
+        if tint.input {
+            ui.painter().hline(x..=end, rect.bottom() - 2.5, Stroke::new(1.0, DIM()));
+        }
+        // A few letters of a remark say nothing. The card has all of it.
+        if let Some(r) = row.remark.as_ref().filter(|r| !r.words.is_empty()) {
+            let from = end + 10.0;
+            let chars = r.words.iter().map(|w| w.text.chars().count()).sum::<usize>().min(12);
+            if right - from - 4.0 >= chars as f32 * *sw
+                && let Some(l) = phrase(ui, id.with("remark"), pos2(from, y), &r.words, 11.0, right - from - 4.0)
+            {
+                actions.push(look::follow(l));
+            }
+        }
+
+        let (mut follow, mut previewed) = (false, false);
+        // Wherever in the row it is, the other button opens the menu.
+        let mut both = resp.clone();
+        let leads = row.leads.as_ref().and_then(|(span, va)| Some((offset(*va)?, *va, span.clone())));
+        let seen = leads.iter().filter(|l| place(&l.2).is_positive()).map(|l| (ui.interact(place(&l.2), id.with(("target", l.2.start)), Sense::click()), l.clone(), None));
+        for (l, (off, va, span), part) in own.into_iter().chain(seen).collect::<Vec<_>>() {
+            let (link, off, va) = (place(&span), &off, &va);
+            let l = l.on_hover_cursor(CursorIcon::PointingHand);
+            l.widget_info(|| WidgetInfo::labeled(Role::Link, true, format!("Follow to {off:X}")));
+            if l.hovered() {
+                ui.painter().hline(link.x_range(), rect.bottom() - 3.5, Stroke::new(1.0, LINK()));
+                **hover = Some(range.clone());
+                stage::aim(ui.ctx(), doc.id, *off);
+                *hot = Some(*va).filter(|_| doc.image.is_some());
+            }
+            let holds = part.as_ref().and_then(|(p, f)| f.holds.filter(|_| matches!(p.kind, Of::Name(_))));
+            if l.clicked() {
+                follow = true;
+                actions.push(holds.map_or(Action::Goto(*off), go));
+            }
+            match part {
+                Some((p, f)) => {
+                    if l.secondary_clicked() {
+                        *select = Some((i.offset, true));
+                    }
+                    // What it holds is said by its card.
+                    previewed = holds.is_none();
+                    let l = if previewed { l.on_hover_ui(|ui| preview(ui, doc, *va, *off)) } else { l };
+                    touched = Some((l, p, Some(f)));
+                }
+                None => both = both.union(l.on_hover_ui(|ui| preview(ui, doc, *va, *off))),
+            }
+        }
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, here, format!("{:X} {}", i.va, i.text())));
+        // What stands beside it, or what it is about to do, is read out after its name.
+        let more = [&row.sentence[..], row.remark.as_ref().map_or(&[], |r| &r.words[..])].map(plain).into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(". ");
+        if !more.is_empty() {
+            ui.ctx().accesskit_node_builder(resp.id, |n| n.set_description(more));
+        }
+        // Whoever listens hears the row that the keys have come to.
+        if here && *keys {
+            ui.ctx().accesskit_node_builder(listing_id(), |n| n.set_active_descendant(resp.id.accesskit_id()));
+        }
+        if resp.clicked() && !follow {
+            *select = Some((i.offset, false));
+            *unlit = true;
+            // In a recording, a row is also the round nearest to the one shown.
+            if let (Some(r), Some(When::Step(now))) = (look.recording, look.moment.map(|m| m.when))
+                && let Some(step) = r.at(i.va.wrapping_add(ev.slide)).iter().min_by_key(|s| s.abs_diff(now))
+            {
+                actions.push(Action::Look(When::Step(*step)));
+            }
+        }
+        let goes = leads.as_ref().map(|l| l.0).or(target);
+        if resp.double_clicked() && let Some(off) = goes {
+            actions.push(Action::Goto(off));
+        }
+        if both.secondary_clicked() {
+            *select = Some((i.offset, true));
+        }
+        let menu = Menu { doc, look, i, target: goes, next: look.phase == Phase::Stopped && ip.is_none() && next, keep: row.remark.as_ref().and_then(|r| r.keep.as_ref()), code: *code };
+        if let Some((l, p, found)) = &touched {
+            let about = match found {
+                _ if previewed => vec![],
+                Some(f) => card::held(selected, p, f),
+                None => card::of(ev, i, None),
+            };
+            beside(ui, calm, l, &about, actions);
+            if l.double_clicked() && let Some(off) = goes {
+                actions.push(Action::Goto(off));
+            }
+            zoom::steady(ui.ctx(), || l.context_menu(|ui| match found {
+                Some(f) => parts::menu(ui, look, p, f, &go, actions, |ui, actions| insn_menu(ui, &menu, actions)),
+                None => insn_menu(ui, &menu, actions),
+            }));
+        }
+        let about = if near(&resp) { card::of(ev, i, None) } else { vec![] };
+        beside(ui, calm, &resp, &about, actions);
+        zoom::steady(ui.ctx(), || both.context_menu(|ui| insn_menu(ui, &menu, actions)));
+    }
+
+    fn done(self) -> Done {
+        let mut rows = self.rows;
+        if self.unlit {
+            rows.lit = None;
+        }
+        Done { rows, hot: self.hot, select: self.select }
+    }
+}
+
+/// What is left when the rows are drawn, for the document that they have read from until then.
+struct Done {
+    rows: remark::State,
+    hot: Option<u64>,
+    select: Option<(u64, bool)>,
+}
+
+impl Done {
+    /// `len`: how long the instruction at an offset is.
+    fn give(self, ui: &Ui, doc: &mut Doc, len: impl Fn(u64) -> Option<u64>) {
+        doc.rows = self.rows;
+        if self.hot.is_some() {
+            doc.view.hot_name = self.hot;
+        }
+        if let Some((at, whole)) = self.select {
+            doc.pick(at..at + len(at).filter(|_| whole).unwrap_or(1));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn listing(ui: &mut Ui, doc: &mut Doc, look: &Look, show_bytes: bool, show_lines: bool, code: bool, anchored: bool, hover: &mut Option<Range<u64>>, actions: &mut Vec<Action>) {
+    let mut insns = std::mem::take(&mut doc.disasm.insns);
+    let (lines, line_of) = lines(doc, &insns, show_lines);
     let current = in_listing(&insns, doc.code());
-
-    let font = mono(12.0);
-    let cw = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
     let want = doc.disasm.scroll_to.take().and_then(|i| line_of.get(i).copied());
-    // Nothing in the rows changes the document, so all of them read from one place.
-    let mut rows = std::mem::take(&mut doc.rows);
-    let mut select = None;
-    let mut hot = None;
-    let mut unlit = false;
-    let innermost = look.moment.map(|m| m.innermost());
-    // The next instruction belongs to the innermost call, whichever is selected.
-    let ev = Look { moment: innermost.as_ref(), ..*look }.on(doc);
-    rows.keep(&ev, doc);
-    let calm = rows.calm;
-    let digits = digits(doc, &ev);
-    let small = mono(11.0);
-    let sw = ui.fonts_mut(|f| f.glyph_width(&small, '0'));
-    let gutter = 8.0 + LANES as f32 * 5.0;
-    let addr_w = digits as f32 * sw + 12.0;
-    let fit: usize = if ui.available_width() < 420.0 { 4 } else { 8 };
-    let bytes_w = if show_bytes { fit as f32 * 2.0 * sw + 14.0 } else { 0.0 };
-
     let mut area = ScrollArea::vertical().id_salt("disasm").auto_shrink(false).animated(!anim::reduced());
     let area_h = ui.available_height();
     let top_id = panes::id(("disasm-top", doc.id));
@@ -1101,21 +1478,19 @@ fn listing(ui: &mut Ui, doc: &mut Doc, look: &Look, show_bytes: bool, show_lines
     {
         area = area.vertical_scroll_offset((t.scroll + (l as f32 - t.line as f32) * LINE_H).max(0.0));
     }
-    // The instruction of an earlier moment. What runs next only now is marked beside it.
-    let ip = look.moment.filter(|m| m.when != When::Now).and_then(|m| m.view.ip());
-    let then = |i: &Insn| ip == Some(i.va.wrapping_add(ev.slide));
-    // The one instruction that has values.
-    let is_next = |i: &Insn| if ip.is_some() { then(i) } else { doc.next == Some(i.offset) };
-    let next = insns.iter().position(is_next).map(|n| (n, rows.row(&ev, &insns[n], true).goes));
-    // Where it takes a look at whether something ran, whatever did not can step back.
-    let round = look.recording.is_some() && matches!(look.moment.map(|m| m.when), Some(When::Step(_)));
-    let mut first = 0;
+    let gutter = 8.0 + LANES as f32 * 5.0;
     let anchor = doc.disasm.anchor;
+    // Nothing in the rows changes the document, so all of them read from one place.
+    let taken = std::mem::take(&mut doc.rows);
+    let innermost = look.moment.map(|m| m.innermost());
+    let innermost = Look { moment: innermost.as_ref(), ..*look };
+    let mut rows = Rows::new(ui, doc, taken, look, &innermost, show_bytes, code, ui.available_width() >= 420.0, gutter, hover, actions);
+    rows.current = current.map(|c| insns[c].offset);
+    let calm = rows.calm;
+    let next = insns.iter().position(|i| rows.is_next(i));
+    let next = next.map(|n| (n, rows.rows.row(&rows.ev, &insns[n], true).goes));
+    let mut first = 0;
     let mut reached_end = false;
-    let keys = ui.memory(|m| m.has_focus(listing_id()));
-    // Values on the stack are those of the call that is selected.
-    let selected = look.on(doc);
-    let around = |va: u64| doc.image.as_ref().and_then(|i| remark::began(i, va));
 
     let out = area.show_rows(ui, LINE_H, lines.len(), |ui, visible| {
         first = visible.start;
@@ -1144,243 +1519,26 @@ fn listing(ui: &mut Ui, doc: &mut Doc, look: &Look, show_bytes: bool, show_lines
         if code {
             // Where a jump was seen to go is known once its row is worked out.
             for i in lines[visible.clone()].iter().filter_map(|l| if let Line::Insn(i) = l { Some(&insns[*i]) } else { None }).filter(|i| i.flow == Flow::Jump) {
-                rows.row(&ev, i, is_next(i));
+                let next = rows.is_next(i);
+                rows.rows.row(&rows.ev, i, next);
             }
-            for a in arrows(&insns, &line_of, &visible, current, next, |at| rows.way(at)) {
+            for a in arrows(&insns, &line_of, &visible, current, next, |at| rows.rows.way(at)) {
                 draw_arrow(ui, &a, left, gutter, |line| top + line as f32 * LINE_H + LINE_H / 2.0);
             }
         }
 
         for (n, line) in lines[visible.clone()].iter().enumerate() {
             let rect = line_rect((visible.start + n) as f32);
-            let y = rect.center().y;
-            let text_x = left + gutter + 7.0;
-            let i = match *line {
-                Line::Label(i) => {
-                    let name = insns[i].label.as_deref().unwrap_or_default();
-                    let edge = text_at(ui, pos2(text_x, y + 1.0), name, medium(11.5), LINK(), right - text_x);
-                    label(ui, doc, &insns[i], Rect::from_min_max(pos2(text_x - 4.0, rect.top()), pos2(edge + 4.0, rect.bottom())), &mut select, &mut hot, actions);
-                    continue;
-                }
-                Line::Source(i) => {
-                    if let Some(l) = source::line_at(doc, insns[i].va) {
-                        let x = text_at(ui, pos2(text_x, y), &l.short(), small.clone(), LINE_STRONG(), right - text_x);
-                        text_at(ui, pos2(x + 10.0, y), l.text.trim(), small.clone(), FAINT(), right - x - 10.0);
-                        let resp = ui.interact(rect.with_min_x(text_x), panes::id(("insn-line", doc.id, insns[i].offset)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-                        resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, l.short()));
-                        if resp.hovered() {
-                            ui.painter().hline(text_x..=x, rect.bottom() - 3.5, Stroke::new(1.0, DIM()));
-                        }
-                        if resp.clicked() {
-                            actions.push(Action::Line { file: l.file.to_string(), line: l.line });
-                        }
-                    }
-                    continue;
-                }
-                Line::Insn(i) => &insns[i],
-            };
-            let id = panes::id(("insn", doc.id, i.offset));
-            if doc.next == Some(i.offset) {
-                world().wash(ui.painter(), Wash::NextRow, &[(rect, [5.0; 4])]);
+            match *line {
+                Line::Label(i) => rows.heading(ui, &insns[i], rect),
+                Line::Source(i) => rows.line(ui, &insns[i], rect),
+                Line::Insn(i) => rows.insn(ui, &insns[i], rect),
             }
-            if source::lit(doc, i.va) {
-                world().wash(ui.painter(), Wash::Lit, &[(rect, [5.0; 4])]);
-            }
-            let resp = ui.interact(rect, id, Sense::click());
-            let range = i.offset..i.offset + i.len;
-            // Also while the pointer is on something in it.
-            if resp.hovered() || resp.contains_pointer() || resp.context_menu_opened() {
-                ui.painter().rect_filled(rect, 5.0, fade(TEXT(), 0.06));
-                *hover = Some(range.clone());
-            }
-            let here = current.is_some_and(|c| insns[c].offset == i.offset);
-            let tint = moment::tint(look, doc, i.va);
-            if let Some(ran) = tint.ran {
-                world().mark(ui.painter(), pos2(text_x - 3.0, y), Mark::Ran(ran, LINE_H));
-            }
-            if code && doc.can_break() {
-                stop_mark(ui, doc, i, then(i), Rect::from_min_size(rect.min, vec2(gutter, LINE_H)), &mut select, actions);
-            }
-            let dim = |c| if round && tint.ran == Some(false) { fade(c, 0.6) } else { c };
-            let low = i.va & (u64::MAX >> (64 - 4 * digits.min(16)));
-            ui.painter().text(pos2(text_x, y), Align2::LEFT_CENTER, format!("{low:0digits$X}"), small.clone(), dim(if here { LINK() } else { FAINT() }));
-            let mut x = text_x + addr_w;
-            if show_bytes {
-                let b = doc.buffer.view().slice(i.offset..i.offset + i.len.min(fit as u64));
-                let mut s: String = b.iter().map(|b| format!("{b:02X}")).collect();
-                if i.len > fit as u64 {
-                    s.replace_range(fit * 2 - 2.., "…");
-                }
-                ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, s, small.clone(), dim(FAINT()));
-                x += bytes_w;
-            }
-
-            let offset = |va: u64| match &doc.image {
-                Some(img) => img.va_to_offset(va),
-                None => (va < doc.len()).then_some(va),
-            };
-            let target = i.target.and_then(offset);
-            let name = i.target.and_then(|t| doc.image.as_ref()?.name_at(t));
-            if rows.rewrite.as_ref().is_some_and(|r| r.at == i.offset && r.pane == Some(rewrite_id())) {
-                continue;
-            }
-            // What can be clicked by itself. Targets come later and lie above.
-            let all = rows.row(&ev, i, is_next(i)).parts.clone();
-            let place = |span: &Range<usize>| Rect::from_min_max(pos2(x + span.start as f32 * cw, rect.top() + 2.0), pos2((x + span.end as f32 * cw).min(right - 4.0), rect.bottom() - 2.0));
-            if let Some((_, same)) = rows.lit.as_ref().filter(|(within, _)| code && *within == around(i.va)) {
-                for p in all.iter().filter(|p| !matches!(p.kind, Of::Place(_)) || p.name.starts_with('[')).filter(|p| p.same() == *same && place(&p.span).is_positive()) {
-                    ui.painter().rect_filled(place(&p.span).expand2(vec2(1.5, 0.0)), 3.0, HIT());
-                }
-            }
-            // A place in a file that no program was made of is one in this file.
-            let go = |va: u64| match offset(va.wrapping_sub(selected.slide)).filter(|_| selected.moment.is_none()) {
-                Some(off) => Action::Goto(off),
-                None => Action::GotoAddress(va),
-            };
-            let mut touched = None;
-            for (n, p) in all.iter().enumerate().filter(|(_, p)| code && place(&p.span).is_positive()) {
-                let l = ui.interact(place(&p.span), id.with(("part", n)), Sense::click());
-                if !near(&l) && !l.clicked() && !l.secondary_clicked() && !l.context_menu_opened() {
-                    continue;
-                }
-                if l.hovered() {
-                    *hover = Some(range.clone());
-                }
-                let found = rows.find(&selected, i, p);
-                // A register is all over the place, so a plain click only shows where.
-                let goes = found.as_ref().and_then(|f| f.to(p.kind)).filter(|_| !matches!(p.kind, Of::Register(_)) || ui.input(|i| i.modifiers.command));
-                if l.hovered() && goes.is_some() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    ui.painter().hline(place(&p.span).x_range(), rect.bottom() - 3.5, Stroke::new(1.0, LINK()));
-                }
-                if l.clicked() || l.secondary_clicked() {
-                    select = Some((i.offset, l.secondary_clicked()));
-                    rows.lit = Some((around(i.va), p.same()));
-                }
-                if l.clicked() && let Some(to) = goes {
-                    actions.push(go(to));
-                }
-                // Another one whose card is still open makes way for the one under the pointer.
-                if touched.is_none() || !near(&l) || l.hovered() {
-                    touched = Some((l, p, found));
-                }
-            }
-            // The name of the target lies above the part that it is, and does and offers the same.
-            let own = target.and_then(|off| Some((off, i.target?, target_span(&rows.row(&ev, i, is_next(i)).tokens, i.target, name)?)));
-            let own = own.filter(|o| place(&o.2).is_positive()).map(|o| {
-                let l = ui.interact(place(&o.2), id.with(("target", o.2.start)), Sense::click());
-                let part = all.iter().rev().find(|p| code && !matches!(p.kind, Of::Register(_)) && p.span.start <= o.2.start && o.2.end <= p.span.end);
-                let part = part.filter(|_| near(&l) || l.clicked() || l.secondary_clicked() || l.context_menu_opened());
-                let part = part.and_then(|p| Some((p, rows.find(&selected, i, p)?)));
-                (l, o, part)
-            });
-            let row = rows.row(&ev, i, is_next(i));
-            let mut job = LayoutJob::default();
-            for (tok, s) in &row.tokens {
-                let kind = if padding(i) { theme::Role::FAINT } else { kind_of(*tok, i.flow) };
-                job.append(s, 0.0, TextFormat::simple(mono_in((world().spec().token)(kind), font.size), dim(role(kind))));
-            }
-            job.wrap = TextWrapping::truncate_at_width(right - x - 4.0);
-            let g = ui.painter().layout_job(job);
-            let end = x + g.size().x;
-            ui.painter().galley(pos2(x, y - g.size().y / 2.0), g, TEXT());
-            if tint.input {
-                ui.painter().hline(x..=end, rect.bottom() - 2.5, Stroke::new(1.0, DIM()));
-            }
-            // A few letters of a remark say nothing. The card has all of it.
-            if let Some(r) = row.remark.as_ref().filter(|r| !r.words.is_empty()) {
-                let from = end + 10.0;
-                let chars = r.words.iter().map(|w| w.text.chars().count()).sum::<usize>().min(12);
-                if right - from - 4.0 >= chars as f32 * sw
-                    && let Some(l) = phrase(ui, id.with("remark"), pos2(from, y), &r.words, 11.0, right - from - 4.0)
-                {
-                    actions.push(look::follow(l));
-                }
-            }
-
-            let (mut follow, mut previewed) = (false, false);
-            // Wherever in the row it is, the other button opens the menu.
-            let mut both = resp.clone();
-            let leads = row.leads.as_ref().and_then(|(span, va)| Some((offset(*va)?, *va, span.clone())));
-            let seen = leads.iter().filter(|l| place(&l.2).is_positive()).map(|l| (ui.interact(place(&l.2), id.with(("target", l.2.start)), Sense::click()), l.clone(), None));
-            for (l, (off, va, span), part) in own.into_iter().chain(seen).collect::<Vec<_>>() {
-                let (link, off, va) = (place(&span), &off, &va);
-                let l = l.on_hover_cursor(CursorIcon::PointingHand);
-                l.widget_info(|| WidgetInfo::labeled(Role::Link, true, format!("Follow to {off:X}")));
-                if l.hovered() {
-                    ui.painter().hline(link.x_range(), rect.bottom() - 3.5, Stroke::new(1.0, LINK()));
-                    *hover = Some(range.clone());
-                    stage::aim(ui.ctx(), doc.id, *off);
-                    hot = Some(*va).filter(|_| doc.image.is_some());
-                }
-                let holds = part.as_ref().and_then(|(p, f)| f.holds.filter(|_| matches!(p.kind, Of::Name(_))));
-                if l.clicked() {
-                    follow = true;
-                    actions.push(holds.map_or(Action::Goto(*off), go));
-                }
-                match part {
-                    Some((p, f)) => {
-                        if l.secondary_clicked() {
-                            select = Some((i.offset, true));
-                        }
-                        // What it holds is said by its card.
-                        previewed = holds.is_none();
-                        let l = if previewed { l.on_hover_ui(|ui| preview(ui, doc, *va, *off)) } else { l };
-                        touched = Some((l, p, Some(f)));
-                    }
-                    None => both = both.union(l.on_hover_ui(|ui| preview(ui, doc, *va, *off))),
-                }
-            }
-            resp.widget_info(|| WidgetInfo::selected(Role::Button, true, here, format!("{:X} {}", i.va, i.text())));
-            // What stands beside it, or what it is about to do, is read out after its name.
-            let more = [&row.sentence[..], row.remark.as_ref().map_or(&[], |r| &r.words[..])].map(plain).into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(". ");
-            if !more.is_empty() {
-                ui.ctx().accesskit_node_builder(resp.id, |n| n.set_description(more));
-            }
-            // Whoever listens hears the row that the keys have come to.
-            if here && keys {
-                ui.ctx().accesskit_node_builder(listing_id(), |n| n.set_active_descendant(resp.id.accesskit_id()));
-            }
-            if resp.clicked() && !follow {
-                select = Some((i.offset, false));
-                unlit = true;
-                // In a recording, a row is also the round nearest to the one shown.
-                if let (Some(r), Some(When::Step(now))) = (look.recording, look.moment.map(|m| m.when))
-                    && let Some(step) = r.at(i.va.wrapping_add(ev.slide)).iter().min_by_key(|s| s.abs_diff(now))
-                {
-                    actions.push(Action::Look(When::Step(*step)));
-                }
-            }
-            let goes = leads.as_ref().map(|l| l.0).or(target);
-            if resp.double_clicked() && let Some(off) = goes {
-                actions.push(Action::Goto(off));
-            }
-            if both.secondary_clicked() {
-                select = Some((i.offset, true));
-            }
-            let menu = Menu { doc, look, i, target: goes, next: look.phase == Phase::Stopped && ip.is_none() && is_next(i), keep: row.remark.as_ref().and_then(|r| r.keep.as_ref()), code };
-            if let Some((l, p, found)) = &touched {
-                let about = match found {
-                    _ if previewed => vec![],
-                    Some(f) => card::held(&selected, p, f),
-                    None => card::of(&ev, i, None),
-                };
-                beside(ui, &calm, l, &about, actions);
-                if l.double_clicked() && let Some(off) = goes {
-                    actions.push(Action::Goto(off));
-                }
-                zoom::steady(ui.ctx(), || l.context_menu(|ui| match found {
-                    Some(f) => parts::menu(ui, look, p, f, &go, actions, |ui, actions| insn_menu(ui, &menu, actions)),
-                    None => insn_menu(ui, &menu, actions),
-                }));
-            }
-            let about = if near(&resp) { card::of(&ev, i, None) } else { vec![] };
-            beside(ui, &calm, &resp, &about, actions);
-            zoom::steady(ui.ctx(), || both.context_menu(|ui| insn_menu(ui, &menu, actions)));
         }
         // Also where it is scrolled out of sight, so that it keeps the text and the keyboard.
-        if rows.rewrite.as_ref().is_some_and(|r| r.pane == Some(rewrite_id())) {
-            rewrite(ui, doc, &mut rows, &insns, |n| line_rect(line_of[n] as f32).with_min_x(left + gutter + 1.0 + addr_w + bytes_w), actions);
+        if rows.rows.rewrite.as_ref().is_some_and(|r| r.pane == Some(rewrite_id())) {
+            let x = left + gutter + 1.0 + rows.addr_w + rows.bytes_w;
+            rewrite(ui, doc, &mut rows.rows, &insns, |n| line_rect(line_of[n] as f32).with_min_x(x), rows.actions);
         }
     });
     let at = lines.get(first).map(|&l| match l {
@@ -1391,18 +1549,7 @@ fn listing(ui: &mut Ui, doc: &mut Doc, look: &Look, show_bytes: bool, show_lines
         ui.data_mut(|d| d.insert_temp(top_id, top));
     }
 
-    if unlit {
-        rows.lit = None;
-    }
-    doc.rows = rows;
-    if hot.is_some() {
-        doc.view.hot_name = hot;
-    }
-    if let Some((at, whole)) = select {
-        let len = in_listing(&insns, at).filter(|_| whole).map_or(1, |n| insns[n].len);
-        doc.pick(at..at + len);
-        ui.ctx().request_repaint();
-    }
+    rows.done().give(ui, doc, |at| in_listing(&insns, at).map(|n| insns[n].len));
     if reached_end && let Some(l) = insns.last() {
         let next = l.offset + l.len;
         if next < doc.len() {
