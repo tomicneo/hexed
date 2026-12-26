@@ -8,7 +8,7 @@ use super::{
     memory::{Byte, Source, Spans},
     menu,
     model::{Act, Cell, Choice, For, Home, Key, Pane, Part},
-    objects::{self, Finder, Why},
+    objects::{self, Finder, Gone, Why},
     rows::{self, Loose, Plan, Root, Row, Shown, Tree},
     subject, who,
 };
@@ -694,6 +694,7 @@ fn tabs(ui: &mut Ui, rect: Rect, f: &Seen, s: &mut Pane, st: &mut State, actions
                 actions.push(Action::Class(Act::Object { n: i, was: o.clone(), now: None }));
                 // The ones behind it move up.
                 s.tab.insert(f.home.clone(), f.n - (i < f.n) as usize);
+                st.enters = true;
             } else if resp.clicked() {
                 to = Some(i);
             }
@@ -705,6 +706,8 @@ fn tabs(ui: &mut Ui, rect: Rect, f: &Seen, s: &mut Pane, st: &mut State, actions
     });
     if let Some(i) = to {
         st.typing = None;
+        // The row that had the keyboard belongs to the other object.
+        st.enters = true;
         if i != f.n {
             s.back.extend(f.object().cloned());
             s.forward.clear();
@@ -756,10 +759,9 @@ fn plan(ctx: &Context, f: &Seen, o: &Object, s: &mut Pane, st: &mut State) -> (P
     let single = if let Kin::Other(t) = &kin { Some(alone(types, &o.ty, t.clone())) } else { None };
     let named = |n: &str| single.as_ref().filter(|c| c.name == n).cloned().or_else(|| f.yours.class(n).ok());
     let source = f.source();
-    let last = f.app.debug.look();
-    let ended = last.now.filter(|_| last.phase == Phase::Ended).map(|v| v.pid);
+    let over = Gone::of(&f.app.debug.look(), f.doc);
     for round in 0.. {
-        let (va, why) = st.finder.find(ctx, f.doc, &f.look, ended, o, &s.memory);
+        let (va, why) = st.finder.find(ctx, f.doc, &f.look, over, o, &s.memory);
         let root = match &kin {
             Kin::Class(name) => Root::Class { name: name.clone(), va },
             Kin::Other(_) => Root::Class { name: o.ty.as_str().into(), va },
@@ -1211,6 +1213,7 @@ fn remarks(f: &Seen, x: &Looked, s: &Pane, st: &State) -> Vec<Remark> {
         Some(Why::Stands) if f.look.looks() => say(NEEDS.into(), false, f.look.now.map(|v| ("Attach", Way::Go(Action::Attach(v.pid)))).into_iter().collect()),
         Some(Why::Stands) => say("Known only while the program stands".into(), false, vec![]),
         Some(Why::Ended) => say("The program has ended".into(), false, vec![]),
+        Some(Why::Left) => say("Detached. The program runs on by itself".into(), false, vec![]),
         Some(Why::Starting) => say("The program is starting".into(), false, vec![]),
         Some(Why::Earlier) => {
             let now = f.look.now.filter(|_| f.live()).map(|v| Object { pid: Some(v.pid), ..x.o.clone() });
@@ -1506,6 +1509,8 @@ fn value(f: &Seen, x: &Looked, r: &Row, s: &Pane) -> Says {
             "null" => "",
             more => more,
         };
+        // Something with a name, such as a table of functions, is better known by that than by what is in it.
+        let more = f.doc.image.as_ref().and_then(|i| i.name_at(to)).filter(|_| r.what != Shown::Call).unwrap_or(more);
         // The name of a function says more than where it is.
         if r.what == Shown::Call && !more.is_empty() && more != "cannot be read" {
             return Says { text: more.into(), more: text, ..Default::default() };
