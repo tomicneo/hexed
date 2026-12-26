@@ -1,6 +1,7 @@
 //! The pane, as that of a source file, and what the pointer does there.
 use super::{
     super::{
+        boxes,
         follow::Stop,
         keys::{point, stop as stopped},
         pane::{self, GLOW, clicked},
@@ -10,17 +11,18 @@ use super::{
 };
 use crate::{
     dbg::moment::When,
-    re::decompile::{Kind, Mark, Means},
+    re::{decompile::{Kind, Mark, Means}, graph::Way},
     ui::{
         anim,
         app::App,
         commands::{self, Cmd},
         debug::{Typed, edit, over},
         doc::{Action, Doc},
-        look::Phase,
+        look::{Look, Phase},
         menus::{self, Menu},
         moment,
         panes::{Hold, Pane, View},
+        remark,
         theme::{self, *},
         widgets::*,
     },
@@ -38,7 +40,8 @@ pub fn show(app: &mut App, ui: &mut Ui, id: Id, p: &Pane, actions: &mut Vec<Acti
     // Beside numbers and margin. In steps, so that it is not made for each point that the pane grows.
     let fit = (ui.available_width() - 90.0) / ui.fonts_mut(|f| f.glyph_width(&mono(12.0), '0'));
     let columns = (fit as u32 / 10 * 10).clamp(70, 100);
-    s.follow(ui.ctx(), doc, p.hold != Hold::Follow, stop, columns, &st.decompiler.clone(), &mut st.pages);
+    let graph = app.settings.pseudo_graph;
+    s.follow(ui.ctx(), doc, p.hold != Hold::Follow, stop, (columns, graph), &st.decompiler.clone(), &mut st.pages);
     if let (Some(stop), Some(m)) = (&stop, &app.debug.told.moment)
         && m.when == When::Now
     {
@@ -52,6 +55,9 @@ pub fn show(app: &mut App, ui: &mut Ui, id: Id, p: &Pane, actions: &mut Vec<Acti
     match s.page.clone() {
         Some(page) => {
             find(app, ui, id, &mut s, &page);
+            if let Some(why) = s.whole.as_ref().filter(|_| graph).and_then(|w| w.no_boxes()) {
+                pane::strip(ui).add(egui::Label::new(egui::RichText::new(format!("Shown as text. {why}")).font(theme::ui(11.5)).color(DIM())).truncate());
+            }
             code(app, ui, id, &mut s, &page, stop, actions);
         }
         None => pane::nothing(ui, id, &nothing(&s), actions),
@@ -143,6 +149,18 @@ fn part(page: &Page, line: u32, va: u64) -> Range<u32> {
     best
 }
 
+/// Letters that a box has room for behind its lines while a program is there, so that no step moves the boxes.
+const VALUES: usize = 24;
+
+/// The way that the program is about to go from a branch it stands at.
+fn goes(look: &Look, doc: &Doc, page: &Page, va: u64) -> Option<(usize, usize)> {
+    let from = page.blocks.iter().position(|b| b.jump == Some(va))?;
+    let insn = doc.insn_at(doc.image.as_ref()?.va_to_offset(va)?).filter(|i| i.va == va)?;
+    // What is printed holds where the instruction jumps, see `Block::jump`.
+    let way = if remark::outcome(&look.on(doc), &insn)? { Way::Taken } else { Way::Falls };
+    page.blocks[from].out.iter().find(|o| o.1 == way).map(|o| (from, o.0))
+}
+
 fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, stop: Option<Stop>, actions: &mut Vec<Action>) {
     let i = app.active;
     let doc = &app.docs[i];
@@ -199,7 +217,24 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, sto
         }).collect()
     };
     s.eye.called = Some("Pseudocode");
-    let touch = text::show(ui, id, &page.text, &mut s.eye, Some(pane::look_stopped(app)), s.cells.valued().into_iter(), beside);
+    let runs = pane::look_stopped(app);
+    let boxed = (!page.blocks.is_empty()).then(|| {
+        let next = stop.filter(|_| arrow.as_ref().is_some_and(|a| a.1 == Arrow::Next));
+        let shows = boxes::Shows {
+            text: &page.text,
+            blocks: &page.blocks,
+            of: egui::util::hash((doc.id, page.function)),
+            runs,
+            room: if app.settings.source_values && (look.moment.is_some() || app.debug.view().is_some_and(|v| v.alive())) { VALUES } else { 0 },
+            goes: next.and_then(|n| goes(&look, doc, page, n.va)),
+            next: arrow.as_ref().map(|a| a.0.start),
+        };
+        boxes::show(ui, id, &shows, &mut s.eye, &mut s.boxed, &beside)
+    });
+    let (touch, led) = match boxed.flatten() {
+        Some((touch, led)) => (touch, led.map(|n| page.lines.whole(n).start)),
+        None => (text::show(ui, id, &page.text, &mut s.eye, Some(runs), s.cells.valued().into_iter(), beside), None),
+    };
     let resp = &touch.resp;
     let at = touch.at.filter(|_| resp.hovered());
     // The instructions of the part light up in the listing, or those of the whole statement.
@@ -242,6 +277,11 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, sto
         s.eye.anchor = None;
         actions.push(Action::Run(Cmd::Rename));
     }
+    // A line between two boxes leads to its other end.
+    if let Some(n) = led {
+        s.eye.go((n, 0), false);
+        to = page.lines.entry(n);
+    }
     let resp = touch.resp.clone();
     let doc = &mut app.docs[i];
     if let Some(all) = lit {
@@ -254,7 +294,7 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, sto
         ui.memory_mut(|m| m.set_focus_lock_filter(id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: s.eye.selection().is_some() || s.eye.peek || s.find.is_some() }));
         let line = s.eye.caret.0;
         keys::keyboard(ui, s, actions);
-        super::super::keys::moves(ui, &page.text, &mut s.eye, actions);
+        super::super::keys::moves(ui, &page.text, &mut s.eye, (!page.blocks.is_empty()).then_some(&s.boxed), actions);
         // The listing goes along, as with a click.
         if s.eye.caret.0 != line && let Some(va) = page.lines.entry(s.eye.caret.0) {
             point(&mut app.docs[i], &mut s.place, va);
@@ -282,7 +322,7 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, sto
     });
     match picked {
         Some(0) => s.eye.peek = true,
-        Some(_) => actions.push(Action::CopyText(keys::copied(page), "Pseudocode copied")),
+        Some(_) => actions.push(Action::CopyText(keys::copied(s.whole.as_ref().unwrap_or(page)), "Pseudocode copied")),
         None => {}
     }
 }
@@ -328,7 +368,7 @@ pub fn title(doc: &Doc, s: &Shown) -> String {
 }
 
 pub fn tools(app: &mut App, ui: &mut Ui, rect: Rect, s: &mut Shown) -> f32 {
-    let Some(page) = &s.page else { return rect.right() };
+    let Some(page) = &s.whole else { return rect.right() };
     let mut tools = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
     tools.spacing_mut().item_spacing.x = 4.0;
     let on = app.settings.source_values;
@@ -337,6 +377,12 @@ pub fn tools(app: &mut App, ui: &mut Ui, rect: Rect, s: &mut Shown) -> f32 {
     }
     if icon_button(&mut tools, ph::COPY, "Copy the function as C", 26.0).clicked() {
         app.act(&ui.ctx().clone(), Action::CopyText(keys::copied(page), "Pseudocode copied"));
+    }
+    // Without room the name of the pane comes first, as in the disassembly.
+    let name = galley(&tools, View::Pseudo.label(), medium(13.0), Color32::PLACEHOLDER, f32::INFINITY).size().x;
+    let graph = app.settings.pseudo_graph;
+    if tools.available_width() > name + 96.0 && icon_toggle(&mut tools, ph::GRAPH, if graph { "Show as text  Shift Space" } else { "Show as a graph  Shift Space" }, 26.0, graph).clicked() {
+        app.settings.pseudo_graph = !graph;
     }
     tools.min_rect().left()
 }

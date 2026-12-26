@@ -1,6 +1,7 @@
 //! What hexed makes of a function, in C, beside its instructions. Nobody wrote this text, and the title
 //! says so. It is made in the background by `re::decompile`, while the text before it stays.
 use super::{
+    boxes::Boxed,
     follow::{Nothing, Stop},
     text::Eye,
     values::Cells,
@@ -8,11 +9,12 @@ use super::{
 use crate::{
     core::jobs::{Job, Poll},
     re::{
-        decompile::{Decompiler, Flow, Kind, Known, Limits, Mark, Means, Pseudo, Statements},
+        decompile::{Block, Decompiler, Flow, Kind, Known, Limits, Mark, Means, Pseudo, Statements},
+        graph::{MOST, Ways},
         image::{Arch, Image},
         source::{From, Text},
     },
-    ui::{app::App, doc::Doc, remark},
+    ui::{app::App, doc::Doc, remark, widgets::commas},
 };
 use eframe::egui::Context;
 use std::{collections::HashMap, ops::Range, sync::Arc};
@@ -54,28 +56,92 @@ pub(super) struct Key {
     code: u64,
     /// Characters that fit into a line.
     columns: u32,
+    /// With its blocks. They take as much room again as the text, so they are not made for nothing.
+    boxes: bool,
 }
 
-/// A function as text.
+impl Key {
+    /// Whether what was made for this has all that is wanted now.
+    fn serves(&self, wanted: &Key) -> bool {
+        Key { boxes: wanted.boxes, ..*self } == *wanted && (self.boxes || !wanted.boxes)
+    }
+}
+
+/// A function as text, or as blocks with lines in them.
+#[derive(Clone)]
 pub(super) struct Page {
     pub function: u64,
     pub pseudo: Pseudo,
     pub text: Arc<Text>,
     pub lines: Statements,
     pub flow: Flow,
+    /// Which lines are together in a box, and where each leads. Empty where the lines are one text.
+    pub blocks: Vec<Block>,
+    /// Of a text the same as blocks, or why there can be no picture of them.
+    boxes: Option<Result<Arc<Page>, String>>,
     /// The byte that each line begins at.
     starts: Vec<u32>,
     key: Key,
 }
 
 impl Page {
-    fn new(key: Key, pseudo: Pseudo, known: &Known) -> Self {
+    fn new(key: Key, mut pseudo: Pseudo, known: &Known) -> Self {
+        let boxes = pseudo.boxes.take().map(|made| {
+            let b = made?;
+            if b.blocks.len() > MOST {
+                return Err(format!("This function has {} blocks, which is too much for a graph", commas(b.blocks.len() as u64)));
+            } else if !b.blocks[..].fits() {
+                return Err(format!("The {} blocks of this function lead to each other in too many ways for a graph", commas(b.blocks.len() as u64)));
+            }
+            let all = Pseudo { text: b.text, marks: b.marks, variables: pseudo.variables.clone(), returns: pseudo.returns.clone(), ..Default::default() };
+            Ok(Arc::new(Self { blocks: b.blocks, ..Self::written(key, all, known) }))
+        });
+        Self { boxes, ..Self::written(key, pseudo, known) }
+    }
+
+    fn written(key: Key, pseudo: Pseudo, known: &Known) -> Self {
         let end = known.end(key.function);
         let lines = Statements::new(&pseudo, key.function, end, known);
         let flow = Flow::new(&pseudo, key.function, end, known);
         let text = Arc::new(Text::new("Pseudocode", From::Written, pseudo.text.clone()));
         let starts = std::iter::once(0).chain(memchr::memchr_iter(b'\n', pseudo.text.as_bytes()).map(|i| i as u32 + 1)).collect();
-        Self { function: key.function, pseudo, text, lines, flow, starts, key }
+        Self { function: key.function, pseudo, text, lines, flow, blocks: vec![], boxes: None, starts, key }
+    }
+
+    /// The one that is to be shown of the two forms. Without a picture that is the text.
+    pub fn form(self: &Arc<Self>, graph: bool) -> Arc<Page> {
+        match &self.boxes {
+            Some(Ok(b)) if graph => b.clone(),
+            _ => self.clone(),
+        }
+    }
+
+    /// Why there is no picture of it.
+    pub fn no_boxes(&self) -> Option<&str> {
+        self.boxes.as_ref()?.as_ref().err().map(String::as_str)
+    }
+
+    /// The same text once more, which nobody has to look at anew.
+    fn again(self, old: &Page) -> Self {
+        let same = |a: &Page, b: &Page| a.function == b.function && a.pseudo == b.pseudo && a.blocks == b.blocks;
+        let text = if same(&self, old) { old.text.clone() } else { self.text.clone() };
+        let boxes = self.boxes.map(|b| b.map(|b| match &old.boxes {
+            Some(Ok(o)) if same(&b, o) => Arc::new(Page { text: o.text.clone(), ..Arc::unwrap_or_clone(b) }),
+            _ => b,
+        }));
+        Self { text, boxes, ..self }
+    }
+
+    /// Where a caret in another form of the same function would be here: at the same part of the same
+    /// instruction, or else at the statement.
+    fn place_of(&self, (line, col): (u32, u32), old: &Page) -> (u32, u32) {
+        let same = old.at_caret((line, col)).and_then(|m| self.pseudo.marks.iter().find(|n| m.at.is_some() && (n.at, n.kind, &n.means) == (m.at, m.kind, &m.means) && self.word(n) == old.word(m)));
+        if let Some(m) = same {
+            let (line, cols) = self.place(m);
+            return (line, cols.start);
+        }
+        let entry = old.lines.entry(line).or_else(|| old.lines.entry(old.lines.next(line)?));
+        (entry.and_then(|va| self.line(va)).unwrap_or(1), 0)
     }
 
     /// The part of the text at a line and column.
@@ -106,7 +172,8 @@ impl Page {
         let text = &self.pseudo.text;
         let m = self.pseudo.marks.iter().find(|m| m.kind == Kind::Function && m.means == Means::Function(self.function))?;
         let from = text[..m.range.start as usize].rfind("*/\n").map_or(0, |i| i + 3);
-        let to = text[from..].find("\n{")? + from;
+        // Among blocks no bracket follows, but an empty line.
+        let to = ["\n{", "\n\n"].iter().filter_map(|end| text[from..].find(end)).min().map_or(text.trim_end().len(), |n| n + from);
         Some((text[from..to].split_whitespace().collect::<Vec<_>>().join(" "), from as u32..to as u32))
     }
 
@@ -148,7 +215,11 @@ impl Page {
 /// What one pane shows of one document.
 #[derive(Default)]
 pub(super) struct Shown {
+    /// In the form that is shown.
     pub page: Option<Arc<Page>>,
+    /// The same as text.
+    pub whole: Option<Arc<Page>>,
+    pub boxed: Boxed,
     /// The function that is wanted, and the instruction in it to look at.
     function: Option<u64>,
     aim: Option<u64>,
@@ -202,7 +273,7 @@ impl Shown {
 
     /// The same function as another pane shows, to begin with.
     pub fn like(other: &Shown) -> Self {
-        Self { page: other.page.clone(), function: other.function, made: other.made, ..Default::default() }
+        Self { page: other.page.clone(), whole: other.whole.clone(), function: other.function, made: other.made, ..Default::default() }
     }
 
     /// Whether to say that something takes its time.
@@ -215,8 +286,21 @@ impl Shown {
         left <= 0.0
     }
 
-    fn follow(&mut self, ctx: &Context, doc: &Doc, pinned: bool, stop: Option<Stop>, columns: u32, decompiler: &Arc<Decompiler>, pages: &mut Vec<Arc<Page>>) {
+    /// Show the other form of the same function, if it is there, with the same instruction in sight.
+    fn turn(&mut self, graph: bool) {
+        let Some(new) = self.whole.as_ref().map(|w| w.form(graph)) else { return };
+        let Some(old) = self.page.as_ref().filter(|p| !Arc::ptr_eq(p, &new)) else { return };
+        let caret = new.place_of(self.eye.caret, old);
+        self.eye.go(caret, true);
+        self.edit = None;
+        self.cells.forget();
+        self.page = Some(new);
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn follow(&mut self, ctx: &Context, doc: &Doc, pinned: bool, stop: Option<Stop>, (columns, graph): (u32, bool), decompiler: &Arc<Decompiler>, pages: &mut Vec<Arc<Page>>) {
         let now = ctx.input(|i| i.time);
+        self.turn(graph);
         let place = doc.newest().0;
         let moved = self.place.replace(place) != Some(place);
         let to = if let Some(s) = stop.filter(|s| !pinned && self.stop != Some(*s)) {
@@ -250,12 +334,12 @@ impl Shown {
                 code
             }
         };
-        let key = Key { doc: doc.id, function, revision: doc.revision, code, columns };
-        if self.made != Some(key) {
+        let key = Key { doc: doc.id, function, revision: doc.revision, code, columns, boxes: graph };
+        if self.made.is_none_or(|m| !m.serves(&key)) {
             self.made = Some(key);
-            if let Some(p) = pages.iter().find(|p| p.key == key).cloned() {
+            if let Some(p) = pages.iter().find(|p| p.key.serves(&key)).cloned() {
                 self.job = None;
-                self.take(Ok(p), now);
+                self.take(Ok(p), graph, now);
             } else {
                 self.job = Some((key, now, make(ctx, doc, image, key, decompiler.clone())));
             }
@@ -271,15 +355,15 @@ impl Shown {
                     if doc.know.guesses.write().unwrap().learn(p.function, Some((&p.pseudo, &p.flow))) {
                         ctx.request_repaint();
                     }
-                    self.take(Ok(p), now);
+                    self.take(Ok(p), graph, now);
                 }
-                Poll::Ready(Err(why)) => self.take(Err(why), now),
-                Poll::Failed => self.take(Err("Something went wrong here".into()), now),
+                Poll::Ready(Err(why)) => self.take(Err(why), graph, now),
+                Poll::Failed => self.take(Err("Something went wrong here".into()), graph, now),
             }
         }
     }
 
-    fn take(&mut self, new: Result<Arc<Page>, String>, now: f64) {
+    fn take(&mut self, new: Result<Arc<Page>, String>, graph: bool, now: f64) {
         let aim = self.aim.take();
         let new = match new {
             Ok(p) => p,
@@ -287,21 +371,30 @@ impl Shown {
                 // Another function was asked for, so its text would be the wrong one.
                 self.why = Some(why);
                 if self.page.as_ref().map(|p| p.function) != self.function {
-                    self.page = None;
+                    (self.page, self.whole) = (None, None);
                 }
                 return;
             }
         };
         self.why = None;
         self.cells.forget();
+        // The places of statements may be others in a text that is the same, for which there is nothing to see.
+        let whole = match &self.whole {
+            Some(old) if old.function == new.function => Arc::new(Arc::unwrap_or_clone(new).again(old)),
+            _ => new,
+        };
+        let new = whole.form(graph);
+        self.whole = Some(whole);
         match self.page.take() {
-            Some(old) if old.function == new.function && old.pseudo == new.pseudo => {
-                // Nothing for the eye, and the places of statements may still be others.
-                let page = Page { text: old.text.clone(), pseudo: new.pseudo.clone(), lines: new.lines.clone(), flow: new.flow.clone(), starts: new.starts.clone(), ..*new };
-                self.page = Some(Arc::new(page));
+            Some(old) if Arc::ptr_eq(&old.text, &new.text) => self.page = Some(new),
+            Some(old) if old.function == new.function && old.blocks.is_empty() == new.blocks.is_empty() => {
+                self.eye.remade(&new.was(&old), now);
+                self.edit = None;
+                self.page = Some(new);
             }
             Some(old) if old.function == new.function => {
-                self.eye.remade(&new.was(&old), now);
+                let caret = new.place_of(self.eye.caret, &old);
+                self.eye.go(caret, true);
                 self.edit = None;
                 self.page = Some(new);
             }
@@ -351,7 +444,7 @@ fn make(ctx: &Context, doc: &Doc, image: Arc<Image>, key: Key, decompiler: Arc<D
     Job::spawn(Doc::wake(ctx), move |token| {
         let nothing = Default::default();
         let known = Known { image: &image, snap: &snap, know: &know, notes: &notes, thumb, went: seen.as_ref().map_or(&nothing, |s| &s.targets) };
-        let pseudo = decompiler.decompile(&known, key.function, &Limits { columns: key.columns, ..Default::default() }, token)?;
+        let pseudo = decompiler.decompile(&known, key.function, &Limits { columns: key.columns, boxes: key.boxes, ..Default::default() }, token)?;
         Ok(Page::new(key, pseudo, &known))
     })
 }

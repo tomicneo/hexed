@@ -11,6 +11,7 @@ pub mod debug;
 pub mod dialogs;
 pub mod doc;
 pub mod dock;
+pub mod graph;
 pub mod hexview;
 pub mod learn;
 pub mod live;

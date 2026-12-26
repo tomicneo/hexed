@@ -4,10 +4,14 @@
 //! is hostile, and only a process can be stopped at any moment, held to so much memory, and lost to
 //! a stack overflow without harm. What it needs to know of the image it asks for through `Context`,
 //! while it works. See `LICENSE` and `NOTICE` beside this file for what was taken and from where.
-use super::image::Arch;
+use super::{
+    graph::{Way, Ways},
+    image::Arch,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, ops::Range, time::Duration};
 
+mod boxes;
 mod catches;
 mod engine;
 mod flow;
@@ -263,11 +267,13 @@ pub struct Limits {
     pub instructions: u32,
     /// Lines are broken where they get longer than so many characters.
     pub columns: u32,
+    /// `Pseudo::boxes` is wanted.
+    pub boxes: bool,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { time: Duration::from_secs(20), memory: 1 << 30, instructions: 20_000, columns: 100 }
+        Self { time: Duration::from_secs(20), memory: 1 << 30, instructions: 20_000, columns: 100, boxes: false }
     }
 }
 
@@ -281,6 +287,44 @@ pub struct Pseudo {
     pub fields: Vec<(u64, String, u32)>,
     /// The register that the function leaves its result in, in capitals.
     pub returns: Option<String>,
+    /// The function once more as blocks, or a sentence that says why there are none.
+    #[serde(default)]
+    pub boxes: Option<Result<Boxes, String>>,
+}
+
+/// The statements of a function by the blocks that the decompiler works with, before it makes loops and
+/// branches of C out of them. What leads where is said by `Block::out`, and not in the text.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug, Default)]
+pub struct Boxes {
+    /// The head of the function, and each block, with an empty line between them.
+    pub text: String,
+    /// As in `Pseudo`. They mean the same variables.
+    pub marks: Vec<Mark>,
+    /// In the order of the text. The first one has the head of the function too.
+    pub blocks: Vec<Block>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug, Default)]
+pub struct Block {
+    /// Its lines, counted from 1. There is always one.
+    pub lines: Range<u32>,
+    pub out: Vec<(usize, Way)>,
+    /// The instruction that jumps where the condition at the end holds, and goes on below where it does not.
+    pub jump: Option<u64>,
+}
+
+impl Ways for [Block] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn first(&self) -> usize {
+        0
+    }
+
+    fn out(&self, block: usize) -> &[(usize, Way)] {
+        &self[block].out
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]

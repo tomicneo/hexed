@@ -53,6 +53,8 @@ fn steps(app: &App, into: bool) -> Option<Command> {
         let page = pages.iter().find(|p| p.key.doc == d.id && p.lines.contains(va))?;
         Some((d, page, va))
     })?;
+    // By the statements that are seen, which are not the same in both forms.
+    let page = page.form(app.settings.pseudo_graph);
     let slide = ip.wrapping_sub(va);
     let ranges = page.lines.code(page.line(va)?).map(|r| r.start.wrapping_add(slide)..r.end.wrapping_add(slide)).collect();
     let into = into.then(|| enter(doc, slide, &view, ip));
@@ -91,6 +93,11 @@ pub fn does(app: &mut App, ctx: &Context, s: &mut Shown, cmd: Cmd) -> bool {
         app.act(ctx, Action::Reveal(View::Disassembly));
         return true;
     }
+    if cmd == Cmd::Graph {
+        app.settings.pseudo_graph = !app.settings.pseudo_graph;
+        ctx.request_repaint();
+        return true;
+    }
     let Some(page) = s.page.clone() else { return false };
     let line = s.eye.caret.0;
     let at_caret = page.at_caret(s.eye.caret).cloned();
@@ -100,8 +107,9 @@ pub fn does(app: &mut App, ctx: &Context, s: &mut Shown, cmd: Cmd) -> bool {
             app.say(ctx, if s.eye.selection().is_some() { "Text copied" } else { "Line copied" }, false);
         }
         Cmd::SelectAll => {
-            let end = page.text.count();
-            (s.eye.anchor, s.eye.caret) = (Some((1, 0)), (end, page.text.line(end).len() as u32));
+            // Of blocks the one with the caret, as what stands in two of them does not follow each other.
+            let all = if page.blocks.is_empty() { 1..page.text.count() + 1 } else { s.boxed.around(line) };
+            (s.eye.anchor, s.eye.caret) = (Some((all.start, 0)), (all.end - 1, page.text.line(all.end - 1).len() as u32));
         }
         Cmd::Follow | Cmd::Definition => follow(app, ctx, s, &page, at_caret.as_ref(), cmd == Cmd::Definition),
         Cmd::Rename => rename(app, ctx, s, &page, at_caret.as_ref()),
@@ -467,6 +475,7 @@ pub fn keyboard(ui: &mut Ui, s: &mut Shown, actions: &mut Vec<Action>) {
             Event::Text(t) if t != " " => actions.extend(t.chars().filter_map(crate::ui::commands::single).map(Action::Run)),
             Event::Key { key: Key::Tab, pressed: true, modifiers: Modifiers::NONE, .. } => actions.push(Action::Run(Cmd::Pseudocode)),
             Event::Key { key: Key::Tab, pressed: true, modifiers: Modifiers::SHIFT, .. } => actions.push(Action::Reveal(View::Bytes)),
+            Event::Key { key: Key::Space, pressed: true, repeat: false, modifiers: Modifiers::SHIFT, .. } => actions.push(Action::Run(Cmd::Graph)),
             Event::Key { key: Key::Escape, pressed: true, .. } => s.find = None,
             _ => {}
         }

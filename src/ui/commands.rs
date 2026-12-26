@@ -264,7 +264,7 @@ impl Def {
             Goto => &["jump to"],
             Show(Panel::Marks) => &["bookmarks and patches", "show bookmarks and patches", "comments"],
             Show(Panel::Template) => &["insights", "show insights", "guesses", "template", "script", "layout", "preset", "pattern"],
-            Graph => &["flow chart", "control flow", "blocks", "boxes", "ida"],
+            Graph => &["flow chart", "control flow", "blocks", "boxes", "ida", "pseudocode graph", "pseudocode boxes"],
             Xrefs => &["xrefs", "cross references"],
             Assistant => &["go to the assistant", "ask", "ai", "chat", "claude", "gpt", "llm"],
             Explain => &["explain this", "ask", "ai", "chat", "claude", "gpt", "llm"],

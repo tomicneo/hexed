@@ -3,8 +3,9 @@ use super::{engine::Names, *};
 use ghidra_decompiler::{
     address::Address,
     architecture::Architecture,
+    block::BlockId,
     database::{Database, EntryId, ScopeId, Symbol, SymbolId},
-    error::Result as Made,
+    error::{Error, Result as Made},
     funcdata::Funcdata,
     opcodes::OpCode,
     prettyprint::*,
@@ -13,18 +14,19 @@ use ghidra_decompiler::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 /// A token as it is printed. What it means can only be looked up when printing is over.
-struct Token {
-    range: Range<u32>,
-    kind: Kind,
-    op: Option<OpMark>,
-    what: What,
+pub(super) struct Token {
+    pub range: Range<u32>,
+    pub kind: Kind,
+    pub op: Option<OpMark>,
+    pub what: What,
 }
 
-enum What {
+pub(super) enum What {
     Nothing,
     Value(VarnodeMark),
     Declared(SymbolId),
@@ -34,20 +36,42 @@ enum What {
     Known(Means),
 }
 
+/// What came of printing a function.
+#[derive(Default)]
+pub(super) struct Printed {
+    pub text: String,
+    pub tokens: Vec<Token>,
+    /// The blocks in the order in which they end, and which tokens are theirs.
+    pub blocks: Vec<(BlockId, Range<usize>)>,
+    /// Those that have not ended, by where they begin.
+    open: Vec<(Option<BlockId>, usize)>,
+}
+
+impl Printed {
+    pub fn word(&self, t: &Token) -> &str {
+        &self.text[t.range.start as usize..t.range.end as usize]
+    }
+}
+
 /// Takes what `EmitPrettyPrint` has broken into lines.
 struct Tokens {
     base: EmitBase,
     text: Vec<u8>,
-    list: Arc<Mutex<Vec<Token>>>,
+    list: Arc<Mutex<Printed>>,
     declared: Option<SymbolId>,
 }
 
 impl Tokens {
+    fn list(&self) -> MutexGuard<'_, Printed> {
+        self.list.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn put(&mut self, text: &str, kind: Kind, op: Option<OpMark>, what: What) -> Made<()> {
         let start = self.text.len() as u32;
         self.text.extend(text.as_bytes());
         if !text.trim().is_empty() {
-            self.list.lock().unwrap_or_else(|e| e.into_inner()).push(Token { range: start..self.text.len() as u32, kind, op, what });
+            let token = Token { range: start..self.text.len() as u32, kind, op, what };
+            self.list().tokens.push(token);
         }
         Ok(())
     }
@@ -89,10 +113,18 @@ impl Emit for Tokens {
     fn end_function(&mut self, _: i32) -> Made<()> {
         Ok(())
     }
-    fn begin_block(&mut self, _: Option<BlockMark>) -> Made<i32> {
+    fn begin_block(&mut self, block: Option<BlockMark>) -> Made<i32> {
+        let mut list = self.list();
+        let from = list.tokens.len();
+        list.open.push((block.map(|b| b.id), from));
         Ok(0)
     }
     fn end_block(&mut self, _: i32) -> Made<()> {
+        let mut list = self.list();
+        let end = list.tokens.len();
+        if let Some((Some(block), from)) = list.open.pop() {
+            list.blocks.push((block, from..end));
+        }
         Ok(())
     }
     fn tag_line(&mut self) -> Made<()> {
@@ -184,8 +216,9 @@ impl Emit for Tokens {
     }
 }
 
-pub fn print(f: &mut Funcdata, glb: &mut Architecture, names: &Names, columns: u32) -> Made<Pseudo> {
-    let list = Arc::new(Mutex::new(vec![]));
+/// Print a function, `flat` block by block with jumps between them, or as C is written.
+fn run(f: &mut Funcdata, glb: &mut Architecture, columns: u32, flat: bool) -> Made<Printed> {
+    let list = Arc::new(Mutex::new(Printed::default()));
     let tokens = Tokens { base: EmitBase::new(), text: vec![], list: list.clone(), declared: None };
     let ((), text) = glb.with_printer(Some(f), |printer, context| {
         let mut emit = EmitPrettyPrint::new();
@@ -193,23 +226,74 @@ pub fn print(f: &mut Funcdata, glb: &mut Architecture, names: &Names, columns: u
         emit.set_indent_increment(4);
         emit.set_max_line_size(columns as i32)?;
         printer.base_mut().emit = Box::new(emit);
-        printer.doc_function(context)
+        printer.set_flat(flat);
+        let done = printer.doc_function(context);
+        printer.set_flat(false);
+        done
     })?;
-    let tokens = std::mem::take(&mut *list.lock().unwrap_or_else(|e| e.into_inner()));
+    let done = std::mem::take(&mut *list.lock().unwrap_or_else(|e| e.into_inner()));
+    Ok(Printed { text, ..done })
+}
+
+/// What the tokens of all texts of a function mean, with one list of variables for them all.
+pub(super) struct Reader<'a> {
+    pub f: &'a mut Funcdata,
+    pub glb: &'a Architecture,
+    pub names: &'a Names,
+    pub variables: Vec<Variable>,
+    seen: HashMap<SymbolId, u32>,
+}
+
+/// The function as C, and where it says `boxes` as blocks too. What goes wrong with those is no reason to
+/// be without the text.
+pub fn print(f: &mut Funcdata, glb: &mut Architecture, names: &Names, columns: u32, boxes: bool) -> Made<Pseudo> {
+    let printed = run(f, glb, columns, false)?;
+    let mut reader = Reader { f, glb, names, variables: vec![], seen: HashMap::new() };
     let mut out = Pseudo::default();
-    let mut seen = HashMap::new();
     // It begins and ends with an empty line.
-    let blank = text.len() - text.trim_start_matches('\n').len();
-    for t in tokens {
+    let blank = (printed.text.len() - printed.text.trim_start_matches('\n').len()) as u32;
+    for t in &printed.tokens {
+        let (kind, at, means) = reader.mark(&printed, t)?;
+        out.marks.push(Mark { range: t.range.start - blank..t.range.end - blank, kind, at, means });
+    }
+    out.text = printed.text.trim_matches('\n').to_string() + "\n";
+    let (mut variables, seen) = (reader.variables, reader.seen);
+    if boxes {
+        let made = catch_unwind(AssertUnwindSafe(|| {
+            let hidden = super::boxes::show_loops(f);
+            let flat = run(f, glb, columns.min(BOX), true);
+            super::boxes::hide(f, hidden);
+            let mut reader = Reader { f, glb, names, variables: variables.clone(), seen };
+            Ok::<_, Error>((super::boxes::boxes(&mut reader, &printed, &flat?, columns.min(BOX))?, reader.variables))
+        }));
+        out.boxes = Some(match made {
+            Ok(Ok((boxes, all))) => {
+                variables = all;
+                Ok(boxes)
+            }
+            Ok(Err(e)) => Err(format!("The decompiler could not write the blocks of this function: {}", e.explain().trim_end_matches('.'))),
+            Err(_) => Err("The decompiler could not write the blocks of this function".into()),
+        });
+    }
+    out.variables = variables;
+    Ok(out)
+}
+
+/// The most letters of a line in a box.
+const BOX: u32 = 80;
+
+impl Reader<'_> {
+    pub fn mark(&mut self, printed: &Printed, t: &Token) -> Made<(Kind, Option<u64>, Means)> {
+        let (f, glb) = (&mut *self.f, self.glb);
         let at = t.op.map(|o| f.op(o.id).get_addr().get_offset());
-        let word = &text[t.range.start as usize..t.range.end as usize];
+        let word = printed.word(t);
         let (mut kind, mut means) = (t.kind, Means::Nothing);
-        match t.what {
+        match &t.what {
             What::Nothing => {}
-            What::Known(m) => means = m,
+            What::Known(m) => means = m.clone(),
             What::Called => {
                 let to = t.op.and_then(|o| f.get_call_specs_op(o.id)).map(|c| f.call_spec(c).get_entry_address().clone());
-                means = to.filter(|a| !a.is_invalid()).map_or(Means::Nothing, |a| Means::Function(names.real(a.get_offset())));
+                means = to.filter(|a| !a.is_invalid()).map_or(Means::Nothing, |a| Means::Function(self.names.real(a.get_offset())));
             }
             What::Value(v) => {
                 let value = f.vn(v.id);
@@ -220,37 +304,36 @@ pub fn print(f: &mut Funcdata, glb: &mut Architecture, names: &Names, columns: u
                     let is_text = word.starts_with(['"', 'L', 'u', 'U']);
                     means = if is_text || kind == Kind::Global { Means::Global(offset) } else { Means::Constant(offset) };
                 } else if let Some(s) = symbol {
-                    (kind, means) = variable(glb, s, word, &mut out, &mut seen, kind)?;
+                    (kind, means) = self.variable(s, word, kind)?;
                 }
             }
             What::Pointed => {
                 let to = t.op.map(|o| f.op(o.id)).filter(|o| o.code() == OpCode::Ptrsub).and_then(|o| f.vn(o.get_in(1)).get_high_option());
                 if let Some(s) = to.and_then(|h| f.high_get_symbol(h, glb)) {
-                    (kind, means) = variable(glb, s, word, &mut out, &mut seen, kind)?;
+                    (kind, means) = self.variable(s, word, kind)?;
                 }
             }
-            What::Declared(s) => (kind, means) = variable(glb, s, word, &mut out, &mut seen, kind)?,
+            What::Declared(s) => (kind, means) = self.variable(*s, word, kind)?,
         }
-        out.marks.push(Mark { range: t.range.start - blank as u32..t.range.end - blank as u32, kind, at, means });
+        Ok((kind, at, means))
     }
-    out.text = text.trim_matches('\n').to_string() + "\n";
-    Ok(out)
-}
 
-fn variable(glb: &Architecture, symbol: SymbolId, word: &str, out: &mut Pseudo, seen: &mut HashMap<SymbolId, u32>, kind: Kind) -> Made<(Kind, Means)> {
-    let symbols = glb.symboltab_ref()?;
-    let s = symbols.symbol(symbol);
-    if symbols.scope(s.get_scope()).is_global() {
-        let at = (s.num_entries() > 0).then(|| symbols.entry(s.get_map_entry_index(0)).get_addr().get_offset());
-        return Ok((Kind::Global, at.map_or(Means::Nothing, Means::Global)));
+    fn variable(&mut self, symbol: SymbolId, word: &str, kind: Kind) -> Made<(Kind, Means)> {
+        let glb = self.glb;
+        let symbols = glb.symboltab_ref()?;
+        let s = symbols.symbol(symbol);
+        if symbols.scope(s.get_scope()).is_global() {
+            let at = (s.num_entries() > 0).then(|| symbols.entry(s.get_map_entry_index(0)).get_addr().get_offset());
+            return Ok((Kind::Global, at.map_or(Means::Nothing, Means::Global)));
+        }
+        let n = *self.seen.entry(symbol).or_insert_with(|| {
+            let ty = s.get_type().and_then(|t| Some(c(glb.types.as_deref()?, t))).unwrap_or_default();
+            let storage = if s.num_entries() == 1 { storage(glb, s, s.get_map_entry_index(0)) } else { None };
+            self.variables.push(Variable { name: word.into(), ty, storage, guess: !s.is_name_locked() });
+            self.variables.len() as u32 - 1
+        });
+        Ok((if s.get_category() == Symbol::FUNCTION_PARAMETER { Kind::Parameter } else { kind }, Means::Variable(n)))
     }
-    let n = *seen.entry(symbol).or_insert_with(|| {
-        let ty = s.get_type().and_then(|t| Some(c(glb.types.as_deref()?, t))).unwrap_or_default();
-        let storage = if s.num_entries() == 1 { storage(glb, s, s.get_map_entry_index(0)) } else { None };
-        out.variables.push(Variable { name: word.into(), ty, storage, guess: !s.is_name_locked() });
-        out.variables.len() as u32 - 1
-    });
-    Ok((if s.get_category() == Symbol::FUNCTION_PARAMETER { Kind::Parameter } else { kind }, Means::Variable(n)))
 }
 
 /// A type as C writes it.

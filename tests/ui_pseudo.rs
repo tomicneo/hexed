@@ -15,6 +15,7 @@ use hexed::{
         commands::Cmd,
         doc::{Action, Doc},
         panes::View as Shown,
+        settings::Settings,
         source,
     },
 };
@@ -707,4 +708,350 @@ fn the_menu_has_the_order_of_the_others() {
         w.key(NONE, Key::Escape);
         w.key(NONE, Key::Escape);
     }
+}
+
+// ---------------------------------------------------------------- As boxes
+
+impl Window {
+    /// The same function as boxes, with the keyboard in them.
+    fn boxed(f: &Fixture, name: &str) -> Self {
+        let mut w = Self::at(f, name);
+        assert!(!w.h.state().settings.pseudo_graph, "it is on without being asked for");
+        w.key(Modifiers::SHIFT, Key::Space);
+        assert!(w.h.state().settings.pseudo_graph && w.boxes() > 1, "{}", w.text());
+        w
+    }
+    fn whole(&self) -> String {
+        source::pseudocode(self.h.state(), Shown::Pseudo.id()).unwrap().into()
+    }
+    /// Blocks have an empty line between them, and no brackets.
+    fn boxes(&self) -> usize {
+        let text = self.whole();
+        if text.contains("\n{\n") { 0 } else { text.matches("\n\n").count().max(1) }
+    }
+    /// The middle of a word in a line of a box.
+    #[track_caller]
+    fn inside(&self, line: &str, word: &str) -> Pos2 {
+        let (n, r, _) = self.line(line);
+        let raw = self.raw(n);
+        let col = raw.find(word).unwrap_or_else(|| panic!("no {word} in {raw}"));
+        pos2(r.left() + 25.0 + (col as f32 + word.len() as f32 / 2.0) * 7.2, r.center().y)
+    }
+}
+
+/// The line with the caret, as it is copied.
+fn at_caret(w: &mut Window) -> String {
+    w.h.event(Event::Copy);
+    let mut out = String::new();
+    for _ in 0..4 {
+        w.h.step();
+        for c in &w.h.output().platform_output.commands {
+            if let eframe::egui::OutputCommand::CopyText(t) = c {
+                out = t.trim().into();
+            }
+        }
+    }
+    out
+}
+
+/// It is asked for with a button or a key, says the same, and the same instruction stays in sight.
+#[test]
+fn the_function_as_boxes() {
+    let mut w = Window::at(&FIXTURE, "find_export");
+    assert!(!w.h.state().settings.pseudo_graph && w.boxes() == 0, "it is on without being asked for");
+    w.h.get_by_label("Show as a graph  Shift Space").click();
+    w.settle();
+    assert!(w.h.state().settings.pseudo_graph && !w.h.state().settings.graph && w.boxes() == 6, "{}", w.whole());
+    assert!(!w.whole().contains("goto ") && !w.whole().contains('{'), "{}", w.whole());
+    w.shot("boxes");
+    // The settings remember it, and those from before it was there still load.
+    let json = serde_json::to_string(&w.h.state().settings).unwrap();
+    assert!(serde_json::from_str::<Settings>(&json).unwrap().pseudo_graph);
+    let old = json.replace("\"pseudo_graph\":true,", "");
+    assert!(old != json && !serde_json::from_str::<Settings>(&old).unwrap().pseudo_graph);
+    w.h.get_by_label("Show as text  Shift Space").click();
+    w.settle();
+    assert!(!w.h.state().settings.pseudo_graph && w.boxes() == 0);
+
+    let p = w.word("namesPtr[i]", "namesPtr");
+    w.click(p, NONE);
+    let at = w.doc().code();
+    w.key(Modifiers::SHIFT, Key::Space);
+    assert!(w.boxes() > 1 && w.doc().code() == at && at_caret(&mut w).contains("namesPtr[i]"), "{}", at_caret(&mut w));
+    assert!(w.text().contains("namesPtr[i]"), "it is out of sight: {}", w.text());
+    w.shot("boxes-same-place");
+    // Space alone shows what is at the caret, as in the text.
+    let before = w.painted();
+    w.key(NONE, Key::Space);
+    assert!(w.h.state().settings.pseudo_graph && w.painted().len() > before.len(), "no card");
+    w.shot("boxes-peek");
+    w.key(NONE, Key::Space);
+    w.key(Modifiers::SHIFT, Key::Space);
+    assert!(w.boxes() == 0 && w.doc().code() == at && at_caret(&mut w).contains("namesPtr[i]"), "{}", at_caret(&mut w));
+
+    // The command is about the text that was used last.
+    w.act(Action::Run(Cmd::Graph));
+    w.settle();
+    assert!(w.h.state().settings.pseudo_graph && !w.h.state().settings.graph);
+    w.key(NONE, Key::Tab);
+    w.act(Action::Run(Cmd::Graph));
+    w.settle();
+    assert!(w.h.state().settings.pseudo_graph && w.h.state().settings.graph, "Tab leads to the disassembly");
+    w.shot("boxes-both");
+}
+
+#[test]
+fn keys_lead_through_the_boxes() {
+    let mut w = Window::boxed(&FIXTURE, "find_export");
+    let p = w.inside("i = 0;", "i");
+    w.click(p, NONE);
+    assert_eq!(at_caret(&mut w), "i = 0;");
+    // On along the lines, where the condition does not hold, and back.
+    for (key, line) in [
+        (Key::ArrowDown, "if (imgExportDir->NumberOfNames <= i)"),
+        (Key::ArrowDown, "uVar1 = strcmp("),
+        (Key::PageDown, "if (uVar1 != 0)"),
+        (Key::ArrowUp, "(ulonglong)namesPtr[i]),wanted);"),
+        (Key::PageUp, "uVar1 = strcmp("),
+        (Key::ArrowUp, "if (imgExportDir->NumberOfNames <= i)"),
+        (Key::ArrowUp, "i = 0;"),
+        (Key::PageUp, "void * find_export("),
+    ] {
+        w.key(NONE, key);
+        let at = at_caret(&mut w);
+        assert!(at.contains(line), "{key:?} leads to {at} and not to {line}");
+    }
+    let last = w.whole().lines().last().unwrap().to_string();
+    w.key(CTRL, Key::End);
+    assert_eq!(at_caret(&mut w), last);
+    // To the boxes beside it, and within a line, which has an end.
+    let p = w.inside("return (void *)0x0;", "return");
+    w.click(p, NONE);
+    w.key(CTRL, Key::ArrowRight);
+    assert!(at_caret(&mut w).contains("strcmp"), "{}", at_caret(&mut w));
+    w.key(CTRL, Key::ArrowLeft);
+    assert!(at_caret(&mut w).contains("0x0"), "{}", at_caret(&mut w));
+    w.key(NONE, Key::End);
+    w.key(NONE, Key::ArrowRight);
+    assert!(at_caret(&mut w).contains("0x0"), "{}", at_caret(&mut w));
+    // What is selected stays in one box.
+    w.key(CTRL, Key::A);
+    assert_eq!(at_caret(&mut w), "return (void *)0x0;");
+    w.key(NONE, Key::Escape);
+    let (from, to) = (w.inside("if (uVar1 != 0)", "uVar1"), w.inside("return (void *)0x0;", "return"));
+    drag(&mut w, from, to);
+    let some = at_caret(&mut w);
+    assert!(!some.contains("return") && !some.is_empty(), "{some}");
+    // On the ground between them there is no caret, and it moves all of them.
+    let r = w.line("return (void *)0x0;").1;
+    let at = at_caret(&mut w);
+    let ground = pos2(r.left() - 12.0, r.bottom() + 60.0);
+    drag(&mut w, ground, ground + vec2(40.0, -50.0));
+    // All of it fits in height, so it stays at the top.
+    let by = w.line("return (void *)0x0;").1.min - r.min;
+    assert!((by - vec2(40.0, 0.0)).length() < 2.0, "{by:?}");
+    assert_eq!(at_caret(&mut w), at);
+    w.shot("boxes-moved");
+}
+
+fn drag(w: &mut Window, from: Pos2, to: Pos2) {
+    w.h.hover_at(from);
+    w.h.step();
+    w.h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: NONE });
+    w.h.step();
+    for n in 1..=10 {
+        w.h.hover_at(from + (to - from) * (n as f32 / 10.0));
+        w.h.step();
+    }
+    w.h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: NONE });
+    w.settle();
+}
+
+/// What is done in a box is done to the function.
+#[test]
+fn names_breakpoints_and_words_in_boxes() {
+    let mut w = Window::boxed(&BARE, "find_export");
+    let p = w.inside("nameOrdinals = ", "nameOrdinals");
+    w.click(p, NONE);
+    let before = w.line("nameOrdinals = ").1;
+    w.h.key_press(Key::F2);
+    w.h.run_steps(3);
+    w.shot("boxes-renaming");
+    w.write("ordsPtr");
+    assert!(w.boxes() > 1 && w.whole().contains("[ordsPtr["), "{}", w.whole());
+    let after = w.line("ordsPtr = ");
+    assert!((after.1.top() - before.top()).abs() < 1.5, "it stays where it is: {before:?} {after:?}");
+    // The head of the function is one for both.
+    let p = w.inside("dosHeader = ", "module");
+    w.click(p, NONE);
+    w.h.key_press_modifiers(CTRL, Key::K);
+    w.h.run_steps(3);
+    w.write("HMODULE modHandle");
+    assert!(w.whole().contains("(HMODULE modHandle"), "{}", w.whole());
+    w.key(Modifiers::SHIFT, Key::Space);
+    assert!(w.boxes() == 0 && w.whole().contains("(HMODULE modHandle") && w.whole().contains("[ordsPtr["), "{}", w.whole());
+    w.key(Modifiers::SHIFT, Key::Space);
+
+    // A breakpoint in the margin of a box.
+    let r = w.line("ordsPtr = ").1;
+    w.click(pos2(r.left() + 9.0, r.center().y), NONE);
+    assert!(w.line("ordsPtr = ").2.contains("1 breakpoint") && w.doc().points.len() == 1, "{}", w.line("ordsPtr = ").2);
+    w.key(Modifiers::SHIFT, Key::Space);
+    assert!(w.line("ordsPtr = ").2.contains("1 breakpoint"), "{}", w.line("ordsPtr = ").2);
+    w.key(Modifiers::SHIFT, Key::Space);
+
+    // Words are looked for in all boxes, and the one they are in comes into sight.
+    w.key(CTRL, Key::F);
+    w.write("return");
+    assert!(w.painted().contains("1 of 2") || w.painted().contains("2 of 2"), "{}", w.painted());
+    w.shot("boxes-find");
+    w.key(NONE, Key::Escape);
+}
+
+/// The lines between the boxes that are drawn for the way that is certain.
+fn thick(w: &Window) -> Vec<Pos2> {
+    let mut out = vec![];
+    for s in &w.h.output().shapes {
+        if let eframe::egui::Shape::Path(p) = &s.shape && !p.closed && p.stroke.width == 2.5 {
+            out.push(*p.points.last().unwrap());
+        }
+    }
+    out
+}
+
+#[test]
+fn a_program_stops_in_a_box() {
+    let mut w = Window::boxed(&FIXTURE, "total_of");
+    let r = w.line("total = extra").1;
+    w.click(pos2(r.left() + 9.0, r.center().y), NONE);
+    w.launch(&FIXTURE);
+    w.act(Action::Run(Cmd::Pseudocode));
+    w.settle();
+    assert!(w.boxes() > 1 && w.arrow().1.contains("total = extra"), "{:?}", w.arrow());
+    let places = |w: &Window| w.lines().iter().map(|l| l.1.min).collect::<Vec<_>>();
+    let before = places(&w);
+    w.shot("boxes-stopped");
+    // By statement from box to box, and nothing moves for it.
+    let v = w.next(NONE, Key::F10);
+    assert!(matches!(v.status, Status::Stopped(Reason::Step)), "{:?}", v.status);
+    assert!(w.arrow().1.contains("i = 0;"), "{:?}", w.arrow());
+    w.next(NONE, Key::F10);
+    assert!(w.arrow().1.contains("if ("), "{:?}", w.arrow());
+    assert_eq!(before, places(&w), "the boxes stay where they are");
+    let text = w.text();
+    assert!(text.contains("; total = 5") || text.contains("; i = 0"), "{text}");
+    assert!(thick(&w).is_empty(), "before the comparison nothing is certain");
+    // At the jump itself it is: `i < 4` holds, so the loop goes on.
+    for _ in 0..6 {
+        if !thick(&w).is_empty() {
+            break;
+        }
+        w.act(Action::Reveal(Shown::Disassembly));
+        w.settle();
+        w.next(NONE, Key::F11);
+    }
+    w.shot("boxes-goes");
+    let ends = thick(&w);
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    let loops = w.line("total = total + ").1;
+    assert!((ends[0].y - loops.top()).abs() < 12.0 && loops.x_range().contains(ends[0].x), "{ends:?} and not {loops:?}");
+}
+
+/// A click on a line leads to its other end.
+#[test]
+fn lines_between_boxes_lead() {
+    let mut w = Window::boxed(&FIXTURE, "find_export");
+    let p = w.inside("i = 0;", "i");
+    w.click(p, NONE);
+    let ends = first_way(&w, eframe::egui::emath::TSTransform::IDENTITY);
+    let on = ends[0] + (ends[1] - ends[0]) * 0.4;
+    w.click(on, NONE);
+    assert_eq!(at_caret(&mut w), "if (imgExportDir->NumberOfNames <= i)");
+    // Near the lower end it is the box above that is far.
+    let on = ends[0] + (ends[1] - ends[0]) * 0.6;
+    w.click(on, NONE);
+    let at = at_caret(&mut w);
+    assert!(at == "i = 0;" || at == "if (imgExportDir->NumberOfNames <= i)", "{at}");
+}
+
+/// The ways of a `switch`, whose values stand at the head of the boxes.
+#[test]
+fn cases_in_boxes() {
+    let f = build("pseudo_boxes", 64).expect("the x64 compiler");
+    let mut w = Window::boxed(&f, "choose");
+    let text = w.whole();
+    assert!(text.contains("switch(") || text.contains("switch ("), "{text}");
+    assert!(["case 1:", "case 2:", "case 3:", "default:"].iter().all(|c| text.contains(c)) && !text.contains("break"), "{text}");
+    w.shot("boxes-cases");
+}
+
+/// The ends of the straight line from the first box of `find_export` to the condition below it.
+fn first_way(w: &Window, on_screen: eframe::egui::emath::TSTransform) -> [Pos2; 2] {
+    let (from, to) = (on_screen * w.line("i = 0;").1, on_screen * w.line("if (imgExportDir->NumberOfNames <= i)").1);
+    let all = paths(w).into_iter().filter_map(|p| Some([*p.first()?, *p.last()?]));
+    all.filter(|[a, b]| a.y > from.bottom() && b.y < to.top() + 1.0 && b.y > a.y && (a.x - b.x).abs() < 1.0).next().expect("no line from the first box")
+}
+
+fn paths(w: &Window) -> Vec<Vec<Pos2>> {
+    w.h.output().shapes.iter().filter_map(|s| if let eframe::egui::Shape::Path(p) = &s.shape && !p.closed { Some(p.points.clone()) } else { None }).collect()
+}
+
+/// A pane that is pinned to a function has boxes of its own, and a larger one is hit where it is drawn.
+#[test]
+fn boxes_pinned_and_zoomed() {
+    let mut w = Window::boxed(&FIXTURE, "find_export");
+    let p = w.inside("i = 0;", "i");
+    w.click(p, NONE);
+    w.act(Action::Panes(hexed::ui::panes::Do::ZoomIn));
+    w.act(Action::Panes(hexed::ui::panes::Do::ZoomIn));
+    w.settle();
+    // Places are those of the layer, which is drawn larger as a whole.
+    let layers: Vec<_> = w.h.ctx.memory(|m| m.layer_ids().collect());
+    let larger = layers.into_iter().filter_map(|l| w.h.ctx.layer_transform_to_global(l)).find(|t| t.scaling > 1.1).expect("nothing is larger");
+    let to = w.line("if (imgExportDir->NumberOfNames <= i)").1;
+    w.click(larger * pos2(to.left() + 50.0, to.center().y), NONE);
+    assert_eq!(at_caret(&mut w), "if (imgExportDir->NumberOfNames <= i)");
+    // Between the boxes too.
+    let p = larger * pos2(w.line("i = 0;").1.left() + 30.0, w.line("i = 0;").1.center().y);
+    w.click(p, NONE);
+    assert_eq!(at_caret(&mut w), "i = 0;");
+    let ends = first_way(&w, larger);
+    w.click(ends[0] + (ends[1] - ends[0]) * 0.4, NONE);
+    assert_eq!(at_caret(&mut w), "if (imgExportDir->NumberOfNames <= i)");
+    w.shot("boxes-zoomed");
+    w.act(Action::Panes(hexed::ui::panes::Do::Pin));
+    w.settle();
+    w.go(&FIXTURE, "total_of");
+    w.act(Action::Run(Cmd::Pseudocode));
+    w.settle();
+    w.act(Action::Panes(hexed::ui::panes::Do::Move(hexed::ui::panes::Side::Bottom)));
+    w.settle();
+    w.shot("boxes-pinned");
+    let all = w.painted();
+    assert!(all.contains("dosHeader = ") && all.contains("total = extra;"), "{all}");
+}
+
+/// In little room, and on light ground. Nothing is drawn while nothing happens.
+#[test]
+fn boxes_in_any_window() {
+    let mut w = Window::boxed(&FIXTURE, "find_export");
+    w.h.state_mut().settings.theme = "filings".into();
+    w.settle();
+    w.shot("boxes-light");
+    let p = w.inside("i = 0;", "i");
+    w.click(p, NONE);
+    w.act(Action::Panes(hexed::ui::panes::Do::Fill));
+    for (x, y) in [(2300.0, 1300.0), (900.0, 560.0), (460.0, 300.0)] {
+        w.h.set_size(vec2(x, y));
+        w.settle();
+        w.shot(&format!("boxes-{x}"));
+        assert!(w.boxes() > 0);
+    }
+    w.h.set_size(vec2(260.0, 200.0));
+    w.settle();
+    w.h.set_size(vec2(1500.0, 800.0));
+    w.settle();
+    w.h.run_steps(200);
+    let wanted = w.h.output().viewport_output.values().map(|v| v.repaint_delay).min().unwrap();
+    assert!(wanted > Duration::from_millis(100), "another frame is asked for after {wanted:?}");
 }

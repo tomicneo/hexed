@@ -16,6 +16,9 @@ pub struct Order {
     pub function: u64,
     pub instructions: u32,
     pub columns: u32,
+    /// Whether the blocks are wanted too.
+    #[serde(default)]
+    pub boxes: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

@@ -10,6 +10,7 @@ use hexed::{
     re::{
         call,
         decompile::*,
+        graph::Way,
         image::{self, Image},
         know::{self, Knowledge, Project},
         source::Lines,
@@ -89,6 +90,11 @@ impl Book {
 
     fn known(&self) -> Known<'_> {
         Known { image: &self.image, snap: &self.snap, know: &self.know, notes: &self.notes, thumb: true, went: &self.went }
+    }
+
+    /// With its blocks.
+    fn boxed(&self, at: u64) -> Result<Pseudo, String> {
+        DECOMPILER.decompile(&self.known(), at, &Limits { boxes: true, time: Duration::from_secs(60), ..Default::default() }, &Token::default())
     }
 
     fn pseudo(&self, name: &str) -> Pseudo {
@@ -746,4 +752,271 @@ fn nobody_says_what_assembler_code_takes() {
     assert!(book.know.starts.binary_search(&s.va).is_ok());
     assert_eq!(of("three").detail, "int (int)");
     assert_eq!(of("sink").detail, "volatile int");
+}
+
+// ---------------------------------------------------------------- Blocks
+
+/// Runs what stands in the boxes, as far as `fixtures/pseudo_boxes.cpp` needs it: numbers of 32 bits, which
+/// know whether they have a sign.
+struct Walk<'a> {
+    b: &'a Boxes,
+    vars: HashMap<String, (i64, bool)>,
+    /// What was written to `sink`.
+    out: Vec<i64>,
+}
+
+impl Walk<'_> {
+    fn new(b: &Boxes, n: i64) -> Walk<'_> {
+        let head = b.text.split("\n\n").next().unwrap();
+        let name = head[head.rfind('(').unwrap()..].trim_matches(['(', ')', ' ', '\n']).rsplit([' ', '*']).next().unwrap().to_string();
+        Walk { b, vars: HashMap::from([(name, (n, false))]), out: vec![] }
+    }
+
+    fn lines(&self, b: usize) -> Vec<&str> {
+        let lines: Vec<&str> = self.b.text.lines().collect();
+        lines[self.b.blocks[b].lines.start as usize - 1..self.b.blocks[b].lines.end as usize - 1].to_vec()
+    }
+
+    /// From the first box on, through at most so many. Returns whether it came to an end.
+    fn run(&mut self, most: usize) -> bool {
+        let mut at = 0;
+        for _ in 0..most {
+            let text = self.lines(at).join(" ");
+            let mut way = None;
+            // The head has no bracket behind it.
+            let text = if at == 0 { text.split_once("  ").map_or(String::new(), |t| t.1.into()) } else { text };
+            for part in text.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+                let part = part.rsplit("*/").next().unwrap().trim();
+                let part = if part.starts_with("case ") || part.starts_with("default:") { part[part.rfind(':').unwrap() + 1..].trim() } else { part };
+                if let Some(c) = part.strip_prefix("if ") {
+                    way = Some(if self.value(c) != 0 { Way::Taken } else { Way::Falls });
+                } else if let Some(c) = part.strip_prefix("switch") {
+                    way = Some(Way::Case);
+                    let v = self.value(c);
+                    let to = |head: &str| self.b.blocks[at].out.iter().map(|o| o.0).filter(|o| self.lines(*o).join(" ").contains(head)).collect::<Vec<_>>();
+                    let to = Some(to(&format!("case {v}:"))).filter(|t| !t.is_empty()).unwrap_or_else(|| to("default:"));
+                    assert_eq!(to.len(), 1, "{v} in\n{}", self.b.text);
+                    at = to[0];
+                } else if let Some((to, v)) = part.split_once(" = ") {
+                    let v = self.value(v);
+                    if to == "sink" {
+                        self.out.push(v);
+                    }
+                    self.vars.insert(to.into(), (v, false));
+                } else if part == "return" {
+                    return true;
+                } else {
+                    assert!(part.is_empty() || part.starts_with("ExitProcess"), "{part:?} in\n{}", self.b.text);
+                }
+            }
+            let out = &self.b.blocks[at].out;
+            at = match way {
+                Some(Way::Case) => at,
+                Some(way) => out.iter().find(|o| o.1 == way || o.1 == Way::Always).unwrap_or_else(|| panic!("no {way:?} from box {at} of\n{}", self.b.text)).0,
+                None if out.is_empty() => return true,
+                None => {
+                    assert!(out.len() == 1 && out[0].1 == Way::Always, "box {at} of\n{}\n{:?}", self.b.text, self.b.blocks);
+                    out[0].0
+                }
+            };
+        }
+        false
+    }
+
+    fn value(&self, text: &str) -> i64 {
+        let mut words = vec![];
+        let mut rest = text.trim();
+        while let Some(c) = rest.chars().next() {
+            let n = if c.is_alphanumeric() || c == '_' { rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len()) } else { ["<=", ">=", "==", "!=", "&&", "||"].iter().find(|o| rest.starts_with(**o)).map_or(1, |o| o.len()) };
+            words.push(&rest[..n]);
+            rest = rest[n..].trim_start();
+        }
+        let mut at = 0;
+        let v = self.level(&words, &mut at, 0).0;
+        assert_eq!(at, words.len(), "{text}");
+        v
+    }
+
+    fn level(&self, w: &[&str], at: &mut usize, n: usize) -> (i64, bool) {
+        const LEVELS: [&[&str]; 7] = [&["||"], &["&&"], &["&"], &["==", "!="], &["<", "<=", ">", ">="], &["+", "-"], &["*"]];
+        let fit = |v: i64, unsigned: bool| (if unsigned { v as u32 as i64 } else { v as i32 as i64 }, unsigned);
+        if n == LEVELS.len() {
+            let word = w[*at];
+            *at += 1;
+            return match word {
+                "(" if ["int", "uint", "int32_t", "uint32_t"].contains(&w[*at]) && w[*at + 1] == ")" => {
+                    let unsigned = w[*at].starts_with('u');
+                    *at += 2;
+                    fit(self.level(w, at, n).0, unsigned)
+                }
+                "(" => {
+                    let v = self.level(w, at, 0);
+                    assert_eq!(w[*at], ")", "{w:?}");
+                    *at += 1;
+                    v
+                }
+                "-" => fit(-self.level(w, at, n).0, false),
+                "!" => ((self.level(w, at, n).0 == 0) as i64, false),
+                _ if word.starts_with(|c: char| c.is_ascii_digit()) => {
+                    let bare = word.trim_end_matches('U');
+                    let v = bare.strip_prefix("0x").map_or_else(|| bare.parse().unwrap(), |h| i64::from_str_radix(h, 16).unwrap());
+                    fit(v, bare != word || v > i32::MAX as i64)
+                }
+                _ => *self.vars.get(word).unwrap_or_else(|| panic!("no {word} in\n{}", self.b.text)),
+            };
+        }
+        let mut a = self.level(w, at, n + 1);
+        while let Some(op) = w.get(*at).filter(|o| LEVELS[n].contains(o)) {
+            *at += 1;
+            let b = self.level(w, at, n + 1);
+            let unsigned = a.1 || b.1;
+            let (x, y) = (fit(a.0, unsigned).0, fit(b.0, unsigned).0);
+            let is = |b: bool| (b as i64, false);
+            a = match *op {
+                "||" => is(x != 0 || y != 0),
+                "&&" => is(x != 0 && y != 0),
+                "==" => is(x == y),
+                "!=" => is(x != y),
+                "<" => is(x < y),
+                "<=" => is(x <= y),
+                ">" => is(x > y),
+                ">=" => is(x >= y),
+                "&" => fit(x & y, unsigned),
+                "+" => fit(x + y, unsigned),
+                "-" => fit(x - y, unsigned),
+                _ => fit(x * y, unsigned),
+            };
+        }
+        a
+    }
+}
+
+/// What `fixtures/pseudo_boxes.cpp` writes to `sink`, and whether it comes to an end.
+fn writes(name: &str, n: i64, most: usize) -> (Vec<i64>, bool) {
+    let mut out = vec![];
+    let ends = !matches!((name, n), ("for_ever", _) | ("hangs", 3));
+    match name {
+        "either" => out.extend([if n < 4 { 1 } else { 2 }, 3]),
+        "only" => out.extend((n == 5).then_some(1).into_iter().chain([3])),
+        "unless" => out.extend(if n > 2 { vec![3] } else { vec![1, 4, 3] }),
+        "both" => out.push(if n > 3 && n != 7 { 1 } else { 2 }),
+        "one_of" => out.push(if n == 1 || n > 8 { 1 } else { 2 }),
+        "times" => out.extend((0..n).chain([100])),
+        "until" => out.extend((n.min(1)..=n).rev().chain([100])),
+        "leaves" => out.extend(match n { ..0 => vec![1], 6 => vec![1, 2], _ => vec![1, 2, 3] }),
+        "skips" => out.extend((0..n.min(5)).filter(|i| *i != 2).chain([100])),
+        "choose" => out.extend(match n { 1 => vec![11, 100], 2 | 3 => vec![23, 100], 4 => vec![44, 55, 100], 5 => vec![55, 100], 6 => vec![66, 100], 7 => vec![77], 8 => vec![100], _ => vec![99, 100] }),
+        "for_ever" => out.extend([1].into_iter().chain(n + 1..).take(most)),
+        "hangs" => out.extend(if n == 3 { vec![1] } else { vec![1, 2] }),
+        "never" => out.push(1),
+        _ => unreachable!(),
+    }
+    (out, ends)
+}
+
+#[test]
+fn the_boxes_lead_where_the_source_goes() {
+    let names = ["either", "only", "unless", "both", "one_of", "times", "until", "leaves", "skips", "choose", "for_ever", "hangs", "never"];
+    for (bits, f) in [64, 32].into_iter().filter_map(|bits| Some((bits, build("pseudo_boxes", bits)?))) {
+        for debug in [true, false] {
+            let book = Book::new(&f.path, debug, &Project::default());
+            for name in names.iter().flat_map(|n| [n.to_string(), format!("{n}_slow")]) {
+                let p = book.boxed(book.exports[&name]).unwrap();
+                let b = p.boxes.as_ref().unwrap().as_ref().unwrap();
+                if std::env::var("SHOW").is_ok_and(|s| name.contains(&s)) {
+                    println!("//// {bits} {debug} {name}\n{}\n{}\n{:#?}", p.text, b.text, b.blocks);
+                }
+                whole(&p, &name);
+                for n in -2..12 {
+                    let mut w = Walk::new(b, n);
+                    let ends = w.run(60);
+                    let (mut found, mut meant) = ((w.out.clone(), ends), writes(name.trim_end_matches("_slow"), n, w.out.len()));
+                    if !debug {
+                        // Nobody says then that every write counts, and the text keeps other things in `sink` too.
+                        // What is in it at the end is the same.
+                        let last = |r: &mut (Vec<i64>, bool)| r.0 = r.0.last().copied().into_iter().filter(|_| r.1).collect();
+                        (last(&mut found), last(&mut meant));
+                    }
+                    assert_eq!(found, meant, "{bits} bits, {name}({n}):\n{}\n{:?}\n{}", b.text, b.blocks, p.text);
+                }
+            }
+        }
+    }
+}
+
+/// Nothing is lost on the way from the text to the boxes, and all lines between them lead to one.
+fn whole(p: &Pseudo, name: &str) {
+    let b = p.boxes.as_ref().unwrap().as_ref().unwrap();
+    let said = || format!("{name}:\n{}\n{:?}\n{}", b.text, b.blocks, p.text);
+    let lines: Vec<&str> = b.text.lines().collect();
+    assert!(b.text.ends_with('\n') && !b.blocks.is_empty(), "{}", said());
+    // One box after the other, with an empty line between them and nowhere else but below the head.
+    let mut next = 1;
+    for (n, block) in b.blocks.iter().enumerate() {
+        assert!(block.lines.start == next && !block.lines.is_empty(), "box {n} of {}", said());
+        next = block.lines.end + 1;
+        assert!(lines.get(next as usize - 2).is_none_or(|l| l.is_empty()), "below box {n} of {}", said());
+        let empty = lines[block.lines.start as usize - 1..block.lines.end as usize - 1].iter().filter(|l| l.trim().is_empty()).count();
+        assert!(empty <= usize::from(n == 0), "box {n} of {}", said());
+        assert!(block.out.iter().all(|o| o.0 < b.blocks.len()), "box {n} of {}", said());
+        let ways: Vec<Way> = block.out.iter().map(|o| o.1).collect();
+        assert!(ways.is_empty() || ways == [Way::Always] || ways == [Way::Taken, Way::Falls] || ways.iter().all(|w| *w == Way::Case), "box {n} of {}", said());
+        // Every one but the first is led to.
+        assert!(n == 0 || b.blocks.iter().any(|from| from.out.iter().any(|o| o.0 == n)), "box {n} of {}", said());
+        let last = lines[block.lines.start as usize - 1..block.lines.end as usize - 1].iter().rfind(|l| !l.trim().is_empty()).unwrap();
+        assert!(!last.contains("goto ") || last.contains('"'), "box {n} of {}", said());
+    }
+    assert_eq!(next as usize, lines.len() + 2, "{}", said());
+    // The marks are in order and each is one of the words.
+    let mut end = 0;
+    for m in &b.marks {
+        assert!(m.range.start >= end && m.range.end as usize <= b.text.len() && !b.text[m.range.start as usize..m.range.end as usize].contains('\n'), "{m:?} of {}", said());
+        end = m.range.end;
+    }
+    // What calls, and what is written to memory or returned, is in both.
+    let of = |marks: &[Mark], text: &str| -> std::collections::BTreeSet<u64> {
+        marks.iter().filter(|m| m.kind == Kind::Function || matches!(&text[m.range.start as usize..m.range.end as usize], "return" | "if" | "switch")).filter_map(|m| m.at).collect()
+    };
+    let (old, new) = (of(&p.marks, &p.text), of(&b.marks, &b.text));
+    assert!(old.is_subset(&new), "{:X?} is missing in {}", old.difference(&new).collect::<Vec<_>>(), said());
+}
+
+/// Over functions that nobody wrote for this. Says too what the boxes cost.
+/// `LIBRARIES="ntdll" EACH=500 cargo test --release --test pseudo boxes_of_real -- --nocapture`.
+#[test]
+fn boxes_of_real_functions() {
+    let each = std::env::var("EACH").map_or(60, |n| n.parse().unwrap());
+    let names = std::env::var("LIBRARIES").unwrap_or("kernel32 msvcrt C:/Windows/SysWOW64/user32.dll".into());
+    for name in names.split(' ') {
+        let book = Book::new(&Path::new(r"C:\Windows\System32").join(name).with_extension("dll"), false, &Project::default());
+        let starts = &book.know.starts;
+        let some: Vec<u64> = starts.iter().copied().step_by((starts.len() / each).max(1)).collect();
+        let done = on_all(some.len(), |i| {
+            let plain = || DECOMPILER.decompile(&book.known(), some[i], &Limits { time: Duration::from_secs(60), ..Default::default() }, &Token::default());
+            // The first time a page of the library is read costs the most, and neither of the two is to pay it.
+            _ = plain();
+            let timed = |f: &dyn Fn() -> Result<Pseudo, String>| {
+                let start = Instant::now();
+                (f(), start.elapsed())
+            };
+            let boxed = || book.boxed(some[i]);
+            let ((plain, first), (boxed, second)) = if i % 2 == 0 { (timed(&plain), timed(&boxed)) } else { let b = timed(&boxed); (timed(&plain), b) };
+            let (Ok(plain), Ok(boxed)) = (plain, boxed) else { return None };
+            // The text is the same whether it is printed a second time or not.
+            assert!(plain.boxes.is_none() && plain.text == boxed.text && plain.marks == boxed.marks, "{:X}", some[i]);
+            let b = match boxed.boxes.as_ref().unwrap() {
+                Ok(b) => b,
+                Err(why) => panic!("{:X}: {why}", some[i]),
+            };
+            whole(&boxed, &format!("{name} {:X}", some[i]));
+            let size = |p: &Pseudo| serde_json::to_string(p).unwrap().len();
+            Some((first, second, size(&plain), size(&boxed), b.blocks.len()))
+        });
+        let done: Vec<_> = done.into_iter().flatten().collect();
+        assert!(done.len() * 50 >= some.len() * 48, "{name}: only {} of {}", done.len(), some.len());
+        let sum = |f: &dyn Fn(&(Duration, Duration, usize, usize, usize)) -> f64| done.iter().map(f).sum::<f64>();
+        let (a, b) = (sum(&|d| d.0.as_secs_f64()), sum(&|d| d.1.as_secs_f64()));
+        let (x, y) = (sum(&|d| d.2 as f64), sum(&|d| d.3 as f64));
+        println!("{name}: {} functions, {} boxes, {a:.2} s without and {b:.2} s with them ({:+.1} %), {:.0} and {:.0} KB", done.len(), sum(&|d| d.4 as f64), (b / a - 1.0) * 100.0, x / 1024.0, y / 1024.0);
+    }
 }

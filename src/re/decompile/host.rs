@@ -156,7 +156,7 @@ impl Helper {
     }
 
     fn talk(&mut self, context: &dyn Context, function: u64, limits: &Limits, until: Instant, token: &Token) -> Result<Result<Pseudo, String>, Lost> {
-        let order = Order { layout: context.layout(), function, instructions: limits.instructions, columns: limits.columns.clamp(20, 1000) };
+        let order = Order { layout: context.layout(), function, instructions: limits.instructions, columns: limits.columns.clamp(20, 1000), boxes: limits.boxes };
         tell(&mut self.input, &order)?;
         loop {
             let message = self.hear(until, token)?;

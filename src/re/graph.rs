@@ -10,6 +10,7 @@ use super::{
     smart,
 };
 use crate::core::buffer::Snapshot;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     ops::Range,
@@ -22,7 +23,7 @@ pub const MOST: usize = 2500;
 const LONGEST: usize = 60_000;
 
 /// Which way out of a block a line is.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
 pub enum Way {
     /// The condition holds.
     Taken,
@@ -64,17 +65,39 @@ pub enum Failed {
     TooLarge(usize),
 }
 
-impl Graph {
+/// Blocks that lead into each other, whatever is in them. A picture needs to know no more.
+pub trait Ways {
+    fn count(&self) -> usize;
+    /// The block it begins with.
+    fn first(&self) -> usize;
+    fn out(&self, block: usize) -> &[(usize, Way)];
+
     /// Whether there is little enough of it for `plan` to make a picture.
-    pub fn fits(&self) -> bool {
-        if self.blocks.is_empty() {
+    fn fits(&self) -> bool {
+        if self.count() == 0 || self.count() > MOST {
             return false;
         }
         let (back, layer) = layers(self);
-        let edges = self.blocks.iter().enumerate().flat_map(|(from, b)| b.out.iter().zip(&back[from]).map(move |(&(to, _), &back)| (from, to, back)));
-        self.blocks.len() + edges.map(|(from, to, back)| through(&layer, from, to, back).len()).sum::<usize>() <= LONGEST
+        let edges = (0..self.count()).flat_map(|from| self.out(from).iter().zip(&back[from]).map(move |(&(to, _), &back)| (from, to, back)));
+        self.count() + edges.map(|(from, to, back)| through(&layer, from, to, back).len()).sum::<usize>() <= LONGEST
+    }
+}
+
+impl Ways for Graph {
+    fn count(&self) -> usize {
+        self.blocks.len()
     }
 
+    fn first(&self) -> usize {
+        self.first
+    }
+
+    fn out(&self, block: usize) -> &[(usize, Way)] {
+        &self.blocks[block].out
+    }
+}
+
+impl Graph {
     /// The block and the instruction in it that a file offset belongs to.
     pub fn find(&self, at: u64) -> Option<(usize, usize)> {
         // Blocks can overlap where code jumps into the middle of an instruction. One that has an
@@ -312,14 +335,14 @@ struct Line {
 }
 
 /// Which lines lead back up, and the layer of every block.
-fn layers(g: &Graph) -> (Vec<Vec<bool>>, Vec<usize>) {
-    let n = g.blocks.len();
-    let mut back: Vec<Vec<bool>> = g.blocks.iter().map(|b| vec![false; b.out.len()]).collect();
+fn layers<W: Ways + ?Sized>(g: &W) -> (Vec<Vec<bool>>, Vec<usize>) {
+    let n = g.count();
+    let mut back: Vec<Vec<bool>> = (0..n).map(|b| vec![false; g.out(b).len()]).collect();
     let mut state = vec![0u8; n];
     let mut done = Vec::with_capacity(n);
-    let into: BTreeSet<usize> = g.blocks.iter().flat_map(|b| b.out.iter().map(|o| o.0)).collect();
+    let into: BTreeSet<usize> = (0..n).flat_map(|b| g.out(b).iter().map(|o| o.0)).collect();
     // The beginning, then what nothing leads to, then what is left: loops that nothing leads into.
-    for root in std::iter::once(g.first).chain((0..n).filter(|b| !into.contains(b))).chain(0..n) {
+    for root in std::iter::once(g.first()).chain((0..n).filter(|b| !into.contains(b))).chain(0..n) {
         if state[root] != 0 {
             continue;
         }
@@ -328,7 +351,7 @@ fn layers(g: &Graph) -> (Vec<Vec<bool>>, Vec<usize>) {
         while let Some((b, k)) = path.last_mut() {
             let (b, i) = (*b, *k);
             *k += 1;
-            match g.blocks[b].out.get(i) {
+            match g.out(b).get(i) {
                 Some(&(to, _)) if state[to] == 0 => {
                     state[to] = 1;
                     path.push((to, 0));
@@ -344,7 +367,7 @@ fn layers(g: &Graph) -> (Vec<Vec<bool>>, Vec<usize>) {
     }
     let mut layer = vec![0; n];
     for &b in done.iter().rev() {
-        for (&(to, _), _) in g.blocks[b].out.iter().zip(&back[b]).filter(|(_, back)| !**back) {
+        for (&(to, _), _) in g.out(b).iter().zip(&back[b]).filter(|(_, back)| !**back) {
             layer[to] = layer[to].max(layer[b] + 1);
         }
     }
@@ -357,7 +380,7 @@ fn through(layer: &[usize], from: usize, to: usize, back: bool) -> Range<usize> 
 }
 
 /// Give every box its place. `sizes` are theirs. `None` if there is too much for a picture.
-pub fn plan(g: &Graph, sizes: &[At]) -> Option<Plan> {
+pub fn plan<W: Ways + ?Sized>(g: &W, sizes: &[At]) -> Option<Plan> {
     if !g.fits() {
         return None;
     }
@@ -365,8 +388,8 @@ pub fn plan(g: &Graph, sizes: &[At]) -> Option<Plan> {
     let mut nodes: Vec<Node> = layer.iter().zip(sizes).map(|(&layer, s)| Node { layer, wide: s[0], x: 0.0, block: true }).collect();
     let mut links: Vec<Link> = vec![];
     let mut lines: Vec<Line> = vec![];
-    for (from, b) in g.blocks.iter().enumerate() {
-        for (k, &(to, way)) in b.out.iter().enumerate() {
+    for from in 0..g.count() {
+        for (k, &(to, way)) in g.out(from).iter().enumerate() {
             let back = back[from][k];
             let mut line = Line { from, to, way, back, links: vec![], beside: vec![], off: [0.0; 2] };
             let mut last = (!back).then_some(from);
@@ -389,11 +412,11 @@ pub fn plan(g: &Graph, sizes: &[At]) -> Option<Plan> {
             lines.push(line);
         }
     }
-    let mut net = Net::new(nodes, links, &lines, g.first);
+    let mut net = Net::new(nodes, links, &lines, g.first());
     net.order();
     net.ports(&mut lines);
     net.place();
-    Some(net.draw(g, lines, sizes))
+    Some(net.draw(lines, sizes))
 }
 
 struct Net {
@@ -637,7 +660,7 @@ impl Net {
         }
     }
 
-    fn draw(self, g: &Graph, lines: Vec<Line>, sizes: &[At]) -> Plan {
+    fn draw(self, lines: Vec<Line>, sizes: &[At]) -> Plan {
         let count = self.rows.len();
         let high: Vec<f32> = self.rows.iter().map(|r| r.iter().filter(|n| self.nodes[**n].block).map(|n| sizes[*n][1]).fold(0.0, f32::max)).collect();
         // What runs in the space above each row, and in the one below the last.
@@ -719,7 +742,7 @@ impl Net {
                 Edge { from: a, to: b, way: l.way, back: l.back, path }
             })
             .collect();
-        let at = (0..g.blocks.len()).map(|n| [(self.nodes[n].x - sizes[n][0] / 2.0).ceil().max(0.0), tops[self.nodes[n].layer]]).collect();
+        let at = (0..sizes.len()).map(|n| [(self.nodes[n].x - sizes[n][0] / 2.0).ceil().max(0.0), tops[self.nodes[n].layer]]).collect();
         Plan { at, size: [wide, y], edges }
     }
 }

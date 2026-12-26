@@ -817,6 +817,7 @@ const GRID: &[(&str, &str)] = &[
     ("From the disassembly to its pseudocode and back", "Tab"),
     ("From there to the bytes", "Shift Tab"),
     ("Disassembly as a graph, and back", "Space"),
+    ("Pseudocode as a graph, and back", "Shift Space"),
     ("Clear the selection", "Escape"),
     ("Select like bytes", "Double-click"),
     ("Select a row", "Triple-click"),

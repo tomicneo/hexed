@@ -35,7 +35,7 @@ use crate::{
         eval::{self, Operand},
         evidence::Evidence,
         flow::Want,
-        graph::{Failed, Graph},
+        graph::{Failed, Graph, Ways},
         image::{Arch, Image, Symbol},
         phrase::{Tone, Word, plain},
         types::{self, read, win32},
@@ -51,6 +51,12 @@ use std::ops::Range;
 pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
     match cmd {
         Cmd::Rewrite => {}
+        // Of the two that can show boxes the one that was used last.
+        Cmd::Graph if app.source.pseudo.last && app.panes.is_open(View::Pseudo) => {
+            app.settings.pseudo_graph = !app.settings.pseudo_graph;
+            ctx.request_repaint();
+            return true;
+        }
         Cmd::Graph => {
             switch(app, ctx);
             return true;

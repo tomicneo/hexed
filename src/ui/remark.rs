@@ -110,6 +110,20 @@ pub struct Remark {
     pub keep: Option<String>,
 }
 
+fn jumps(goes: Goes) -> Option<bool> {
+    match goes {
+        Goes::Jumps { .. } => Some(true),
+        Goes::Falls => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether a branch that the program is at will jump, if that is certain.
+pub(super) fn outcome(ev: &Evidence, i: &Insn) -> Option<bool> {
+    let read = eval::read(&bytes(ev, i), i.va.wrapping_add(ev.slide), ev.bits(), ev.moment?, ev).filter(|_| i.flow == Flow::Cond)?;
+    jumps(read.goes)
+}
+
 impl State {
     /// Forget the rows if anything they were made from is another. Once a frame.
     pub(super) fn keep(&mut self, ev: &Evidence, doc: &Doc) {
@@ -130,11 +144,7 @@ impl State {
         self.rows.entry(i.offset).or_insert_with(|| {
             let (tokens, leads) = written(ev, i, &mut self.frames);
             let r = ev.moment.filter(|_| next).and_then(|m| eval::read(&bytes(ev, i), i.va.wrapping_add(ev.slide), ev.bits(), m, ev));
-            let goes = r.as_ref().filter(|_| i.flow == Flow::Cond).and_then(|r| match r.goes {
-                Goes::Jumps { .. } => Some(true),
-                Goes::Falls => Some(false),
-                _ => None,
-            });
+            let goes = r.as_ref().filter(|_| i.flow == Flow::Cond).and_then(|r| jumps(r.goes));
             let to = r.as_ref().and_then(|r| if let Goes::Jumps { to } = r.goes { to } else { None }).map(|to| to.wrapping_sub(ev.slide));
             Row { parts: parts::of(&tokens), tokens, leads, remark: of(ev, i, next), sentence: r.map_or(vec![], |r| r.sentence), goes, to }
         })

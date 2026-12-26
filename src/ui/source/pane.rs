@@ -282,7 +282,7 @@ fn typing(ui: &mut Ui, doc: &Doc, s: &mut Shown, shape: &Shape, slot: Option<Rec
 pub(super) fn keyboard(ui: &mut Ui, id: Id, text: &Text, eye: &mut Eye, actions: &mut Vec<Action>) {
     let keys = egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: eye.selection().is_some() || eye.peek };
     ui.memory_mut(|m| m.set_focus_lock_filter(id, keys));
-    keys::moves(ui, text, eye, actions);
+    keys::moves(ui, text, eye, None, actions);
 }
 
 // ---------------------------------------------------------------- Code

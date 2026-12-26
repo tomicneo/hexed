@@ -391,13 +391,17 @@ fn round(order: &Order, world: &Arc<World>, frame: &Frame, whole: bool) -> Made<
         let (proto, returns) = proto_of(f, glb)?;
         print::leave_out(f, glb, scope)?;
         signs::keep(f);
-        let mut text = Pseudo { fields, returns, ..print::print(f, glb, &held(&shared), order.columns)? };
+        let mut text = Pseudo { fields, returns, ..print::print(f, glb, &held(&shared), order.columns, order.boxes)? };
         // The addresses in remarks lead there.
-        for m in text.marks.iter_mut().filter(|m| m.kind == Kind::Comment) {
-            let word = text.text[m.range.start as usize..m.range.end as usize].trim_end_matches(['.', ',']);
+        let lead = |text: &str, marks: &mut [Mark]| for m in marks.iter_mut().filter(|m| m.kind == Kind::Comment) {
+            let word = text[m.range.start as usize..m.range.end as usize].trim_end_matches(['.', ',']);
             if let Some(va) = u64::from_str_radix(word, 16).ok().filter(|&va| word.len() > 4 && world.holds(va)) {
                 m.means = Means::Constant(va);
             }
+        };
+        lead(&text.text, &mut text.marks);
+        if let Some(Ok(b)) = &mut text.boxes {
+            lead(&b.text, &mut b.marks);
         }
         Ok(Round { text, found, proto })
     })

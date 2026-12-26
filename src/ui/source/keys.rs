@@ -1,6 +1,7 @@
 //! Commands and keys in a text: steps by line, running to a line, definitions, moving and copying.
 use super::{
     Of,
+    boxes::Boxed,
     follow::{Goal, Page, Shape, Sheet, Shown, Stop},
     known::{self, Around, Scene},
     names::Words,
@@ -585,7 +586,8 @@ pub(super) fn card(app: &App, d: &Doc, s: &Sheet, line: u32, name: &str, own: Op
 // ---------------------------------------------------------------- The keyboard
 
 /// Move the caret by the keys that were pressed.
-pub(super) fn moves(ui: &mut Ui, text: &Text, eye: &mut Eye, actions: &mut Vec<Action>) {
+/// `boxed` is where the lines are if they are not below each other.
+pub(super) fn moves(ui: &mut Ui, text: &Text, eye: &mut Eye, boxed: Option<&Boxed>, actions: &mut Vec<Action>) {
     for e in ui.input(|i| i.events.clone()) {
         match e {
             Event::Copy => actions.push(Action::Run(Cmd::Copy)),
@@ -595,6 +597,19 @@ pub(super) fn moves(ui: &mut Ui, text: &Text, eye: &mut Eye, actions: &mut Vec<A
                 let end = |n: u32| text.line(n).len() as u32;
                 let last = text.count().max(1);
                 let to = match key {
+                    // Between two boxes there is a line that nobody sees.
+                    Key::ArrowLeft | Key::ArrowRight if boxed.is_some() && !m.command => {
+                        let to = sideways(text, eye.caret, key == Key::ArrowRight, false);
+                        if boxed.is_some_and(|b| b.around(line).contains(&to.0)) { to } else { eye.caret }
+                    }
+                    Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::PageUp | Key::PageDown if let Some(b) = boxed => match b.walk(text, eye.caret, key, m.command) {
+                        Some(to) => to,
+                        None => continue,
+                    },
+                    Key::Home | Key::End if m.command && let Some(b) = boxed => match b.walk(text, eye.caret, key, true) {
+                        Some(to) => to,
+                        None => continue,
+                    },
                     Key::ArrowUp if line > 1 => (line - 1, col.min(end(line - 1))),
                     Key::ArrowDown if line < last => (line + 1, col.min(end(line + 1))),
                     Key::PageUp => (line.saturating_sub(eye.rows).max(1), 0),
@@ -614,6 +629,9 @@ pub(super) fn moves(ui: &mut Ui, text: &Text, eye: &mut Eye, actions: &mut Vec<A
                     _ => continue,
                 };
                 eye.step(to, m.shift);
+                if let Some(b) = boxed {
+                    b.hold(eye);
+                }
             }
             _ => {}
         }

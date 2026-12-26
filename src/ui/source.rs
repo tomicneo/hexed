@@ -24,6 +24,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+mod boxes;
 mod follow;
 mod keys;
 mod known;
