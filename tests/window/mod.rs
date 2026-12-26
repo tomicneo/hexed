@@ -331,7 +331,7 @@ pub mod game {
     pub const HEAP: u64 = 0x21B_60A4_0000;
 
     /// Memory that can change while somebody looks, and that a background job may have to wait for.
-    pub struct Fake(pub Mutex<BTreeMap<u64, Vec<u8>>>, pub AtomicBool, Mutex<HashMap<ThreadId, usize>>);
+    pub struct Fake(pub Mutex<BTreeMap<u64, Vec<u8>>>, pub AtomicBool, Mutex<HashMap<ThreadId, usize>>, pub Mutex<Option<Vec<Region>>>);
     impl Memory for Fake {
         fn read(&self, va: u64, out: &mut [u8]) -> usize {
             *self.2.lock().unwrap().entry(std::thread::current().id()).or_default() += 1;
@@ -345,6 +345,10 @@ pub mod game {
             let n = d.len().min(out.len());
             out[..n].copy_from_slice(&d[..n]);
             n
+        }
+        /// The memory there is by now, if that is not what the stop tells.
+        fn map(&self) -> Option<Vec<Region>> {
+            self.3.lock().unwrap().clone()
         }
     }
     impl Fake {
@@ -375,7 +379,7 @@ pub mod game {
         code[..18].copy_from_slice(&HURT);
         // push rbx; mov rbx,rcx; movzx edx,word [rbx+1C]; call hurt; mov rax,[rbx+20]; pop rbx; ret
         code[0x40..0x54].copy_from_slice(&[0x53, 0x48, 0x8B, 0xD9, 0x0F, 0xB7, 0x53, 0x1C, 0xE8, 0xB3, 0xFF, 0xFF, 0xFF, 0x48, 0x8B, 0x43, 0x20, 0x5B, 0xC3, 0xCC]);
-        let memory = Arc::new(Fake(Mutex::new([(CODE, code), (DATA, vec![0; 0x1000]), (HEAP, vec![0; 0x4000])].into()), AtomicBool::new(false), Mutex::default()));
+        let memory = Arc::new(Fake(Mutex::new([(CODE, code), (DATA, vec![0; 0x1000]), (HEAP, vec![0; 0x4000])].into()), AtomicBool::new(false), Mutex::default(), Mutex::default()));
         memory.put(DATA + 0x10, &(HEAP + 0x100).to_le_bytes());
         for i in 0..8 {
             let at = HEAP + 0x100 + i * 0x40;

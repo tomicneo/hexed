@@ -90,6 +90,8 @@ struct Kept<T> {
     wanted: Instant,
     /// It was shown as it is, since the rest did not come in time.
     settled: bool,
+    /// There is other memory since, and what leads to it is something else now.
+    old: bool,
 }
 
 impl<T> Kept<T> {
@@ -106,6 +108,8 @@ type Answers<T> = HashMap<(u64, Box<[u8]>), Kept<T>>;
 pub struct Cache {
     /// What was looked at: the process, its stop and modules, and what is known about them.
     key: Option<(u32, u64, When, usize, u64, u64)>,
+    /// The memory map by then. A program that runs gets another one every now and then.
+    map: usize,
     hints: Answers<Option<Hint>>,
     readings: Answers<Readings>,
     /// Classes by the address of their table.
@@ -166,7 +170,7 @@ fn answer<T: Clone>(all: &mut Answers<T>, pace: &mut Pace, running: bool, now: I
         }
         let age = now.saturating_duration_since(k.at);
         let waits = k.since.is_some() && !k.late(now);
-        if !waits && !(running && age > GOOD && pace.may(now)) {
+        if !waits && !(running && (std::mem::take(&mut k.old) || age > GOOD && pace.may(now))) {
             return (k.is.clone(), k.since.is_none());
         }
     }
@@ -183,7 +187,7 @@ fn answer<T: Clone>(all: &mut Answers<T>, pace: &mut Pace, running: bool, now: I
             all.clear();
         }
     }
-    all.insert(key, Kept { is: is.clone(), at: now, since, wanted: now, settled });
+    all.insert(key, Kept { is: is.clone(), at: now, since, wanted: now, settled, old: false });
     (is, whole)
 }
 
@@ -194,6 +198,13 @@ impl Cache {
         let key = Some((v.pid, v.stop, eyes.moment.map_or(When::Now, |m| m.when), v.modules.as_ptr() as usize, doc.0, doc.1));
         if self.key != key {
             *self = Self { key, work: self.work.take(), ..Self::default() };
+        }
+        let map = v.regions.as_ptr() as usize;
+        if std::mem::replace(&mut self.map, map) != map {
+            // They show until there are new ones, so that nothing flickers in a program that is busy with its memory.
+            self.hints.values_mut().for_each(|k| k.old = true);
+            self.readings.values_mut().for_each(|k| k.old = true);
+            self.tables.retain(|_, name| name.is_some());
         }
     }
 

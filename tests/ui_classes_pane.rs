@@ -2,9 +2,9 @@
 //! are none, and what it costs. PNGs go to `shots/know-classes-pane-*.png`.
 mod window;
 use hexed::{
-    dbg::{Armed, Breakpoint, Place, Status, Then, Trigger, View as State},
+    dbg::{Armed, Batch, Breakpoint, Past, Place, Reason, Status, Then, Trigger, View as State, moment::When},
     re::know::Project,
-    ui::classes::{Act, draw, model::Key as Row, rows::Wants},
+    ui::classes::{Act, draw, keys, model::Key as Row, rows::Wants},
     ui::{debug::StandIn, panes::Do},
 };
 use egui_kittest::kittest::NodeT;
@@ -234,6 +234,43 @@ fn at_rest_nothing_is_read() {
     memory.put(DATA + 0x10, &(HEAP + 0x140).to_le_bytes());
     assert!(waited(&mut h, &|h| labels(h).iter().any(|l| l == "id 1")), "{:?}", labels(&h));
     assert!(h.state().classes.pane.memory.changed(&(DATA + 0x10..DATA + 0x18)).is_some());
+}
+
+/// A program that runs gets memory of which its last stop knows nothing. What leads there is a pointer all the same.
+#[test]
+fn memory_that_came_since_the_stop_is_known() {
+    let new = 0x30_0000_0000u64;
+    let (mut h, memory) = program();
+    memory.put(HEAP + 0x2000, &[0; 0x20]);
+    memory.put(HEAP + 0x2000, &new.to_le_bytes());
+    act(&mut h, Act::Open { at: format!("{:X}", HEAP + 0x2000), ty: String::new() });
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, Cmd::Classes);
+    change(&mut h, run);
+    fill(&mut h);
+    pick(&mut h, "0");
+    settle(&mut h, 20);
+    says(&h, "Read as pointer: -");
+    let map: Vec<_> = h.state().debug.view().unwrap().regions.to_vec();
+    let region = hexed::dbg::Region { range: new..new + 0x1000, kind: hexed::dbg::RegionKind::Private, ..map.last().unwrap().clone() };
+    let i = map.partition_point(|r| r.range.start < new);
+    *memory.3.lock().unwrap() = Some([&map[..i], &[region], &map[i..]].concat());
+    memory.0.lock().unwrap().insert(new, [&b"Hello new text\0"[..], &[0; 0xFF1]].concat());
+    // The map is asked for once a second.
+    let told = |h: &H| labels(h).iter().any(|l| l == "Read as pointer: \"Hello new text\"");
+    assert!((0..5).any(|_| waited(&mut h, &told)), "{:?}", labels(&h));
+    shot(&mut h, "classes-pane-grown");
+    // As often as it comes, one that is the same is none.
+    let map = h.state().classes.pane.memory.regions().clone();
+    waited(&mut h, &|_| false);
+    waited(&mut h, &|_| false);
+    assert!(std::sync::Arc::ptr_eq(&map, h.state().classes.pane.memory.regions()));
+    // What the row may be is taken as such, too.
+    pick(&mut h, "0");
+    let rows = h.state().classes.pane.rows.plan.clone();
+    keys::perform(h.state_mut(), &ctx, &*rows, keys::Do::Take);
+    settle(&mut h, 10);
+    assert!(kept(&h).source.contains("char *"), "{} {:?}", kept(&h).source, h.state().messages());
 }
 
 /// A pointer that leads nowhere keeps the rows below it, and so does one that leads elsewhere.
@@ -473,6 +510,71 @@ fn an_ended_program_says_so() {
     h.state_mut().debug.state.stand_in = None;
     settle(&mut h, 10);
     says(&h, "This address was of an earlier run");
+}
+
+/// Of an earlier stop only little memory is kept. That is nobody's mistake, and no memory that cannot be read.
+#[test]
+fn what_was_not_kept_of_a_moment_is_said_so() {
+    let (mut h, _) = pane(PLAYER, &[(&format!("{:X}", HEAP + 0x100), "Player"), ("[game.exe+3010]", "Player")]);
+    fill(&mut h);
+    settle(&mut h, 10);
+    says(&h, "health 100");
+    let v = h.state().debug.view().unwrap();
+    let past = Past { stop: 1, thread: 1, reason: Reason::Step, registers: v.registers.clone().into(), frames: v.frames.clone().into(), stack: (0x7_F000, [0; 64].into()), modules: v.modules.clone(), regions: v.regions.clone() };
+    h.state_mut().debug.state.stand_in.as_mut().unwrap().batch = Batch { stops: [past].into(), modules: v.modules.clone(), ..Default::default() };
+    change(&mut h, |v| v.stop = 2);
+    settle(&mut h, 10);
+    assert!(h.state_mut().debug.look_at(When::Stop(1)));
+    settle(&mut h, 10);
+    says(&h, "Where it was is not known for this moment");
+    says(&h, "health not known for this moment");
+    says(&h, "padding");
+    assert!(labels(&h).iter().all(|l| !l.contains("cannot be read") && !l.contains("nothing there")), "{:?}", labels(&h));
+    rest(&mut h);
+    shot(&mut h, "classes-pane-not-kept");
+    // Where it is is known here, and what its pointers led to is not.
+    act(&mut h, Act::Open { at: format!("{:X}", HEAP + 0x100), ty: "Player".into() });
+    settle(&mut h, 10);
+    flip(&mut h, "20>");
+    settle(&mut h, 5);
+    assert!(keys(&h).iter().any(|k| k == "20>/18"));
+    assert!(labels(&h).iter().filter(|l| *l == "health not known for this moment").count() == 2, "{:?}", labels(&h));
+    assert!(labels(&h).iter().all(|l| !l.contains("nothing there")), "{:?}", labels(&h));
+    // What is wrong with an address is wrong at any time.
+    act(&mut h, Act::Open { at: "[no_such.exe]".into(), ty: "Player".into() });
+    settle(&mut h, 5);
+    assert!(labels(&h).iter().all(|l| l != "Where it was is not known for this moment"), "{:?}", labels(&h));
+}
+
+/// Memory ends in the middle of a field. As much of a text as there is is shown, and of the rest why it is not.
+#[test]
+fn a_field_across_the_end_of_memory_says_so() {
+    let end = HEAP + 0x4000;
+    let (mut h, memory) = pane("struct Pair {\n    char16_t wide[40];\n};\nstruct Edge {\n    int first;\n    char text[64];\n    int many[40];\n    Pair pair;\n};\nstruct Late {\n    char most[128];\n    char none[8];\n};", &[(&format!("{:X}", end - 16), "Edge")]);
+    memory.put(end - 16, &7u32.to_le_bytes());
+    memory.put(end - 12, b"Hello world!");
+    change(&mut h, |v| v.stop += 1);
+    fill(&mut h);
+    says(&h, "first 7");
+    says(&h, "text \"Hello world!…\"");
+    says(&h, "many cannot be read");
+    says(&h, "pair cannot be read");
+    shot(&mut h, "classes-pane-edge");
+    // One that ends before that is whole.
+    memory.put(end - 12, b"Hello\0");
+    change(&mut h, |v| v.stop += 1);
+    settle(&mut h, 10);
+    says(&h, "text \"Hello\"");
+    // The first 64 bytes of it are there.
+    memory.put(end - 100, &[b'a'; 100]);
+    change(&mut h, |v| v.stop += 1);
+    act(&mut h, Act::Open { at: format!("{:X}", end - 100), ty: "Late".into() });
+    settle(&mut h, 10);
+    says(&h, &format!("most \"{}…\"", "a".repeat(100)));
+    act(&mut h, Act::Open { at: format!("{:X}", end - 80), ty: "Pair[2]".into() });
+    settle(&mut h, 10);
+    assert!(labels(&h).iter().all(|l| l != "[1] "), "{:?}", labels(&h));
+    rest(&mut h);
 }
 
 /// What is opened from elsewhere is what is to be seen, whatever the pane has asked for until then.

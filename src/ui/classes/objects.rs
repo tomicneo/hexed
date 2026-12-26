@@ -1,5 +1,9 @@
 //! The objects that are open, and how each is found again.
-use super::{keys, memory::Pages, subject};
+use super::{
+    keys,
+    memory::{Byte, Pages},
+    subject,
+};
 use crate::{
     core::ask::{Ask, Func, Mistake, Scope, Value},
     dbg::{Memory, Status, moment::When},
@@ -68,6 +72,8 @@ pub(super) enum Why {
     Mistake(Mistake),
     /// It takes the registers of a stop.
     Stands,
+    /// The memory on the way to it was not kept of the moment that is shown.
+    NotThen,
     /// It was an address of another run, which means nothing in this one.
     Earlier,
     Ended,
@@ -206,7 +212,8 @@ impl Finder {
             Ok(_) => (None, mistake("Type an address".into())),
             Err(e) => {
                 a.va = None;
-                (None, mistake(e))
+                let lost = self.links.iter().any(|r| pages.bytes(r.start, (r.end - r.start) as usize).contains(&Byte::NotThen));
+                (None, if lost { Some(Why::NotThen) } else { mistake(e) })
             }
         }
     }

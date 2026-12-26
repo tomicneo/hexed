@@ -328,7 +328,11 @@ impl Pages {
             // Only a stop tells what memory is used for.
             let old = &m.view.regions;
             let kind = |va: u64| old.get(old.partition_point(|r| r.range.end <= va)).filter(|r| r.range.contains(&va)).map(|r| r.kind);
-            self.regions = map.into_iter().map(|r| Region { kind: kind(r.range.start).unwrap_or(r.kind), ..r }).collect();
+            let new: Vec<_> = map.into_iter().map(|r| Region { kind: kind(r.range.start).unwrap_or(r.kind), ..r }).collect();
+            // It is another one only if something in it is, which others go by.
+            if *self.regions != *new {
+                self.regions = new.into();
+            }
         } else if self.regions.is_empty() {
             self.regions = m.view.regions.clone();
         }

@@ -17,7 +17,7 @@ use crate::{
         ask::Mistake,
         jobs::{self, Job},
     },
-    dbg::{RegionKind, SharedMemory, View, moment::When},
+    dbg::{Region, RegionKind, SharedMemory, View, moment::When},
     re::{
         heap,
         know::{Object, Project},
@@ -166,6 +166,8 @@ pub struct State {
     news: u64,
     /// There is more of it than can be looked at for changes.
     cut: bool,
+    /// The last stop, the memory that a program has got since, and the one with the other.
+    grown: Option<(Arc<View>, Arc<[Region]>, Arc<View>)>,
     /// Since when a row shines.
     shines: HashMap<Key, f64>,
     /// Widths of the columns, as far as any row needed them.
@@ -1082,6 +1084,19 @@ fn object(ui: &mut Ui, rect: Rect, f: &Seen, o: &Object, s: &mut Pane, st: &mut 
     st.shines.retain(|_, at| now - *at < 10.0);
 }
 
+/// What is known of the program. While it runs that is of its last stop, but it does run, and may have got memory
+/// since that something leads to.
+fn around(f: &Seen, s: &Pane, st: &mut State) -> Arc<View> {
+    let Some(m) = f.look.moment else { return Arc::default() };
+    let (map, Some(now)) = (s.memory.regions(), f.look.now.filter(|_| f.running())) else {
+        st.grown = None;
+        return m.view.clone();
+    };
+    let known = st.grown.take().filter(|(view, regions, _)| Arc::ptr_eq(view, &m.view) && Arc::ptr_eq(regions, map));
+    let new = || (m.view.clone(), map.clone(), Arc::new(View { regions: map.clone(), status: now.status.clone(), ..(*m.view).clone() }));
+    st.grown.insert(known.unwrap_or_else(new)).2.clone()
+}
+
 /// Tell the watcher what is on screen, and all that was read to say so: the way to the object, what pointers
 /// lead to, and what bytes may be.
 fn watch(ctx: &Context, f: &Seen, p: &Plan, s: &mut Pane, st: &mut State, on: bool) {
@@ -1360,6 +1375,7 @@ fn remarks(f: &Seen, x: &Looked, s: &Pane, st: &State) -> Vec<Remark> {
         // Without the debugger there is no such time.
         Some(Why::Stands) if f.look.looks() => say(NEEDS.into(), false, f.look.now.map(|v| ("Attach", Way::Go(Action::Attach(v.pid)))).into_iter().collect()),
         Some(Why::Stands) => say("Known only while the program stands".into(), false, vec![]),
+        Some(Why::NotThen) => say("Where it was is not known for this moment".into(), false, vec![]),
         Some(Why::Ended) => say("The program has ended".into(), false, vec![]),
         // In the words of the bar, which tells the debugger that let go from one that only looked.
         Some(Why::Left) => say(f.app.debug.look().now.map_or_else(String::new, |v| describe(v, false).0), false, vec![]),
@@ -1500,10 +1516,10 @@ fn list(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, p: &Plan, s: &mut Pane, s
         return None;
     }
     let l = columns(ui, rect, f, x, s, st);
-    let nobody = View::default();
+    let view = around(f, s, st);
     let ev = f.look.on(f.doc);
     let eyes = Eyes {
-        view: f.look.moment.map_or(&nobody, |m| &m.view),
+        view: &view,
         image: f.doc.image.as_deref(),
         doc: Some(f.doc),
         moment: f.look.moment,
@@ -1608,22 +1624,56 @@ fn range(types: &Types, r: &Row) -> Option<Range<u64>> {
     r.va.map(|va| va..va.saturating_add(long(types, r))).filter(|r| r.start < r.end)
 }
 
+const THEN: &str = "not known for this moment";
+
+/// Why a row has no address. Nothing where that is said of the whole object.
+fn nowhere(x: &Looked, p: &Plan, r: &Row, s: &Pane, ptr: usize) -> &'static str {
+    if x.va.is_none() {
+        return if x.why == Some(Why::NotThen) { THEN } else { "" };
+    }
+    // The last pointer on the way that is somewhere.
+    let mut above = r.key.0.rmatch_indices(">/").filter_map(|(i, _)| p.row(p.find(&Key(r.key.0[..=i].into()))?).va);
+    if above.next().is_some_and(|va| s.memory.bytes(va, ptr).contains(&Byte::NotThen)) { THEN } else { "nothing there" }
+}
+
+/// What there is to say of a field that is not there as a whole: how a text begins, or else why. `None` if it is.
+fn partly(f: &Seen, h: &Holds, r: &Row, all: &Range<u64>, s: &Pane) -> Option<Says> {
+    let bytes = s.memory.bytes(all.start, (all.end - all.start).min(PART) as usize);
+    let n = bytes.iter().take_while(|b| matches!(b, Byte::Known(_))).count();
+    let why = if *bytes.get(n)? == Byte::NotThen { THEN } else { "cannot be read" };
+    let text = || {
+        let Type::Array(each, _) = h.types.strip(&r.ty) else { return None };
+        let Type::Prim(Prim::Char(unit)) = h.types.strip(each) else { return None };
+        let (unit, bytes) = (*unit as usize, &bytes[..n]);
+        // If it ends before that, all of it is known.
+        let ends = bytes.chunks_exact(unit).any(|c| c.iter().all(|b| *b == Byte::Known(0)));
+        let line = values::short(h, f.doc, &Thing::at(Type::Array(each.clone(), (n / unit) as u32), all.start)).filter(|_| n >= unit)?;
+        Some(line.strip_suffix('"').filter(|t| !ends && !t.ends_with('…')).map_or(line.clone(), |t| format!("{t}…\"")))
+    };
+    Some(text().map_or_else(|| Says { text: why.into(), why: true, ..Default::default() }, |text| Says { text, ..Default::default() }))
+}
+
 /// The value of a field on one line.
-fn value(f: &Seen, x: &Looked, r: &Row, s: &Pane) -> Says {
+fn value(f: &Seen, x: &Looked, p: &Plan, r: &Row, s: &Pane) -> Says {
     let why = |text: &str| Says { text: text.into(), why: true, ..Default::default() };
     let types = f.yours.types();
     if matches!(r.what, Shown::Gap | Shown::More(_) | Shown::Full | Shown::Again) {
         return Says::default();
     }
-    let Some(va) = r.va else { return if x.va.is_none() { Says::default() } else { why("nothing there") } };
+    let Some(va) = r.va else {
+        let text = nowhere(x, p, r, s, types.ptr() as usize);
+        return Says { text: text.into(), why: !text.is_empty(), ..Default::default() };
+    };
     let Some(all) = range(types, r) else { return Says::default() };
     let first = all.start..all.end.min(all.start.saturating_add(64));
     if !s.memory.there(&first) {
         return why("…");
     }
     let bytes = s.memory.bytes(va, (first.end - first.start) as usize);
+    let read = |va: u64, out: &mut [u8]| s.memory.read(va, out);
+    let h = Holds { types, read: &read };
     if bytes.contains(&Byte::NotThen) {
-        return why("not known for this moment");
+        return partly(f, &h, r, &all, s).unwrap_or_default();
     }
     if r.what == Shown::Unknown {
         let text = |b: &Byte| if let Byte::Known(b) = b { format!("{b:02X}") } else { "??".into() };
@@ -1632,8 +1682,6 @@ fn value(f: &Seen, x: &Looked, r: &Row, s: &Pane) -> Says {
     if bytes[0] == Byte::Unreadable || bytes.len() <= 8 && bytes.contains(&Byte::Unreadable) {
         return why("cannot be read");
     }
-    let read = |va: u64, out: &mut [u8]| s.memory.read(va, out);
-    let h = Holds { types, read: &read };
     let t = Thing { bits: r.bits, ..Thing::at(r.ty.clone(), va) };
     let before = s.memory.misses();
     let line = values::short(&h, f.doc, &t).unwrap_or_default();
@@ -1668,6 +1716,9 @@ fn value(f: &Seen, x: &Looked, r: &Row, s: &Pane) -> Says {
     }
     if waits {
         return why("…");
+    }
+    if line.is_empty() && let Some(says) = partly(f, &h, r, &all, s) {
+        return says;
     }
     let number = values::number_of(&h, &t).filter(|n| *n != line).unwrap_or_default();
     Says { text: line, more: number, why: false }
@@ -1710,7 +1761,7 @@ fn one(ui: &mut Ui, r: Rect, all: &Rows, p: &Plan, row: &Row, s: &mut Pane, st: 
     let (f, l, types) = (all.f, &all.l, all.f.yours.types());
     let (y, id) = (r.center().y, row_id(&row.key));
     let ctx = ui.ctx().clone();
-    let told = value(f, all.x, row, s);
+    let told = value(f, all.x, p, row, s);
     let label = match row.what {
         Shown::More(n) => format!("{} more, show them", commas(n as u64)),
         Shown::Full => "More than can be shown. Open the rest as its own object".into(),
@@ -1816,7 +1867,7 @@ fn one(ui: &mut Ui, r: Rect, all: &Rows, p: &Plan, row: &Row, s: &mut Pane, st: 
     // ---- Its value ----
     let room = ty_left - 10.0;
     match row.what {
-        Shown::Unknown => cut |= unknown(ui, y, all, row, hint.as_ref(), x, room, s, st, shines),
+        Shown::Unknown => cut |= unknown(ui, y, all, row, &told.text, hint.as_ref(), x, room, s, st, shines),
         Shown::Again => _ = draw(ui, l.value, "(again)", theme::ui(11.5), FAINT(), room - l.value, &mut cut),
         _ if told.text.is_empty() => {}
         _ => {
@@ -1949,7 +2000,7 @@ fn hint(ctx: &Context, all: &Rows, r: &Row, s: &mut Pane, st: &mut State) -> Opt
 /// Bytes in hex, then as letters, then what they may be, as far as there is room. Returns whether there was too
 /// little of it for that.
 #[expect(clippy::too_many_arguments)]
-fn unknown(ui: &Ui, y: f32, all: &Rows, r: &Row, hint: Option<&guess::Hint>, name: f32, room: f32, s: &mut Pane, st: &mut State, shines: Shine) -> bool {
+fn unknown(ui: &Ui, y: f32, all: &Rows, r: &Row, why: &str, hint: Option<&guess::Hint>, name: f32, room: f32, s: &mut Pane, st: &mut State, shines: Shine) -> bool {
     let (l, f) = (&all.l, all.f);
     let n = r.at.len as usize;
     let most = n.max(f.yours.types().ptr() as usize) as f32;
@@ -1959,17 +2010,14 @@ fn unknown(ui: &Ui, y: f32, all: &Rows, r: &Row, hint: Option<&guess::Hint>, nam
         false
     };
     let Some(va) = r.va else {
-        if all.x.va.is_some() {
-            say("nothing there", x);
-        }
-        return false;
+        return say(why, x);
     };
     if !s.memory.there(&(va..va.saturating_add(n as u64))) {
         return say("…", x);
     }
     let bytes = s.memory.bytes(va, n);
     if bytes.iter().all(|b| *b == Byte::NotThen) {
-        return say("not known for this moment", x);
+        return say(THEN, x);
     }
     let mode = f.app.settings.colors;
     let font = mono(11.5);
@@ -2076,12 +2124,10 @@ fn foot(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, over: Option<Row>, p: &Pl
     let (va, n, ptr) = (r.va.unwrap_or(0), r.at.len as usize, f.yours.types().ptr());
     let mut bytes = vec![0; n];
     let known = s.memory.read(va, &mut bytes);
-    let nobody = View::default();
-    let ev = f.look.on(f.doc);
-    let (view, doc) = (f.look.moment.map_or(&nobody, |m| &m.view), Some(f.doc));
+    let (view, ev) = (around(f, s, st), f.look.on(f.doc));
     let t = if known {
         beyond(ui.ctx(), s, st, (Key::default(), 1), va, &bytes, |s| {
-            let eyes = Eyes { view, image: f.doc.image.as_deref(), doc, moment: f.look.moment, ev: Some(&ev), memory: Some(s.memory.eyes()), bytes: None, session: None, locked: "", missing: "" };
+            let eyes = Eyes { view: &view, image: f.doc.image.as_deref(), doc: Some(f.doc), moment: f.look.moment, ev: Some(&ev), memory: Some(s.memory.eyes()), bytes: None, session: None, locked: "", missing: "" };
             guess::readings(&mut s.hints, &eyes, va, &bytes, ptr)
         })
     } else {

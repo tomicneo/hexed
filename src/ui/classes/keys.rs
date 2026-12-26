@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     core::ask::Scope,
-    dbg::{Breakpoint, Command, Then, Trigger, View as State},
+    dbg::{Breakpoint, Command, Status, Then, Trigger, View as State},
     re::{
         know::Object,
         source::amend::{Class, Expect, New, Op, Over, What, Yours},
@@ -23,6 +23,7 @@ use crate::{
         commands::{self, Cmd, shortcut_for},
         debug::{lists::free_register, names},
         doc::{Action, Doc},
+        look::Phase,
         panels::types,
         panes::View,
         session::{self, Asking},
@@ -809,7 +810,14 @@ fn hints(app: &mut App, ctx: &Context, site: &Site, rows: &dyn Rows, row: &Row, 
         let look = objects::look(app, d);
         let (ev, none) = (look.on(d), State::default());
         let memory = app.debug.memory().filter(|_| d.live.is_some());
-        let view = look.moment.map(|m| &*m.view).unwrap_or(&none);
+        let mut view = look.moment.map(|m| &*m.view).unwrap_or(&none);
+        // As in the pane, since a program that runs may have got memory after its last stop.
+        let grown;
+        let map = app.classes.pane.memory.regions();
+        if look.phase == Phase::Running && d.live.is_some() && !map.is_empty() {
+            grown = State { regions: map.clone(), status: Status::Running, ..view.clone() };
+            view = &grown;
+        }
         let bytes = d.buffer.snapshot();
         let eyes = names::Eyes { view, image: d.image.as_deref(), doc: Some(d), moment: look.moment, ev: Some(&ev), memory: memory.as_deref().map(|m| m as _), bytes: Some(&bytes), session: None, locked: "", missing: "" };
         let mut covered = 0;
