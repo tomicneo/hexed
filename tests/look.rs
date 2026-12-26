@@ -383,6 +383,54 @@ fn breakpoints_changed_while_the_debugger_comes_are_kept() {
     });
 }
 
+/// Nothing stops in a program that is only looked at, and the text says so as the bytes do.
+#[test]
+fn a_breakpoint_in_the_source_waits_as_well() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    each(|f, ptr| {
+        let mut child = undebugged(f, "");
+        let mut h = window::blank([1100.0, 860.0]);
+        let ctx = h.ctx.clone();
+        h.state_mut().add(Buffer::open(&f.path).unwrap());
+        h.state_mut().debug.breakpoints = vec![Breakpoint::at(f.at("marker"))];
+        #[track_caller]
+        fn until(h: &mut H, what: &str, done: impl Fn(&H) -> bool) {
+            let start = Instant::now();
+            loop {
+                h.step();
+                if done(h) && !h.state().busy() {
+                    return;
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "never happened: {what}: {:?} {:?}", h.state().messages(), said(h));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        /// The line with the breakpoint, in words.
+        fn said(h: &H) -> Option<String> {
+            h.query_all_by(|n| n.value().is_some_and(|t| t.starts_with("Line ") && t.contains("; 1 breakpoint"))).next().and_then(|n| n.accesskit_node().value())
+        }
+        until(&mut h, "its line is known", |h| h.state().debug.breakpoints[0].line.is_some());
+        let line = h.state().debug.breakpoints[0].line.as_ref().unwrap().line;
+        h.state_mut().panes.reveal(hexed::ui::panes::View::Source);
+        let at = h.state().doc().unwrap().image.as_ref().unwrap().symbols.iter().find(|s| *s.name == *"marker").unwrap().va;
+        h.state_mut().act(&ctx, Action::GotoAddress(at));
+        until(&mut h, "the line in the file", |h| said(h).is_some());
+        assert!(said(&h).unwrap().starts_with(&format!("Line {line}: ")) && !said(&h).unwrap().contains("It waits"), "{:?}", said(&h));
+
+        h.state_mut().act(&ctx, Action::LookAt(child.0.id()));
+        until(&mut h, "it is looked at", |h| h.state().debug.looks() && h.state().debug.memory_doc.is_some());
+        let at = address(&h.state().debug.view().unwrap(), &f.at("marker"));
+        h.state_mut().act(&ctx, Action::GotoAddress(at));
+        until(&mut h, "the line in the program", |h| said(h).is_some_and(|t| t.contains("It waits for the debugger")));
+        assert!(said(&h).unwrap().starts_with(&format!("Line {line}: ")), "{:?}", said(&h));
+        assert_eq!(h.state().doc().unwrap().points.iter().map(|p| p.on).collect::<Vec<_>>(), [false]);
+        window::settle(&mut h, 40);
+        window::shot(&mut h, &format!("look-source-{ptr}"));
+        drop(h);
+        child.0.kill().unwrap();
+    });
+}
+
 /// The class editor over a real program that knows nothing of it, with the keys of a user.
 #[test]
 fn classes_are_laid_over_a_program_that_runs() {

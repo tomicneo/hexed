@@ -209,6 +209,35 @@ fn what_needs_the_debugger_offers_it() {
     assert!(doc(&h).live.is_some() && doc(&h).revision == revision);
 }
 
+/// What the keys start is the file in front, unless that is part of the program that is looked at.
+#[test]
+fn another_file_can_still_be_started() {
+    let (mut h, _) = looked();
+    let keys = [Key::F5, Key::F10, Key::F11];
+    for k in keys {
+        press(&mut h, k);
+        assert_eq!((said(&mut h), h.state().debug.start.is_some()), (vec![NEEDS.to_string()], false), "its memory, {k:?}");
+    }
+    h.state_mut().add(own());
+    settle(&mut h, 20);
+    for k in keys {
+        press(&mut h, k);
+        settle(&mut h, 20);
+        assert!(h.state().debug.start.is_some() && h.state().messages().is_empty(), "{k:?}: {:?}", h.state().messages());
+        press(&mut h, Key::Escape);
+        settle(&mut h, 20);
+        assert!(h.state().debug.start.is_none() && h.state().debug.looks());
+    }
+    // The same file as a module of that program.
+    let path = h.state().doc().unwrap().buffer.path.clone().unwrap();
+    change(&mut h, |v| v.modules = v.modules.iter().cloned().chain([Module { name: path.file_name().unwrap().to_string_lossy().into_owned(), path: path.clone(), base: 0x7FF0_0000_0000, size: 0x100000, build: None }]).collect());
+    for k in keys {
+        press(&mut h, k);
+        assert_eq!((said(&mut h), h.state().debug.start.is_some()), (vec![NEEDS.to_string()], false), "its library, {k:?}");
+    }
+    assert!(sent(&mut h).is_empty());
+}
+
 // ---------------------------------------------------------------- What stays
 
 #[test]

@@ -198,19 +198,23 @@ fn of_file(l: &Kept, path: &str, here: Option<&Path>) -> bool {
 
 /// The breakpoints of a file by line, each with its place and how it does.
 pub(super) fn on_lines(app: &App, path: &str, here: Option<&Path>) -> Vec<(u32, Place, Dot)> {
-    let view = app.debug.view().filter(|v| v.debugged());
+    let now = app.debug.view();
+    let view = now.as_ref().filter(|v| v.debugged());
+    // Nothing stops in a program that is only looked at, as `Debugger::marks` has it beside the bytes.
+    let waits = |p: &Place| now.as_ref().is_some_and(|v| v.only_looks_at(p));
     let one = |b: &Breakpoint, address: Option<u64>, error: &str| {
         let l = b.line.as_ref().filter(|l| b.trigger.runs() && of_file(l, path, here))?;
         let why = match &b.place {
             _ if b.lost => Some("The line is gone since the program was built".to_string()),
             _ if !error.is_empty() => Some(error.into()),
+            p if waits(p) => Some("It waits for the debugger".into()),
             Place::Path(_) => Some("No PDB with this line is known".into()),
             Place::Module(m, _) if view.is_some() && address.is_none() => Some(format!("Waits until {m} loads")),
             _ => None,
         };
         Some((l.line, b.place.clone(), Dot { count: 1, on: b.enabled, conditional: !b.condition.is_empty(), why: why.map(Into::into) }))
     };
-    match &view {
+    match view {
         Some(v) => v.breakpoints.iter().filter_map(|b| one(&b.spec, b.address, &b.error)).collect(),
         None => app.debug.breakpoints.iter().filter_map(|b| one(b, None, "")).collect(),
     }

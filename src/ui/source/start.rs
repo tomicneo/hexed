@@ -110,9 +110,10 @@ pub fn has_main(doc: &Doc) -> bool {
     doc.lines.files.first().is_some_and(|f| ground::whose(f).is_none())
 }
 
-/// F5, F10 and F11 while nothing runs. Returns whether that was all there is to do.
+/// F5, F10 and F11 while nothing runs. Returns whether that was all there is to do. A program that is only looked at
+/// is in nobody's way: with another file in front they start that one, which ends the look.
 pub fn press(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
-    if !matches!(cmd, Cmd::DebugRun | Cmd::StepInto | Cmd::StepOver) || app.debug.view().is_some_and(|v| v.alive()) {
+    if !matches!(cmd, Cmd::DebugRun | Cmd::StepInto | Cmd::StepOver) || app.debug.debugged() || app.debug.look().looks_here(app.doc()) {
         return false;
     }
     let Some(doc) = app.doc().filter(|d| d.live.is_none() && d.image.is_some()) else { return false };
