@@ -535,26 +535,34 @@ pub(super) fn read(app: &App, doc: u64) -> Option<Arc<Yours>> {
     Some(known.map_or_else(|| Arc::new(Yours::read(&p.source, &amend::others(&d.know.types), d.know.types.ptr())), |k| k.1.clone()))
 }
 
+/// What changes when an object is opened. With `instead` one of another type at the same place, the one in front if
+/// there are two, becomes one of this type, and gets no other beside it.
+pub(super) fn opened(app: &App, doc: u64, at: &str, ty: &str, instead: bool) -> Result<Vec<(Home, Touched)>, String> {
+    let d = app.docs.iter().find(|d| d.id == doc).ok_or_else(|| gone().to_string())?;
+    let home = home(app, doc).ok_or_else(|| gone().to_string())?;
+    let p = app.project_at(&home).ok_or_else(|| gone().to_string())?;
+    let o = Object { ty: ty.into(), ..objects::lasting(app, d, at)? };
+    let here = |n: &usize| instead && p.objects.get(*n).is_some_and(|x| x.at == o.at);
+    let there = open_at(&p.objects, &o).or_else(|| nth(app, doc).filter(here)).or_else(|| (0..p.objects.len()).find(here));
+    Ok(match there.and_then(|n| p.objects.get(n)) {
+        Some(x) => {
+            // Its tab comes up. What is known of it already is not forgotten, but it is one of this run
+            // now. Without a program nobody can say which run that is.
+            let now = Object { ty: if ty.is_empty() { x.ty.clone() } else { o.ty }, pid: if d.live.is_some() { o.pid } else { x.pid }, ..x.clone() };
+            if now == *x { vec![] } else { vec![(home, Touched::Object(Some(x.clone()), Some(now)))] }
+        }
+        None if p.objects.len() >= TABS => return Err(format!("{TABS} objects are open. Close one first")),
+        None => vec![(home, Touched::Object(None, Some(o)))],
+    })
+}
+
 /// What an act would change, without doing it: for the assistant and for previews. No side effects.
 pub fn planned(app: &App, doc: u64, act: &Act) -> Result<Planned, String> {
     let d = app.docs.iter().find(|d| d.id == doc).ok_or_else(|| gone().to_string())?;
     let home = home(app, doc).ok_or_else(|| gone().to_string())?;
     let p = app.project_at(&home).ok_or_else(|| gone().to_string())?;
     match act {
-        Act::Open { at, ty } => {
-            let o = Object { ty: ty.clone(), ..objects::lasting(app, d, at)? };
-            let touched = match open_at(&p.objects, &o).and_then(|n| p.objects.get(n)) {
-                Some(x) => {
-                    // Its tab comes up. What is known of it already is not forgotten, but it is one of this run
-                    // now. Without a program nobody can say which run that is.
-                    let now = Object { ty: if ty.is_empty() { x.ty.clone() } else { o.ty }, pid: if d.live.is_some() { o.pid } else { x.pid }, ..x.clone() };
-                    if now == *x { vec![] } else { vec![(home, Touched::Object(Some(x.clone()), Some(now)))] }
-                }
-                None if p.objects.len() >= TABS => return Err(format!("{TABS} objects are open. Close one first")),
-                None => vec![(home, Touched::Object(None, Some(o)))],
-            };
-            Ok(Planned { touched, said: String::new() })
-        }
+        Act::Open { at, ty } => Ok(Planned { touched: opened(app, doc, at, ty, false)?, said: String::new() }),
         Act::Object { n, was, now } => {
             if p.objects.get(*n) != Some(was) {
                 return Err(Refusal::Stale.to_string());

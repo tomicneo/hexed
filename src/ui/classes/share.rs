@@ -5,7 +5,7 @@
 use super::{
     commit::{self, Step, Touched},
     home,
-    model::{Act, Home},
+    model::Home,
     subject,
 };
 use crate::{
@@ -118,7 +118,7 @@ struct Places {
     /// How many are opened.
     new: usize,
     /// The first of them, which is shown afterwards.
-    first: Option<String>,
+    first: Option<Object>,
     /// Objects that are open already and get another class.
     also: Vec<String>,
     /// Which are not opened, and why.
@@ -546,8 +546,8 @@ fn places(app: &App, doc: u64, all: &[Object], open: &[Object]) -> Places {
             leave("There are too many places".into());
             continue;
         }
-        let mut touched = match commit::planned(app, doc, &Act::Open { at: o.at.clone(), ty: o.ty.clone() }) {
-            Ok(p) => p.touched,
+        let mut touched = match commit::opened(app, doc, &o.at, &o.ty, true) {
+            Ok(touched) => touched,
             Err(_) if open.len() >= TABS => {
                 leave(format!("{TABS} are open already"));
                 continue;
@@ -576,7 +576,7 @@ fn places(app: &App, doc: u64, all: &[Object], open: &[Object]) -> Places {
             Some(was) => out.also.push(format!("{} is open as {} and becomes {}", now.at, was.ty, now.ty)),
         }
         whose.extend([(o.at.clone(), &*o.ty), (now.at.clone(), &*o.ty)]);
-        out.first.get_or_insert_with(|| now.at.clone());
+        out.first.get_or_insert_with(|| now.clone());
         out.touched.append(&mut touched);
     }
     out
@@ -596,7 +596,8 @@ fn take(app: &mut App, ctx: &Context, home: Home, was: String, plan: &Plan, plac
     if !touched.is_empty() {
         app.classes.history.record(Step::Said(touched));
     }
-    let tab = places.first.and_then(|at| app.project_at(&home)?.objects.iter().position(|o| o.at == at));
+    // There may be others at the same place.
+    let tab = places.first.and_then(|first| app.project_at(&home)?.objects.iter().position(|o| *o == first));
     if let Some(n) = tab {
         app.classes.pane.tab.insert(home, n);
     }

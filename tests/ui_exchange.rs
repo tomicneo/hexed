@@ -217,6 +217,44 @@ fn places_that_are_not_opened_are_named() {
     assert!(h.state().messages().contains(&"Imported 70 classes and 62 places in memory"), "{:?}", h.state().messages());
 }
 
+/// The tab of what was imported comes up. What is open at its place already becomes one of the new class, as the
+/// dialog says, and of two at the same place that is the one in front.
+#[test]
+fn what_was_imported_is_in_front() {
+    let (mut h, _) = program();
+    act(&mut h, Act::Append { doc: None, text: "struct Mine {\n    int a;\n};\nstruct Whole {\n    Mine first;\n    int b;\n};".into() });
+    for (at, ty) in [("[game.exe+3010]", "Mine"), ("\"game.exe\"+0x3010", "Mine"), ("\"game.exe\"+0x3010", "Whole"), ("rcx", "Mine")] {
+        act(&mut h, Act::Open { at: at.into(), ty: ty.into() });
+    }
+    settle(&mut h, 5);
+    let front = |h: &H| h.state().classes.pane.tab.values().copied().next().and_then(|n| kept(h).objects.get(n).cloned()).map(|o| (o.ty, o.at));
+    let types = |h: &H| kept(h).objects.iter().map(|o| o.ty.clone()).collect::<Vec<_>>();
+    assert_eq!((types(&h), front(&h)), (["Mine", "Mine", "Whole", "Mine"].map(String::from).into(), Some(("Mine".into(), "rcx".into()))));
+    for (class, was, now) in [("First", "Mine", ["Mine", "First", "Whole", "Mine"]), ("Second", "Whole", ["Mine", "First", "Second", "Mine"])] {
+        if was == "Whole" {
+            act(&mut h, Act::Open { at: "\"game.exe\"+0x3010".into(), ty: was.into() });
+        }
+        let before = kept(&h);
+        let file = made(class, true, &format!(r#"<classes><class uuid="a" name="{class}" address="&lt;game.exe&gt;+3010"><node type="Int32Node" name="x"/></class></classes>"#));
+        drop_in(&mut h, &file.0);
+        until(&mut h, "what is in it", |h| shown(h, "1 class"));
+        settle(&mut h, 20);
+        assert!(shown(&h, &format!("\"game.exe\"+0x3010 is open as {was} and becomes {class}")));
+        shot(&mut h, &format!("exchange-becomes-{class}"));
+        press(&mut h, Key::Enter);
+        until(&mut h, "it closes", |h| !open(h));
+        settle(&mut h, 20);
+        assert_eq!((types(&h), front(&h)), (now.map(String::from).into(), Some((class.into(), "\"game.exe\"+0x3010".into()))));
+        assert!(shown(&h, &format!("Class: {class}")) || !h.state().panes.is_open(View::Classes));
+        // All of it is one step, there and back.
+        act(&mut h, Act::Undo);
+        assert_eq!((kept(&h).source, kept(&h).objects), (before.source, before.objects));
+        act(&mut h, Act::Redo);
+        assert_eq!(types(&h), now);
+        settle(&mut h, 5);
+    }
+}
+
 #[test]
 fn what_cannot_be_read_is_said() {
     let (mut h, _) = program();
