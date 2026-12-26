@@ -4,7 +4,7 @@ use super::{
     commands::{Cmd, keys_for},
     doc::{Action, Doc, Pane},
     moments::{self, Moment},
-    panels::Panel,
+    panels::{Panel, types},
     panes::View,
     settings::Settings,
     stage::{self, Place},
@@ -211,17 +211,29 @@ pub fn resize_edges(ctx: &Context) {
     }
 }
 
-/// `open` says which side panels can be seen, wherever they are.
-pub fn rail(ui: &mut Ui, rect: Rect, open: impl Fn(Panel) -> bool, has_doc: bool, actions: &mut Vec<Action>) {
+/// `open` says which views can be seen, wherever they are.
+pub fn rail(ui: &mut Ui, rect: Rect, open: impl Fn(View) -> bool, has_doc: bool, actions: &mut Vec<Action>) {
     let p = ui.painter_at(rect);
     p.vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, LINE()));
-    // They move together before those at the top meet the two at the bottom.
-    let high = ((rect.height() - 16.0) / (Panel::ALL.len() + 2) as f32).clamp(14.0, 42.0);
+    // Classes is no panel of the side, so a part of a place is left free above it.
+    const APART: f32 = 0.3;
+    // They move together before those at the top meet the three at the bottom.
+    let high = ((rect.height() - 16.0) / (Panel::ALL.len() as f32 + APART + 4.0)).clamp(14.0, 42.0);
+    // Their commands bring them up, whatever else that takes. Here a second click puts them away.
+    let press = |view: View, cmd: Cmd| if open(view) { Action::Toggle(view) } else { Action::Run(cmd) };
+    // A pane that slid out over the others leaves as soon as the button goes down here, so the click must not bring it back.
+    let left = |r: &Response, view: View| {
+        let was = r.id.with("was");
+        if r.is_pointer_button_down_on() && r.ctx.input(|i| i.pointer.any_pressed()) {
+            r.ctx.data_mut(|d| d.insert_temp(was, open(view)));
+        }
+        r.ctx.data(|d| d.get_temp(was)).unwrap_or(false) && !open(view)
+    };
     let cell = |i: f32| Rect::from_min_size(rect.min + vec2(0.0, 8.0 + i * high), vec2(rect.width(), high));
     if has_doc {
         // One marker, which stays with its panel when a second one opens.
         let last = ui.data(|d| d.get_temp::<Panel>(Id::unique("rail-last")));
-        let now = last.filter(|p| open(*p)).or_else(|| Panel::ALL.into_iter().find(|p| open(*p)));
+        let now = last.filter(|p| open((*p).into())).or_else(|| Panel::ALL.into_iter().find(|p| open((*p).into())));
         let shown = anim::toggle(ui.ctx(), Id::unique("rail-on"), now.is_some(), 0.18);
         let at = now.or(last).unwrap_or(Panel::Structure);
         ui.data_mut(|d| d.insert_temp(Id::unique("rail-last"), at));
@@ -229,23 +241,35 @@ pub fn rail(ui: &mut Ui, rect: Rect, open: impl Fn(Panel) -> bool, has_doc: bool
         world().here(&p, Here::Rail, Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), high)), shown);
         for (i, panel) in Panel::ALL.into_iter().enumerate() {
             let (r, t) = hit(ui, cell(i as f32), Id::unique(("rail", i)), panel.label());
-            let on = anim::toggle(ui.ctx(), r.id.with("on"), open(panel), 0.15);
+            let on = anim::toggle(ui.ctx(), r.id.with("on"), open(panel.into()), 0.15);
             p.text(cell(i as f32).center(), Align2::CENTER_CENTER, panel.icon(), icon(high.min(19.0)), mix(mix(FAINT(), DIM(), t), TEXT(), on));
-            if r.on_hover_text(format!("{}  {}", panel.label(), keys_for(Cmd::Show(panel)))).clicked() {
+            let left = left(&r, panel.into());
+            if r.on_hover_text(format!("{}  {}", panel.about(), keys_for(Cmd::Show(panel)))).clicked() && !left {
                 actions.push(Action::Run(Cmd::Show(panel)));
             }
         }
+        // It lights up without the marker, since it can be open beside a panel.
+        let at = cell(Panel::ALL.len() as f32 + APART);
+        let (r, t) = hit(ui, at, Id::unique("rail-classes"), "Classes");
+        let on = anim::toggle(ui.ctx(), r.id.with("on"), open(View::Classes), 0.15);
+        p.text(at.center(), Align2::CENTER_CENTER, ph::CUBE, icon(high.min(19.0)), mix(mix(FAINT(), DIM(), t), TEXT(), on));
+        let left = left(&r, View::Classes);
+        if r.on_hover_text(format!("Classes  {}", keys_for(Cmd::Classes))).clicked() && !left {
+            actions.push(press(View::Classes, Cmd::Classes));
+        }
     }
     let foot = |i: f32| Rect::from_min_size(pos2(rect.left(), rect.bottom() - 8.0 - high * (i + 1.0)), vec2(rect.width(), high));
-    for (i, (glyph, cmd, name)) in [(ph::SLIDERS_HORIZONTAL, Cmd::Preferences, "Preferences"), (ph::KEYBOARD, Cmd::Shortcuts, "Keyboard shortcuts")].into_iter().enumerate() {
+    for (i, (glyph, cmd, name)) in [(ph::SLIDERS_HORIZONTAL, Cmd::Preferences, "Preferences"), (ph::KEYBOARD, Cmd::Shortcuts, "Keyboard shortcuts"), (ph::SPARKLE, Cmd::Assistant, "Assistant")].into_iter().enumerate() {
         let (r, t) = hit(ui, foot(i as f32), Id::unique(("rail-foot", i)), name);
-        p.text(foot(i as f32).center(), Align2::CENTER_CENTER, glyph, icon(high.min(18.0)), mix(FAINT(), TEXT(), t));
-        if r.on_hover_text(format!("{name}  {}", keys_for(cmd))).clicked() {
-            actions.push(Action::Run(cmd));
+        let on = cmd == Cmd::Assistant && has_doc && open(View::Assistant);
+        let on = anim::toggle(ui.ctx(), r.id.with("on"), on, 0.15);
+        p.text(foot(i as f32).center(), Align2::CENTER_CENTER, glyph, icon(high.min(18.0)), mix(FAINT(), TEXT(), t.max(on)));
+        let left = cmd == Cmd::Assistant && left(&r, View::Assistant);
+        if r.on_hover_text(format!("{name}  {}", keys_for(cmd))).clicked() && !left {
+            actions.push(if cmd == Cmd::Assistant && has_doc { press(View::Assistant, cmd) } else { Action::Run(cmd) });
         }
     }
 }
-
 
 /// `past`: what the bytes are when an earlier moment is shown.
 pub fn status(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings: &mut Settings, past: Option<&str>, actions: &mut Vec<Action>) {
@@ -354,12 +378,13 @@ pub fn status(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings: &mut Settings, p
     if let Some(i) = best.filter(|_| shown > 0.0) {
         let g = galley(ui, &i.title, small.clone(), TEXT(), room - 40.0);
         let r = Rect::from_min_size(pos2(right_end - g.size().x - 42.0, rect.top() + 4.0), vec2(g.size().x + 34.0, rect.height() - 7.0));
-        let (resp, t) = hit(ui, r, Id::unique("insight"), "Show insights");
+        let (resp, t) = hit(ui, r, Id::unique("insight"), "Show what this may be");
         ui.painter().rect(r, 6.0, fade(HOVER(), t * shown), Stroke::new(1.0, fade(mix(LINE_STRONG(), A0(), t), shown)), StrokeKind::Inside);
         ui.painter().text(pos2(r.left() + 9.0, y), Align2::LEFT_CENTER, ph::LIGHTBULB, icon(12.0), fade(LINK(), shown));
         ui.painter().galley_with_override_text_color(pos2(r.left() + 26.0, y - g.size().y / 2.0), g, fade(mix(DIM(), TEXT(), t), shown));
         if resp.on_hover_text(&i.detail).clicked() {
-            actions.push(Action::Reveal(View::Insights));
+            types::open(&ctx, types::View::Cursor);
+            actions.push(Action::Reveal(View::Types));
         }
     }
 }
@@ -427,10 +452,11 @@ pub fn toasts(ctx: &Context, list: &mut Vec<Toast>, bottom: f32, center: f32) {
 }
 
 /// What there is to do with a file, for who has not opened one yet.
-const ABILITIES: [(&str, &str, &str); 3] = [
+const ABILITIES: [(&str, &str, &str); 4] = [
     (ph::TREE_STRUCTURE, "Read", "Structures, strings and offsets, each a click away"),
     (ph::PENCIL_SIMPLE, "Change", "Bytes or instructions, with undo and compare"),
     (ph::PLAY, "Debug", "Run it with source, registers and memory in view"),
+    (ph::CUBE, "Shape", "Give memory a form with classes and types"),
 ];
 
 /// The ways in, on the background of the theme.

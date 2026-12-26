@@ -103,9 +103,9 @@ fn window_on_a_large_library() {
 fn window_on_insights() {
     let near = |name: &'static str, by: u64| move |d: &hexed::ui::doc::Doc| Some(d.image.as_ref()?.resolve(name)? + by);
     std::thread::scope(|s| {
-        s.spawn(|| window("kernel32.dll", Panel::Insights, "insights-code", near("GetSystemPowerStatus", 0x20)));
-        s.spawn(|| window("user32.dll", Panel::Insights, "insights-resource", |d| Some(d.image.as_ref()?.sections.iter().find(|s| s.name == ".rsrc")?.offset + 0x8000)));
-        s.spawn(|| window("notepad.exe", Panel::Insights, "insights-data", |d| {
+        s.spawn(|| window("kernel32.dll", Panel::Template, "insights-code", near("GetSystemPowerStatus", 0x20)));
+        s.spawn(|| window("user32.dll", Panel::Template, "insights-resource", |d| Some(d.image.as_ref()?.sections.iter().find(|s| s.name == ".rsrc")?.offset + 0x8000)));
+        s.spawn(|| window("notepad.exe", Panel::Template, "insights-data", |d| {
             let img = d.image.as_ref()?;
             let s = img.sections.iter().find(|s| s.name == ".rdata")?;
             // A name far before some data says nothing about it.

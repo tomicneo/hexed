@@ -1,24 +1,29 @@
-//! Bookmarks, and every byte that differs from the original file.
+//! What the user left in a file: bookmarks, notes, breakpoints, and every byte that differs from the original.
 use super::common::*;
 use crate::{
     core::buffer::Patch,
+    dbg::{Breakpoint, Place, Then},
     ui::{
+        anim,
         commands::{Cmd, keys_for},
-        doc::{Action, Doc},
+        debug::{self, Space, lists},
+        doc::{Action, Doc, Wait},
         look::Look,
+        panes::{self, View},
+        session,
         settings::Settings,
-        panes,
+        source,
         theme::{self, *},
         themes::Mark,
         widgets::*,
     },
 };
-use eframe::egui::{self, Key, Margin, TextEdit, Ui, pos2, vec2};
+use eframe::egui::{self, Key, Margin, Rect, Role, Sense, TextEdit, Ui, WidgetInfo, pos2, vec2};
 use std::sync::Arc;
 
 const PATCH_LIMIT: usize = 50_000;
 
-pub fn show(ui: &mut Ui, doc: &mut Doc, _look: &Look, _settings: &mut Settings, actions: &mut Vec<Action>) {
+pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, _settings: &mut Settings, actions: &mut Vec<Action>) {
     let key = panes::id(("patches", doc.id));
     let cached = ui.data(|d| d.get_temp::<(u64, Arc<Vec<Patch>>)>(key)).filter(|c| c.0 == doc.buffer.generation);
     let patches = match cached {
@@ -32,9 +37,28 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, _look: &Look, _settings: &mut Settings, 
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         bookmarks(ui, doc, actions);
+        notes(ui, doc, actions);
+        breakpoints(ui, doc, look, actions);
         patch_list(ui, doc, &patches, actions);
         ui.add_space(16.0);
     });
+}
+
+/// The heading of a part, and how much is in it.
+fn part(ui: &mut Ui, title: &str, count: usize, tools: impl FnOnce(&mut Ui)) {
+    heading(ui, title, |ui| {
+        let line = ui.max_rect();
+        if count > 0 {
+            let x = line.left() + galley(ui, title, medium(11.5), FAINT(), line.width()).size().x + 8.0;
+            text_at(ui, pos2(x, line.center().y), &commas(count as u64), theme::ui(11.0), FAINT(), 80.0);
+        }
+        tools(ui);
+    });
+}
+
+/// Where something is, as the rows of the document say it.
+fn place(doc: &Doc, at: u64) -> String {
+    format!("{:X}", doc.live.as_ref().and_then(|l| l.layout.address(at)).unwrap_or(at))
 }
 
 /// Icons at the right of a row, shown while the pointer is over it.
@@ -49,7 +73,7 @@ fn row_tools(ui: &mut Ui, rect: egui::Rect, tools: impl FnOnce(&mut Ui)) -> f32 
 }
 
 fn bookmarks(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
-    heading(ui, "Bookmarks", |ui| {
+    part(ui, "Bookmarks", doc.bookmarks.len(), |ui| {
         if link(ui, "Add", false).clicked() {
             actions.push(Action::Run(Cmd::Bookmark));
         }
@@ -58,6 +82,11 @@ fn bookmarks(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
         note(ui, &format!("Select bytes and press {} to keep your place here.", keys_for(Cmd::Bookmark)), FAINT());
         return;
     }
+    // Notes and names go to the file that the memory came from, these do not.
+    if doc.live.is_some() {
+        note(ui, "For this run. They are gone when the program ends.", FAINT());
+    }
+    let places: Vec<String> = doc.bookmarks.iter().map(|b| place(doc, b.start)).collect();
     let edit_key = panes::id(("bookmark-edit", doc.id));
     let mut editing: Option<(usize, String)> = ui.data(|d| d.get_temp(edit_key)).filter(|e: &(usize, String)| e.0 < doc.bookmarks.len());
     let mut delete = None;
@@ -96,7 +125,7 @@ fn bookmarks(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
                 editing = Some((i, b.name.clone()));
             }
         });
-        let edge = text_right(ui, pos2(edge, y), &format!("{:X}", b.start), mono(11.0), FAINT());
+        let edge = text_right(ui, pos2(edge, y), &places[i], mono(11.0), FAINT());
         text_at(ui, pos2(rect.left() + PAD + 14.0, y), &b.name, theme::ui(12.5), TEXT(), edge - rect.left() - 32.0);
         span(&resp, r.clone(), view);
         if resp.double_clicked() {
@@ -117,9 +146,146 @@ fn bookmarks(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
     });
 }
 
+/// What was written at places, by the first line. In memory those on code that only exists while it runs are among them.
+fn notes(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
+    let all: Vec<(u64, &str, String)> = doc.project.notes.iter().map(|(at, t)| (*at, t.trim().lines().next().unwrap_or_default(), place(doc, *at))).collect();
+    part(ui, "Notes", all.len(), |_| {});
+    if all.is_empty() {
+        note(ui, &format!("Press {} to write a note.", keys_for(Cmd::AddNote)), FAINT());
+        return;
+    }
+    let cursor = doc.view.cursor;
+    let view = &mut doc.view;
+    inline_rows(ui, "notes", 28.0, all.len(), |ui, i| {
+        let (at, text, place) = &all[i];
+        let (rect, resp) = named_row(ui, 28.0, cursor == *at, &format!("Note: {text}"));
+        let y = rect.center().y;
+        let mut edit = resp.double_clicked();
+        let edge = row_tools(ui, rect, |ui| {
+            if icon_button(ui, ph::TRASH, "Delete note", 24.0).clicked() {
+                actions.push(Action::Note(*at, String::new()));
+            }
+            edit |= icon_button(ui, ph::PENCIL_SIMPLE, "Edit note", 24.0).clicked();
+        });
+        let edge = text_right(ui, pos2(edge, y), place, mono(11.0), FAINT());
+        text_at(ui, pos2(rect.left() + PAD, y), text, theme::ui(12.5), TEXT(), edge - rect.left() - PAD - 10.0);
+        span(&resp, *at..*at + 1, view);
+        if edit || resp.clicked() {
+            actions.push(Action::Goto(*at));
+        }
+        if edit {
+            actions.push(Action::Run(Cmd::AddNote));
+        }
+    });
+}
+
+/// Those that wait for a program. One that is debugged has its own, and a pane where they are changed.
+fn breakpoints(ui: &mut Ui, doc: &Doc, look: &Look, actions: &mut Vec<Action>) {
+    if let Some(v) = look.now.filter(|v| v.debugged()) {
+        let n = v.breakpoints.iter().filter(|b| !b.spec.quiet).count();
+        part(ui, "Breakpoints", 0, |ui| {
+            if link(ui, &if n == 0 { "In Breakpoints".into() } else { format!("In Breakpoints, {n}") }, false).on_hover_text("Those of the program that is debugged").clicked() {
+                actions.push(Action::Reveal(View::Breakpoints));
+            }
+        });
+        return;
+    }
+    // Nothing can stop in a file that is no program.
+    if doc.image.is_none() {
+        return;
+    }
+    part(ui, "Breakpoints", doc.waiting.len(), |_| {});
+    if doc.waiting.is_empty() {
+        note(ui, &format!("Press {} to stop there.", keys_for(Cmd::ToggleBreakpoint)), FAINT());
+        return;
+    }
+    let looks = look.looks_here(Some(doc));
+    if looks {
+        note(ui, "Nothing stops a program that is only looked at.", FAINT());
+    }
+    let space = Space::of(doc, doc.live.as_ref().map(|_| doc.id));
+    let view = look.now.filter(|v| v.alive()).map(|v| &**v);
+    inline_rows(ui, "waiting", 38.0, doc.waiting.len(), |ui, i| {
+        let b = &doc.waiting[i];
+        let va = space.and_then(|s| debug::address(s, &b.place, view)).or_else(|| session::slot(doc.image.as_ref()?, &b.place));
+        waiting(ui, doc, b, va, looks, actions);
+    });
+}
+
+fn waiting(ui: &mut Ui, doc: &Doc, b: &Breakpoint, va: Option<u64>, looks: bool, actions: &mut Vec<Action>) {
+    let label = match &b.place {
+        _ if let Some(l) = &b.line => source::short(&l.path, l.line),
+        Place::Export(m, name) => format!("{m}!{name}"),
+        Place::Path(text) => text.clone(),
+        Place::Anywhere => lists::kind(b.trigger),
+        place => match (va, place) {
+            (Some(va), _) => doc.image.as_ref().and_then(|i| i.locate(va)).unwrap_or_else(|| format!("{va:X}")),
+            (None, Place::Module(m, rva)) => format!("{m}+{rva:X}"),
+            (None, Place::Address(a)) => format!("{a:X}"),
+            _ => String::new(),
+        },
+    };
+    let here = va.is_some_and(|va| doc.va(doc.view.cursor) == Some(va));
+    let (rect, resp) = named_row(ui, 38.0, here, &format!("Breakpoint {label}"));
+    let (y1, y2) = (rect.top() + 11.0, rect.top() + 27.0);
+    let mut act = |what| actions.push(Action::Waiting(b.clone(), what));
+
+    let dot = Rect::from_center_size(pos2(rect.left() + PAD + 6.0, y1), vec2(20.0, 20.0));
+    let ring = ui.interact(dot, ui.scope_id().with("on"), Sense::click());
+    let lit = anim::toggle(ui.ctx(), ring.id.with("lit"), b.enabled, 0.14);
+    world().mark(ui.painter(), dot.center(), Mark::Switch { lit, hovered: ring.hovered(), broken: false });
+    focus_ring(ui, dot, 5.0, &ring);
+    ring.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, b.enabled, format!("Enable {label}")));
+    if ring.on_hover_text(if b.enabled { "Turn off" } else { "Turn on" }).clicked() {
+        act(Wait::Turn);
+    }
+    let edge = row_tools(ui, rect, |ui| {
+        if icon_button(ui, ph::TRASH, "Delete breakpoint", 24.0).clicked() {
+            act(Wait::Remove);
+        }
+        // Whether it holds could only be asked of the debugger.
+        if !looks && icon_button(ui, ph::FUNNEL_SIMPLE, "Condition…", 24.0).clicked() {
+            act(Wait::Condition);
+        }
+    });
+    let left = rect.left() + PAD + 22.0;
+    // Of a long name the end is cut off, which is what tells two places in one function apart.
+    let at = va.and_then(|va| if doc.live.is_some() { Some(va) } else { doc.image.as_ref()?.va_to_offset(va) }).map(|at| format!("{at:X}")).filter(|at| *at != label);
+    let first = at.map_or(edge, |at| text_right(ui, pos2(edge, y1), &at, mono(11.0), FAINT()) - 10.0);
+    text_at(ui, pos2(left, y1), &label, mono(11.5), if b.enabled { TEXT() } else { FAINT() }, first - left);
+
+    let kind = if b.place == Place::Anywhere { String::new() } else { lists::kind(b.trigger) };
+    let then = match b.then {
+        Then::Stop => "",
+        Then::Log => "Logs",
+        Then::Pass => "Passed to the program",
+    };
+    let small = theme::ui(11.5);
+    let mut x = left;
+    for word in [if b.lost { "Its line has changed" } else { &kind }, if b.once { "Once" } else { "" }, then] {
+        if !word.is_empty() {
+            x = text_at(ui, pos2(x, y2), word, small.clone(), DIM(), edge - x) + 10.0;
+        }
+    }
+    for (before, text) in [("", b.log.as_str()), ("with", &b.filter), ("if", &source::say::shown(&b.condition).0)] {
+        if text.is_empty() || edge - x < 24.0 {
+            continue;
+        }
+        if !before.is_empty() {
+            x = text_at(ui, pos2(x, y2), before, small.clone(), FAINT(), edge - x) + 5.0;
+        }
+        x = text_at(ui, pos2(x, y2), text, mono(11.0), DIM(), edge - x) + 10.0;
+    }
+    if x == left {
+        text_at(ui, pos2(x, y2), "Stops every time", small, FAINT(), edge - x);
+    }
+    if resp.clicked() && let Some(va) = va {
+        actions.push(Action::GotoAddress(va));
+    }
+}
+
 fn patch_list(ui: &mut Ui, doc: &mut Doc, patches: &[Patch], actions: &mut Vec<Action>) {
-    ui.add_space(4.0);
-    heading(ui, "Patches", |ui| {
+    part(ui, "Patches", patches.len(), |ui| {
         if !patches.is_empty() && link(ui, "Copy list", false).clicked() {
             actions.push(Action::Run(Cmd::ExportPatches));
         }

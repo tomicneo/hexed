@@ -152,7 +152,7 @@ mod tests {
         assert_eq!((p.names[&0x1_4000_1490].as_str(), p.names[&0x1_4000_2000].as_str()), ("check \"licence\"", ""));
         assert_eq!((p.types[&0x400].0.as_str(), p.notes[&0x410].lines().count(), p.source.contains("Header")), ("Header", 2, true));
         assert_eq!(p.pdb.as_deref(), Some(Path::new("C:/samples/crackme.pdb")));
-        assert!(p.protos.is_empty() && p.slots.is_empty() && p.kept.is_empty() && p.loose.is_empty() && !p.learn);
+        assert!(p.protos.is_empty() && p.slots.is_empty() && p.kept.is_empty() && p.loose.is_empty() && !p.learn && p.template.is_empty());
         let points: Vec<_> = p.breakpoints.iter().map(|b| (b.place.clone(), b.trigger, b.enabled, b.once)).collect();
         assert_eq!(points, [
             (Place::Module("crackme.exe".into(), 0x1490), Trigger::Execute, true, false),
@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn what_is_new_comes_back() {
-        let mut p = Project { protos: BTreeMap::from([(5, "int f(char *s)".into())]), kept: vec!["[rcx+8]".into()], learn: true, ..Default::default() };
+        let mut p = Project { protos: BTreeMap::from([(5, "int f(char *s)".into())]), kept: vec!["[rcx+8]".into()], learn: true, template: "u32 size;".into(), ..Default::default() };
         p.slots.insert((0x1_4000_1000, -8), ("count".into(), "int".into()));
         p.vars.insert(0x1_4000_1000, vec![(crate::re::decompile::Storage::Register("R9D".into(), 0x1_4000_1010), "count".into(), "int".into())]);
         p.holds.insert((0x1_4000_1000, 3), vec![(0x10..0x40, "Player".into())]);

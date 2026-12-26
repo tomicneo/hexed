@@ -293,6 +293,10 @@ fn show(app: &mut App, ctx: &Context, doc: u64, class: &str) {
     if !class.is_empty() {
         return app.act(ctx, Action::Definition(Of::Type(class.into())));
     }
+    // A type that is being made would be in the way, and is one click away there.
+    if let Some(d) = app.doc_mut() {
+        d.narrow.page = false;
+    }
     types::open(ctx, types::View::Yours);
     app.act(ctx, Action::Reveal(View::Types));
 }

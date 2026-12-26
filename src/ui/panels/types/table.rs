@@ -218,8 +218,8 @@ fn sift(ctx: &Context, doc: &mut Doc, t: &Arc<Table>) -> Option<Vec<u32>> {
     doc.trail.table.left.as_ref().filter(of).map(|l| l.1.clone())
 }
 
-/// The whole of what a table without a type is, for where nothing else is known.
-pub fn alone(ui: &mut Ui, doc: &mut Doc, t: &Arc<Table>, at: u64, actions: &mut Vec<Action>) {
+/// What a table without a type is, for where nothing else is known. Its entries come below.
+pub fn alone(ui: &mut Ui, doc: &mut Doc, t: &Table, actions: &mut Vec<Action>) {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
     let sure = t.sure >= links::CERTAIN;
     let title = if sure { t.say() } else { format!("Perhaps {}", t.say()) };
@@ -241,7 +241,4 @@ pub fn alone(ui: &mut Ui, doc: &mut Doc, t: &Arc<Table>, at: u64, actions: &mut 
             actions.push(a);
         }
     }
-    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() + 3.0, Stroke::new(1.0, LINE()));
-    ui.add_space(4.0);
-    show(ui, doc, t, at, actions);
 }

@@ -8,7 +8,7 @@ use super::{
     commands::{Cmd, NEEDS},
     debug::{self, Origin, Space},
     dialogs::Dialog,
-    doc::{Action, Doc, Point},
+    doc::{Action, Doc, Point, Wait},
     learn, live,
     look::Look,
     palette::Prompt,
@@ -23,7 +23,7 @@ use crate::{
         disasm::Flow,
         eval::{self, Goes, Naming},
         evidence::{self, Evidence},
-        image::{Arch, SymbolKind},
+        image::{Arch, Image, SymbolKind},
         know::Project,
         links,
         sym::Options,
@@ -200,6 +200,15 @@ pub fn act(app: &mut App, ctx: &Context, action: Action) {
                 None => _ = put(app, vec![b]),
             }
         }
+        // Nothing of the program is touched by it, so this is possible while one is only looked at.
+        Action::Waiting(b, what) => {
+            let Some(i) = app.debug.breakpoints.iter().position(|x| *x == b).filter(|_| !app.debug.debugged()) else { return };
+            match what {
+                Wait::Turn => app.debug.breakpoints[i].enabled ^= true,
+                Wait::Remove => _ = app.debug.breakpoints.remove(i),
+                Wait::Condition => app.palette.prompt(Prompt::Condition(vec![(None, b)])),
+            }
+        }
         Action::SetProto(va, text) => {
             let Some(d) = app.doc() else { return };
             match call::parse(&text, &d.know.types, d.arch().0.ptr_size() as u32 * 8) {
@@ -253,6 +262,12 @@ fn imported(doc: &Doc, look: &Look, at: u64) -> Option<Place> {
 fn named_function<'a>(mut at: impl Iterator<Item = &'a crate::re::image::Symbol>, view: &View, va: u64) -> Option<Place> {
     let m = view.modules.iter().skip(1).find(|m| va.checked_sub(m.base).is_some_and(|d| d < m.size))?;
     at.find(|s| s.kind == SymbolKind::Export).map(|s| export(&m.name, s.raw.as_deref().unwrap_or(&s.name)))
+}
+
+/// The import that leads to a function which is stopped at by its name.
+pub(super) fn slot(image: &Image, place: &Place) -> Option<u64> {
+    let leads = |s: &&crate::re::image::Symbol| s.kind == SymbolKind::Import && export(&s.detail, s.raw.as_deref().unwrap_or(&s.name)) == *place;
+    image.symbols.iter().find(leads).map(|s| s.va)
 }
 
 fn export(module: &str, name: &str) -> Place {
@@ -1342,7 +1357,14 @@ impl App {
     fn mark_stops(&mut self) {
         let memory = self.debug.memory_doc;
         let alive = self.debug.view().filter(|v| v.alive());
+        let waiting: Vec<&Breakpoint> = self.debug.breakpoints.iter().filter(|b| !b.quiet && !self.debug.debugged()).collect();
+        let files: Vec<String> = self.docs.iter().filter(|d| !waiting.is_empty() && d.buffer.path.is_some()).map(|d| d.name.clone()).collect();
         for d in &mut self.docs {
+            let other = |n: &str| d.live.is_none() && !n.eq_ignore_ascii_case(&d.name) && files.iter().any(|f| f.eq_ignore_ascii_case(n));
+            let mine = |b: &&&Breakpoint| d.image.is_some() && !matches!(&b.place, Place::Module(n, _) | Place::Export(n, _) if other(n));
+            if !waiting.iter().filter(mine).copied().eq(&d.waiting) {
+                d.waiting = waiting.iter().filter(mine).copied().cloned().collect();
+            }
             let mut next = None;
             let mut points = vec![];
             if let Some(space) = Space::of(d, memory) {

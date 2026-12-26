@@ -1,10 +1,10 @@
 //! What the bytes at the cursor are: the structure around it, field by field, or the best guesses.
-use super::{common::*, insights, template};
+use super::{cards, common::*, template};
 use crate::{
     core::inspect,
     re::{
         links::Table,
-        template::{Node, PRESETS},
+        template::Node,
         types::{Def, Kind, Mark, Origin, Prim, Type, Types, read},
     },
     ui::{
@@ -13,6 +13,7 @@ use crate::{
         commands::{Cmd, keys_for},
         doc::{Action, Doc},
         look::Look,
+        shape_ui,
         settings::Settings,
         panes,
         theme::{self, *},
@@ -20,13 +21,16 @@ use crate::{
         widgets::*,
     },
 };
-use eframe::egui::{self, Align, Align2, Context, CursorIcon, Id, Key, Layout, Rect, Response, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, WidgetInfo, pos2, text::CCursorRange, vec2};
+use eframe::egui::{self, Align, Align2, Context, CursorIcon, Id, Key, Layout, Rect, Response, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, WidgetInfo, pos2, text::CCursorRange, vec2};
 use std::{collections::HashSet, ops::Range, sync::Arc};
 
+mod making;
 pub mod table;
 
 /// How long the cursor must rest before a different structure takes over the panel.
 const REST: f64 = 0.09;
+/// The room that the fields keep below what else stands out.
+const FIELDS: f32 = 6.0 * ROW;
 /// Longer nodes start folded, so one big array does not bury the rest.
 const OPEN_LIMIT: usize = 16;
 const ROW: f32 = 25.0;
@@ -36,7 +40,7 @@ pub enum View {
     #[default]
     Cursor,
     Yours,
-    Script,
+    Template,
 }
 
 /// Show this part of the panel that follows the active file, the next time it is drawn.
@@ -49,26 +53,31 @@ fn turn(ctx: &Context, view: View) {
     ctx.data_mut(|d| d.insert_temp(panes::id("types-view"), view));
 }
 
-pub fn show(ui: &mut Ui, doc: &mut Doc, _look: &Look, _settings: &mut Settings, actions: &mut Vec<Action>) {
+pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, _settings: &mut Settings, actions: &mut Vec<Action>) {
     let ctx = ui.ctx().clone();
-    // A suggestion may have put a script in; that is then what there is to see.
-    let seen = panes::id(("script-seen", doc.id));
-    let script = |doc: &Doc| egui::util::hash(&doc.template.source);
-    if ctx.data(|d| d.get_temp::<u64>(seen)).unwrap_or(egui::util::hash(PRESETS[0].1)) != script(doc) {
-        turn(&ctx, View::Script);
-    }
+    shape_ui::made(&ctx, doc, actions);
     let mut view = ctx.data(|d| d.get_temp::<View>(panes::id("types-view"))).unwrap_or_default();
     ui.spacing_mut().item_spacing.y = 0.0;
-    if segmented(ui, "types-view", &[(View::Cursor, "At cursor"), (View::Yours, "Your types"), (View::Script, "Script")], &mut view) {
+    let tabs = ui.available_rect_before_wrap();
+    if segmented(ui, "types-view", &[(View::Cursor, "At cursor"), (View::Yours, "Your types"), (View::Template, "Template")], &mut view) {
         turn(&ctx, view);
+    }
+    // One that is neither kept nor dropped is not forgotten while something else is looked at.
+    if doc.narrow.pending() && !(view == View::Yours && doc.narrow.page) {
+        let w = galley(ui, "Your types", medium(11.5), TEXT(), f32::INFINITY).size().x;
+        let at = pos2(tabs.center().x + w / 2.0 + 7.0, tabs.top() + 14.0);
+        ui.painter().circle_filled(at, 2.5, EDIT());
+        let resp = ui.interact(Rect::from_center_size(at, vec2(10.0, 10.0)), panes::id("types-pending"), Sense::hover());
+        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, "A new type is waiting"));
+        resp.on_hover_text("A new type is waiting to be kept or dropped");
     }
     ui.add_space(8.0);
     match view {
         View::Cursor => cursor(ui, doc, actions),
+        View::Yours if doc.narrow.page => making::show(ui, doc, look, actions),
         View::Yours => yours(ui, doc, actions),
-        View::Script => template::show(ui, doc, actions),
+        View::Template => template::show(ui, doc, actions),
     }
-    ctx.data_mut(|d| d.insert_temp(seen, script(doc)));
 }
 
 // ------------------------------------------------- Shared with other views
@@ -141,7 +150,11 @@ fn cursor(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
     if around.is_empty() {
         s.level = None;
         match t {
-            Some(t) => table::alone(ui, doc, &t, s.at, actions),
+            Some(t) => {
+                table::alone(ui, doc, &t, actions);
+                noticed(ui, doc, FIELDS, actions);
+                table::show(ui, doc, &t, s.at, actions);
+            }
             None => unknown(ui, doc, &mut s, actions),
         }
     } else {
@@ -243,8 +256,7 @@ fn known(ui: &mut Ui, doc: &mut Doc, s: &mut Here, around: &[&Mark], level: usiz
             });
         }
     });
-    ui.add_space(4.0);
-    hline(ui);
+    noticed(ui, doc, FIELDS, actions);
     if let Some(t) = whole {
         return table::show(ui, doc, &t, s.at, actions);
     }
@@ -252,6 +264,15 @@ fn known(ui: &mut Ui, doc: &mut Doc, s: &mut Here, around: &[&Mark], level: usiz
     let t = values(doc, s, m);
     let id = panes::id(("types-tree", doc.id, m.range.start));
     tree(ui, doc, id, &t.nodes, Some(&t.mark), true, actions);
+}
+
+/// What else stands out, between what the bytes are and their fields.
+fn noticed(ui: &mut Ui, doc: &mut Doc, keep: f32, actions: &mut Vec<Action>) {
+    ui.add_space(4.0);
+    hline(ui);
+    if cards::noticed(ui, doc, Some(keep), actions) {
+        hline(ui);
+    }
 }
 
 /// Whether Classes can lay it over memory.
@@ -310,29 +331,8 @@ fn crumbs(ui: &mut Ui, doc: &mut Doc, s: &mut Here, around: &[&Mark], level: usi
 
 fn unknown(ui: &mut Ui, doc: &mut Doc, s: &mut Here, actions: &mut Vec<Action>) {
     let list = s.guesses.clone();
-    let out = doc.guesses.iter().map(|g| g.range.start).chain([s.at]).find(|&at| ruled_out(doc, at));
     if list.is_empty() {
-        let section = doc.image.as_ref().and_then(|i| i.section_at(s.at));
-        let code = section.is_some_and(|x| x.exec);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-        text_at(ui, pos2(rect.left() + PAD, rect.center().y), if out.is_some() { "Ruled out by you" } else if code { "Code" } else { "Nothing known here" }, medium(14.5), TEXT(), rect.width() - 2.0 * PAD);
-        let text = if out.is_some() {
-            "You said hexed's idea of these bytes was wrong."
-        } else if code {
-            "The inspector shows it as instructions."
-        } else {
-            "No structure is recorded for these bytes and none of the usual ones fits. If you know better, pick a type."
-        };
-        note(ui, text, FAINT());
-        links(ui, |ui| {
-            interpret(ui, true, actions);
-            if let Some(at) = out
-                && link(ui, "Take that back", false).clicked()
-            {
-                actions.push(Action::ClearType(at));
-            }
-        });
-        neighbours(ui, doc, s.at, actions);
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| nothing(ui, doc, s.at, actions));
         return;
     }
 
@@ -345,8 +345,7 @@ fn unknown(ui: &mut Ui, doc: &mut Doc, s: &mut Here, actions: &mut Vec<Action>) 
         candidate(ui, doc, s, i, m, actions);
     }
     let peek = &list[s.peek.min(list.len() - 1)];
-    ui.add_space(6.0);
-    hline(ui);
+    noticed(ui, doc, FIELDS + 26.0, actions);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
     text_at(ui, pos2(rect.left() + PAD, rect.center().y), &format!("Read as {}", read::name(&peek.ty)), theme::ui(11.5), FAINT(), rect.width() - 2.0 * PAD);
     let t = values(doc, s, peek);
@@ -355,10 +354,39 @@ fn unknown(ui: &mut Ui, doc: &mut Doc, s: &mut Here, actions: &mut Vec<Action>) 
     tree(ui, doc, id, &t.nodes, None, true, actions);
 }
 
+/// Where no type fits. What else stands out has all the room then.
+fn nothing(ui: &mut Ui, doc: &mut Doc, at: u64, actions: &mut Vec<Action>) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let out = doc.guesses.iter().map(|g| g.range.start).chain([at]).find(|&at| ruled_out(doc, at));
+    let code = doc.image.as_ref().and_then(|i| i.section_at(at)).is_some_and(|x| x.exec);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    text_at(ui, pos2(rect.left() + PAD, rect.center().y), if out.is_some() { "Ruled out by you" } else if code { "Code" } else { "Nothing known here" }, medium(14.5), TEXT(), rect.width() - 2.0 * PAD);
+    let text = if out.is_some() {
+        "You said hexed's idea of these bytes was wrong."
+    } else if code {
+        "The disassembly shows it as instructions."
+    } else {
+        "No structure is recorded for these bytes and none of the usual ones fits. If you know better, pick a type."
+    };
+    note(ui, text, FAINT());
+    links(ui, |ui| {
+        interpret(ui, true, actions);
+        if let Some(at) = out
+            && link(ui, "Take that back", false).clicked()
+        {
+            actions.push(Action::ClearType(at));
+        }
+    });
+    ui.add_space(4.0);
+    cards::noticed(ui, doc, None, actions);
+    neighbours(ui, doc, at, actions);
+    ui.add_space(16.0);
+}
+
 /// One guess. Pointing at it previews it, clicking keeps it.
 fn candidate(ui: &mut Ui, doc: &mut Doc, s: &mut Here, i: usize, m: &Mark, actions: &mut Vec<Action>) {
     let name = read::name(&m.ty);
-    let (word, sure) = insights::sureness(m.confidence);
+    let (word, sure) = cards::sureness(m.confidence);
     let (rect, resp) = named_row(ui, 42.0, false, &format!("Keep {name}. {word}"));
     let over = ui.rect_contains_pointer(rect);
     let p = ui.painter();
@@ -366,7 +394,7 @@ fn candidate(ui: &mut Ui, doc: &mut Doc, s: &mut Here, i: usize, m: &Mark, actio
         p.rect_filled(rect, 6.0, fade(HOVER(), 0.7));
     }
     let (a, b) = (rect.top() + 13.0, rect.top() + 29.0);
-    insights::bars(p, pos2(rect.right() - PAD, a + 5.0), sure);
+    cards::bars(p, pos2(rect.right() - PAD, a + 5.0), sure);
     let x = rect.left() + PAD;
     text_at(ui, pos2(x, a), &name, mono(12.5), TEXT(), rect.right() - 60.0 - x);
     let why = if m.why.is_empty() { word.to_string() } else { capital(&m.why) };
@@ -916,6 +944,9 @@ pub(crate) fn yours(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
     let (line, message) = template::located(&error);
 
     note(ui, "The same types are in Classes, where they can be drawn over memory", FAINT());
+    if doc.narrow.pending() {
+        links(ui, |ui| doc.narrow.page |= link(ui, making::TITLE, true).on_hover_text("It waits to be kept or dropped").clicked());
+    }
     ui.add_space(4.0);
     let id = panes::id(("types-source", doc.id));
     let mut changed = template::editor(ui, id, &mut d.text, "Your types", EXAMPLE, line, !error.is_empty()).changed();

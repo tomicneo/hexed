@@ -1,5 +1,5 @@
-//! Find, replace and narrow down, the references to an address, and a type from how memory is used.
-use super::{common::*, template, types};
+//! Find, replace and narrow down, and beside it the references to an address.
+use super::common::*;
 use crate::{
     core::{
         export::{parse_hex, printable},
@@ -11,7 +11,6 @@ use crate::{
         flow::{self, Came},
         phrase::Link,
         shape,
-        types::{Env, read},
         xref::Xref,
     },
     ui::{
@@ -34,15 +33,14 @@ use eframe::egui::{
 const UNEVEN_LIMIT: usize = 20_000;
 
 pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, _settings: &mut Settings, actions: &mut Vec<Action>) {
-    // Whoever asks for something else in this panel wants to see that.
-    if doc.search.focus || doc.search.refs_job.is_some() {
-        doc.narrow.page = false;
+    // Each keeps what it has while the other one is shown.
+    if segmented(ui, "search-part", &[(false, "Find"), (true, "References")], &mut doc.search.show_refs) {
+        doc.search.focus = !doc.search.show_refs;
     }
-    if doc.narrow.page {
-        shape_ui::advance(ui.ctx(), doc, look, actions);
-        return object(ui, doc, look, actions);
-    }
+    ui.add_space(6.0);
     if doc.search.show_refs {
+        // Whoever comes back to them has nothing to type.
+        doc.search.focus = false;
         return references(ui, doc, look, actions);
     }
     let now = ui.input(|i| i.time);
@@ -283,77 +281,6 @@ fn links(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) {
     add(&mut row);
 }
 
-/// The bar above what is shown in place of the search. Returns where the title begins.
-fn back(ui: &mut Ui, leave: &mut bool) -> egui::Rect {
-    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-    let mut left = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    if icon_button(&mut left, ph::ARROW_LEFT, "Back to search", 26.0).clicked() {
-        *leave = true;
-    }
-    bar.with_min_x(bar.left() + 32.0)
-}
-
-/// A type made from how an object is used, to be looked over and changed before it is kept.
-fn object(ui: &mut Ui, doc: &mut Doc, look: &Look, actions: &mut Vec<Action>) {
-    let mut leave = false;
-    let bar = back(ui, &mut leave);
-    doc.narrow.page &= !leave;
-    text_at(ui, pos2(bar.left(), bar.center().y), "Type from use", theme::ui(12.5), DIM(), bar.width());
-    let busy = doc.narrow.learning.is_some() || shape_ui::keeping(doc);
-    activity(ui, busy.then_some(None));
-    let Some(mut o) = doc.narrow.object.take() else {
-        if !busy {
-            empty(ui, ph::SHAPES, "Nothing here is used as a structure", "Put the cursor on an instruction that reaches an object, on the start of a function that gets one, or on the object itself.");
-        }
-        return;
-    };
-    note(ui, &o.from(), FAINT());
-    let before = doc.know.clone();
-    let (known, name) = o.read(&before.types);
-    let error = name.as_ref().err().cloned().unwrap_or_default();
-    let (line, message) = template::located(&error);
-    template::editor(ui, panes::id(("type-from-use", doc.id)), &mut o.text, "Type from use", "", line, !error.is_empty());
-    if !error.is_empty() {
-        note(ui, &line.map_or_else(|| capital(message), |n| format!("Line {n}: {message}")), ERROR());
-    }
-    let taken = name.as_ref().is_ok_and(|n| before.types.get(n).is_some()) && !shape_ui::keeping(doc);
-    if taken {
-        note(ui, "There is a type of this name. Choose another.", WARN());
-    }
-    let ready = name.is_ok() && !taken && !busy;
-    let (mut keep, mut kin) = (false, false);
-    links(ui, 28.0, |ui| {
-        keep = ui.add_enabled_ui(ready, |ui| link(ui, "Keep this type", true).on_hover_text("Add it to your types, and name its fields in the code")).inner.clicked();
-        kin = shape_ui::has_kin(&o, look) && link(ui, "Others like this", false).on_hover_text("Find objects with the same table of functions, or blocks of the same size").clicked();
-    });
-    for text in o.unsure.iter().take(3) {
-        note(ui, text, FAINT());
-    }
-    if o.unsure.len() > 3 {
-        let rest = &o.unsure[3..];
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-        text_at(ui, pos2(rect.left() + PAD, rect.center().y), &format!("{} more it is not sure about", rest.len()), theme::ui(12.0), FAINT(), rect.width());
-        resp.on_hover_text(rest.join("\n"));
-    }
-    if let Some(m) = name.as_ref().ok().and_then(|n| o.mark(doc, n, &known)) {
-        ui.add_space(4.0);
-        hline(ui);
-        ui.add_space(4.0);
-        let env = Env { snap: doc.buffer.view(), types: &known, image: doc.image.as_deref(), big_endian: false };
-        let root = read::node(&env, "", &m.ty, m.range.start);
-        types::tree(ui, doc, panes::id(("type-from-use-tree", doc.id)), &root.children, Some(&m), false, actions);
-    }
-    doc.narrow.object = Some(o);
-    if let (true, Ok(name)) = (keep, &name) {
-        actions.extend(shape_ui::keep(doc, name));
-        ui.ctx().request_repaint();
-    }
-    if kin {
-        shape_ui::alike(ui.ctx(), doc, look);
-        ui.ctx().request_repaint();
-    }
-}
-
 fn results(ui: &mut Ui, doc: &mut Doc, matches: &[Match], current: Option<usize>, actions: &mut Vec<Action>) {
     let snap = doc.buffer.snapshot();
     let as_text = matches!(doc.search.mode, Mode::Text | Mode::Utf16 | Mode::Regex);
@@ -492,11 +419,12 @@ fn references(ui: &mut Ui, doc: &mut Doc, look: &Look, actions: &mut Vec<Action>
     let refs = if pending.is_some() { None } else { doc.search.refs.take() };
     let va = pending.map(|p| p.0).or(refs.as_ref().map(|r| r.0));
     let (chain, exact) = &look.past.chain;
-    let mut leave = false;
-    let bar = back(ui, &mut leave);
-    if leave {
-        doc.search.show_refs = false;
+    if va.is_none() && chain.is_empty() {
+        doc.search.refs = refs;
+        return empty(ui, ph::GIT_BRANCH, "No references yet", "Press X on an address to find what uses it.");
     }
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    let bar = bar.with_min_x(bar.left() + PAD);
     let y = bar.center().y;
     let name = va.map(|va| doc.image.as_ref().and_then(|i| i.name_at(va).map(str::to_string)).unwrap_or(format!("{va:X}")));
     let title = |ui: &Ui, x: f32, y: f32, right: f32| {
@@ -537,10 +465,7 @@ fn references(ui: &mut Ui, doc: &mut Doc, look: &Look, actions: &mut Vec<Action>
         });
     }
     if rows.is_empty() && pending.is_none() {
-        match va {
-            None => empty(ui, ph::GIT_BRANCH, "No address chosen", "Put the cursor on a function, string or variable and find references to it."),
-            Some(_) => empty(ui, ph::GIT_BRANCH, "No references found", "Nothing in this file calls, branches to or points at this address directly."),
-        }
+        empty(ui, ph::GIT_BRANCH, "No references found", "Nothing in this file calls, branches to or points at this address directly.");
     }
     let cursor = doc.view.cursor;
     let here = rows.iter().position(|r| match r {

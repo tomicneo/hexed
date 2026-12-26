@@ -10,8 +10,10 @@ use hexed::{
         smart::{FileModel, Insight, Region, RegionKind, Suggestion},
         template::PRESETS,
     },
+    dbg::{Breakpoint, Place, Then, Trigger},
     ui::{
         App,
+        commands::Cmd,
         doc::{Action, Bookmark, Doc},
         look::Look,
         panels::{self, Panel},
@@ -76,6 +78,7 @@ fn click<S>(h: &mut Harness<'_, S>, p: Pos2) {
 }
 
 /// Click the middle of whatever carries this label.
+#[track_caller]
 fn press<S>(h: &mut Harness<'_, S>, label: &str) {
     let p = h.get_by_label(label).rect().center();
     click(h, p);
@@ -216,7 +219,7 @@ fn structure_symbols_strings_stats() {
 }
 
 #[test]
-fn search_marks_template_insights() {
+fn search_marks_template_structure() {
     use Panel::*;
     let mut b = own();
     b.overwrite(0x410, &[0x90, 0x90, 0x90], false);
@@ -236,7 +239,7 @@ fn search_marks_template_insights() {
     d.template.source = PRESETS[1].1.into();
     d.template.follow = false;
     d.template.base = 0;
-    let mut h = sheet(d, &[Search, Marks, Template, Insights], 290.0, 900.0);
+    let mut h = sheet(d, &[Search, Marks, Template, Structure], 290.0, 900.0);
     for _ in 0..600 {
         if !h.state().doc.search.matches.is_empty() && h.state().doc.model.is_some() {
             break;
@@ -244,6 +247,8 @@ fn search_marks_template_insights() {
         settle(&mut h, 1);
     }
     h.state_mut().poll = false;
+    panels::types::open(&h.ctx, panels::types::View::Template);
+    settle(&mut h, 2);
     let first = h.state().doc.search.matches[2];
     h.state_mut().doc.view.cursor = first.start;
     h.state_mut().doc.insights = cards();
@@ -261,7 +266,7 @@ fn search_marks_template_insights() {
 fn narrow_and_wide() {
     use Panel::*;
     for (width, name) in [(240.0, "narrow"), (480.0, "wide")] {
-        for (half, set) in [[Structure, Symbols, Strings, Stats], [Search, Marks, Template, Insights]].iter().enumerate() {
+        for (half, set) in [&[Structure, Symbols, Strings, Stats][..], &[Search, Marks, Template]].iter().enumerate() {
             let mut b = own();
             b.overwrite(0x800, b"patched string goes here", false);
             let len = b.view().len();
@@ -275,6 +280,7 @@ fn narrow_and_wide() {
             d.template.follow = false;
             d.template.base = 0;
             let mut h = sheet(d, set, width, 820.0);
+            panels::types::open(&h.ctx, panels::types::View::Template);
             settle(&mut h, 150);
             h.state_mut().poll = false;
             h.state_mut().doc.insights = cards();
@@ -299,7 +305,7 @@ fn narrow_and_wide() {
 fn empty_states() {
     use Panel::*;
     let blob = |n: usize| Buffer::from_vec((0..n).map(|i| (i * 7 + i / 256) as u8).collect());
-    let mut h = sheet(Doc::new(1, blob(9000), 0.0), &[Structure, Symbols, Marks, Search, Insights], 290.0, 620.0);
+    let mut h = sheet(Doc::new(1, blob(9000), 0.0), &[Structure, Symbols, Marks, Search, Template], 290.0, 620.0);
     shot(&mut h, "panels-empty");
     let mut h = sheet(Doc::new(1, blob(9000), 0.0), &[Structure, Search, Strings, Stats], 290.0, 620.0);
     let s = h.state_mut();
@@ -419,10 +425,11 @@ fn bookmarks_can_be_renamed_and_deleted() {
 fn template_fields_select_their_bytes_and_stay_put() {
     let mut h = app(Panel::Template, Buffer::from_vec((0..=255).collect()));
     doc(&mut h).template.source = "u16 first;\nu32 second;".into();
+    press(&mut h, "Template");
     doc(&mut h).view.cursor = 0x10;
     settle(&mut h, 4);
     shot(&mut h, "app-template");
-    press(&mut h, "Start from a preset");
+    press(&mut h, "Start from an example");
     settle(&mut h, 20);
     shot(&mut h, "app-template-presets");
     h.key_press(Key::Escape);
@@ -436,6 +443,151 @@ fn template_fields_select_their_bytes_and_stay_put() {
     assert!(!doc(&mut h).template.error.is_empty());
     assert_eq!(doc(&mut h).template.nodes.len(), 2, "the last good tree stays");
     shot(&mut h, "app-template-error");
+}
+
+/// What the settings would have on disk.
+#[derive(Default)]
+struct Disk(std::collections::HashMap<String, String>);
+impl eframe::Storage for Disk {
+    fn get_string(&self, key: &str) -> Option<String> {
+        self.0.get(key).cloned()
+    }
+    fn set_string(&mut self, key: &str, value: String) {
+        self.0.insert(key.into(), value);
+    }
+    fn remove_string(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+    fn flush(&mut self) {}
+}
+
+#[test]
+fn a_template_that_was_written_is_kept_with_its_file() {
+    let path = std::env::temp_dir().join(format!("hexed-template-{}.bin", std::process::id()));
+    std::fs::write(&path, vec![7; 256]).unwrap();
+    let kept = |h: &mut Harness<'static, App>| {
+        let mut disk = Disk::default();
+        eframe::App::save(h.state_mut(), &mut disk);
+        let s: Settings = eframe::get_value(&disk, "hexed").unwrap();
+        s.projects.get(&path).map(|p| p.template.clone())
+    };
+    let mut h = app(Panel::Template, Buffer::open(&path).unwrap());
+    press(&mut h, "Template");
+    settle(&mut h, 10);
+    assert_eq!(kept(&mut h), None, "nobody wrote the one it begins with");
+    // One that comes with a finding is not the user's either, until it is changed.
+    let ctx = h.ctx.clone();
+    press(&mut h, "At cursor");
+    h.state_mut().act(&ctx, Action::Apply(Suggestion::Template { base: 4, source: "u8 found;".into() }));
+    settle(&mut h, 20);
+    h.get_by_label("found");
+    assert_eq!(kept(&mut h), None);
+    let field = h.get_by_label("Template source").rect();
+    click(&mut h, field.center());
+    h.event(Event::Text("u16 mine; ".into()));
+    settle(&mut h, 10);
+    let text = doc(&mut h).template.source.clone();
+    assert!(text.contains("mine") && text.contains("found"), "{text}");
+    assert_eq!(kept(&mut h).as_deref(), Some(text.as_str()), "a file with only a template is kept too");
+    // Another example does not take away what was written.
+    doc(&mut h).start_template("u8 other;".into());
+    settle(&mut h, 10);
+    assert_eq!(kept(&mut h).as_deref(), Some(text.as_str()));
+    // It is there again the next time, and nothing jumps at whoever opens the file.
+    let settings = h.state().settings.projects.clone();
+    let mut h = Harness::builder().with_size(vec2(1100.0, 860.0)).with_max_steps(400).allow_missing_glyphs().wgpu().build_eframe(|cc| App::new(cc));
+    h.state_mut().settings.projects = settings;
+    h.state_mut().panes.edit(|l| {
+        l.show(View::Types);
+        true
+    });
+    h.state_mut().add(Buffer::open(&path).unwrap());
+    settle(&mut h, 20);
+    assert_eq!(doc(&mut h).template.source, text);
+    assert!(h.query_by_label("Template source").is_none());
+    press(&mut h, "Template");
+    h.get_by_label("mine");
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn notes_and_breakpoints_are_listed_before_a_start() {
+    let mut h = app(Panel::Marks, own());
+    let ctx = h.ctx.clone();
+    let name = doc(&mut h).name.clone();
+    let img = doc(&mut h).image.clone().unwrap();
+    let code = img.sections.iter().find(|s| s.exec).unwrap().clone();
+    let at = |by: u64| img.va_to_offset(code.va + by).unwrap();
+    h.get_by_label("Press F4 to write a note.");
+    h.get_by_label("Press F9 to stop there.");
+    shot(&mut h, "app-marks-empty");
+
+    // Notes: by their first line, in the order of the file.
+    h.state_mut().act(&ctx, Action::Note(at(0x90), "Checks the licence\nand the date".into()));
+    h.state_mut().act(&ctx, Action::Note(at(0x20), "Entry of the loop".into()));
+    until(&mut h, |d| d.project.notes.len() == 2 && !d.working());
+    settle(&mut h, 10);
+    assert!(h.get_by_label("Note: Entry of the loop").rect().top() < h.get_by_label("Note: Checks the licence").rect().top());
+    press(&mut h, "Note: Checks the licence");
+    assert_eq!(doc(&mut h).view.cursor, at(0x90));
+    press(&mut h, "Edit note");
+    settle(&mut h, 20);
+    assert!(matches!(&h.state().dialog, Some(hexed::ui::dialogs::Dialog::Note { at: a, text }) if *a == at(0x90) && text.contains("date")));
+    h.key_press(Key::Escape);
+    settle(&mut h, 20);
+
+    // Breakpoints: what was set here, what waits for something to happen, and none of hexed's own.
+    let rva = code.va - img.base;
+    let point = |by: u64| Breakpoint::at(Place::Module(name.clone(), rva + by));
+    let throws = Breakpoint { trigger: Trigger::Throw(0), ..Breakpoint::at(Place::Anywhere) };
+    h.state_mut().debug.breakpoints = vec![
+        Breakpoint { condition: "rcx == 5".into(), ..point(0x40) },
+        Breakpoint { trigger: Trigger::Write(4), enabled: false, then: Then::Log, log: "{rcx}".into(), ..point(0x60) },
+        throws.clone(),
+        Breakpoint::at(Place::Export("kernel32.dll".into(), "CreateFileW".into())),
+        Breakpoint { quiet: true, ..point(0x80) },
+    ];
+    settle(&mut h, 60);
+    shot(&mut h, "app-marks");
+    let all = |h: &Harness<'static, App>| h.get_all_by_label_contains("Breakpoint ").count();
+    assert_eq!(all(&h), 4);
+    h.get_by_label("Breakpoint Any exception");
+    h.get_by_label("Breakpoint kernel32.dll!CreateFileW");
+    let first = doc(&mut h).image.as_ref().unwrap().locate(code.va + 0x40).unwrap();
+    press(&mut h, &format!("Breakpoint {first}"));
+    assert_eq!(doc(&mut h).view.cursor, at(0x40));
+    press(&mut h, "Condition…");
+    settle(&mut h, 20);
+    assert!(h.state().palette.open);
+    h.key_press(Key::Escape);
+    h.step();
+    h.key_press(Key::Escape);
+    settle(&mut h, 20);
+    press(&mut h, "Enable Any exception");
+    assert_eq!(h.state().debug.breakpoints[2], Breakpoint { enabled: false, ..throws });
+    press(&mut h, "Delete breakpoint");
+    settle(&mut h, 10);
+    assert_eq!((all(&h), h.state().debug.breakpoints.len()), (3, 4));
+
+    // One in another file that is open is listed there.
+    let other = std::env::temp_dir().join(format!("hexed-other-{}.dll", std::process::id()));
+    std::fs::copy(std::env::current_exe().unwrap(), &other).unwrap();
+    h.state_mut().add(Buffer::open(&other).unwrap());
+    let there = other.file_name().unwrap().to_string_lossy().into_owned();
+    h.state_mut().debug.breakpoints.push(Breakpoint::at(Place::Module(there, rva)));
+    h.state_mut().act(&ctx, Action::Activate(0));
+    settle(&mut h, 20);
+    assert_eq!(all(&h), 3);
+    h.state_mut().act(&ctx, Action::Activate(1));
+    for _ in 0..1500 {
+        settle(&mut h, 1);
+        if !h.state().busy() {
+            break;
+        }
+    }
+    settle(&mut h, 10);
+    assert_eq!(all(&h), 2, "its own, and the one in a library that is not open");
+    std::fs::remove_file(&other).unwrap();
 }
 
 #[test]
@@ -483,8 +635,30 @@ fn references_view_and_back() {
     press(&mut h, &format!("Reference at {:X}", first.va));
     assert_eq!(doc(&mut h).selected().start, first.offset);
     shot(&mut h, "app-refs");
-    press(&mut h, "Back to search");
-    assert!(!doc(&mut h).search.show_refs);
+    // Both keep what they have, and the way there and back is always in sight.
+    // The bar at the top has a button that is called Find, too.
+    let turn = |h: &mut Harness<'static, App>, label: &str| {
+        let p = h.get_by_role_and_label(egui::accesskit::Role::RadioButton, label).rect().center();
+        click(h, p);
+    };
+    turn(&mut h, "Find");
+    assert!(!doc(&mut h).search.show_refs && h.query_by_label(&format!("Reference at {:X}", first.va)).is_none());
+    turn(&mut h, "References");
+    h.get_by_label(&format!("Reference at {:X}", first.va));
+    // The panel comes back as it was left, and the key for the search leads to the field.
+    let ctx = h.ctx.clone();
+    for _ in 0..2 {
+        h.state_mut().run(&ctx, Cmd::Show(Panel::Search));
+        settle(&mut h, 20);
+    }
+    h.get_by_label(&format!("Reference at {:X}", first.va));
+    h.state_mut().run(&ctx, Cmd::Find);
+    settle(&mut h, 20);
+    assert!(!doc(&mut h).search.show_refs && ctx.memory(|m| m.has_focus(Id::unique("search-query"))));
+    doc(&mut h).search.refs = None;
+    turn(&mut h, "References");
+    settle(&mut h, 20);
+    shot(&mut h, "app-refs-none");
 }
 
 #[test]
@@ -515,7 +689,7 @@ fn panels_come_to_rest() {
 fn insight_buttons_raise_their_suggestion() {
     let mut d = Doc::new(1, Buffer::from_vec(vec![0; 4096]), 0.0);
     d.insights = cards();
-    let mut h = sheet(d, &[Panel::Insights], 290.0, 700.0);
+    let mut h = sheet(d, &[Panel::Template, Panel::Structure], 290.0, 700.0);
     h.state_mut().poll = false;
     h.state_mut().doc.insights = cards();
     settle(&mut h, 40);
@@ -531,7 +705,7 @@ mod values {
     use hexed::{
         core::{narrow::Keep, search::Mode},
         dbg::{
-            Place, Then, Trigger,
+            Breakpoint, Module, Place, Region, RegionKind, Then, Trigger,
             moment::When,
             recording::{Ended, Recording, StepOf},
         },
@@ -788,6 +962,17 @@ mod values {
         assert_eq!(left(&h), 8);
         shot(&mut h, "type-others");
         assert!(h.try_run().is_ok(), "never stops repainting");
+        // The type waits where it was until it is kept or dropped.
+        act(&mut h, Action::Reveal(View::Types));
+        h.get_by_label("health");
+        click(&mut h, "At cursor");
+        h.get_by_label("A new type is waiting");
+        shot(&mut h, "type-waiting");
+        click(&mut h, "Your types");
+        assert!(h.query_by_label("A new type is waiting").is_none());
+        click(&mut h, "Drop this type");
+        until(&mut h, |d| !d.narrow.pending());
+        h.get_by_label("Start with an example");
         act(&mut h, Action::Run(Cmd::TypeFromUse));
         until(&mut h, |d| d.narrow.object.is_some());
         click(&mut h, "Keep this type");
@@ -816,6 +1001,75 @@ mod values {
         assert_eq!((o.at, o.size, o.from().as_str()), (Some(HEAP + 0x100), Some(0x30), "From 3 instructions, 1 of them seen running"));
         assert!(o.text.contains("float field_C;") && o.text.contains("int field_18;"), "{}", o.text);
         shot(&mut h, "type-from-what-ran");
+    }
+
+    /// A program that is debugged has its breakpoints in their own pane. What is written about its code belongs
+    /// to its file, and what is only a place in memory does not last.
+    #[test]
+    fn marks_while_a_program_is_debugged() {
+        let (mut h, _memory) = with(|v| {
+            let armed = |id, b| hexed::dbg::Armed { id, spec: b, address: None, hits: 0, error: String::new() };
+            let point = |rva| Breakpoint::at(Place::Module("game.exe".into(), rva));
+            v.breakpoints = vec![armed(1, point(0x1000)), armed(2, point(0x1040)), armed(3, Breakpoint { quiet: true, ..point(0x1010) })];
+        });
+        let here = at(&h, CODE + 0x40);
+        doc_mut(&mut h).bookmarks = vec![hexed::ui::doc::Bookmark { start: here, end: here + 1, name: "turn".into() }];
+        act(&mut h, Action::Note(here, "Calls the other one".into()));
+        act(&mut h, Action::Reveal(View::Marks));
+        settle(&mut h, 40);
+        shot(&mut h, "marks-debugged");
+        h.get_by_label("For this run. They are gone when the program ends.");
+        h.get_by_label("Note: Calls the other one");
+        assert!(h.query_by_label_contains("Breakpoint game").is_none());
+        click(&mut h, "In Breakpoints, 2");
+        assert!(h.state().panes.is_open(View::Breakpoints));
+        click(&mut h, "Note: Calls the other one");
+        assert_eq!(doc(&h).view.cursor, here);
+    }
+
+    /// In a running program Structure is about the module at the cursor. All of its memory is a click away.
+    #[test]
+    fn the_structure_of_a_program_is_that_of_the_module_at_the_cursor() {
+        const AT: u64 = 0x7FF0_0000_0000;
+        let path = std::env::current_exe().unwrap();
+        let file = own();
+        let headers = hexed::re::image::parse(&file.view().slice(0..file.view().len())).unwrap();
+        let parts: Vec<(String, std::ops::Range<u64>, bool)> = headers.sections.iter().filter(|s| s.name.starts_with('.')).map(|s| (s.name.clone(), AT + s.va - headers.base..AT + s.va - headers.base + s.vsize.max(1).next_multiple_of(0x1000), s.exec)).collect();
+        let (name, end) = (path.file_name().unwrap().to_string_lossy().into_owned(), parts.iter().map(|p| p.1.end).max().unwrap());
+        let (mut h, _memory) = with(|v| {
+            let own = Module { name: name.clone(), path: path.clone(), base: AT, size: end - AT, build: None };
+            v.modules = v.modules.iter().cloned().chain([own]).collect();
+            let region = |r: std::ops::Range<u64>, exec| Region { range: r, kind: RegionKind::Image, read: true, write: false, exec, guard: false };
+            let more = [region(AT..AT + 0x1000, false)].into_iter().chain(parts.iter().map(|p| region(p.1.clone(), p.2)));
+            v.regions = v.regions.iter().cloned().chain(more).collect();
+        });
+        act(&mut h, Action::Reveal(View::Structure));
+        // The program's own file is not to be had here. What is known of the module stands there anyway.
+        h.get_by_label("Loaded at: 140000000");
+        let all = format!("All memory, {} regions", 4 + parts.len());
+        h.get_by_label(&all);
+        shot(&mut h, "structure-no-file");
+
+        let (section, range, _) = parts.iter().find(|p| p.2).unwrap();
+        let code = at(&h, range.start + 0x123);
+        go(&mut h, code..code + 1);
+        until(&mut h, |d| !d.live.as_ref().unwrap().learning());
+        shot(&mut h, "structure-module");
+        h.get_by_label(&format!("Loaded at: {AT:X}"));
+        let mut names: Vec<&str> = parts.iter().map(|p| p.0.as_str()).collect();
+        names.dedup();
+        names.iter().for_each(|n| assert!(h.query_all_by_label(n).count() > 0, "{n}"));
+        click(&mut h, section);
+        assert_eq!(doc(&h).selected().start, at(&h, range.start));
+        // Where there is no module, that is said, and the main one is shown.
+        let heap = at(&h, HEAP + 0x100);
+        go(&mut h, heap..heap + 1);
+        h.get_by_label(&format!("In the heap, {HEAP:X} to {:X}", HEAP + 0x4000));
+        h.get_by_label("Loaded at: 140000000");
+        shot(&mut h, "structure-heap");
+        assert!(h.try_run().is_ok(), "never stops repainting");
+        click(&mut h, &all);
+        assert!(h.state().panes.is_open(View::Memory));
     }
 
     /// One list: where a value came from, then who refers to its place, found or seen.

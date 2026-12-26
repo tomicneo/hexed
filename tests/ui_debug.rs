@@ -311,7 +311,7 @@ fn sheet(view: View, memory: Arc<Fake>, width: f32) -> S {
             ui.painter().rect_filled(all, 0.0, theme::BG());
             s.dbg.observe(ui.ctx(), &|_, _| None);
             let bar = all.with_max_y(debug::height(&ui.ctx().clone(), &mut s.dbg));
-            debug::strip(ui, bar, &mut s.dbg, Some(&s.doc), &mut s.actions);
+            debug::strip(ui, bar, &mut s.dbg, Some(&s.doc), Some(&s.doc), &mut s.actions);
             // The log outlives the program.
             if s.dbg.shows() || s.tab == Tab::Log {
                 let room = all.with_min_y(bar.bottom());

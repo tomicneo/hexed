@@ -62,7 +62,7 @@ pub struct State {
     asking: Option<Job<Vec<(u64, (u64, String))>>>,
     pub learning: Option<Job<Option<Object>>>,
     pub object: Option<Object>,
-    /// The type being made is shown in place of the search.
+    /// The type being made is shown in place of the user's own ones.
     pub page: bool,
     /// The type was kept. Once it is known, the object at this address becomes one.
     kept: Option<(String, Option<u64>)>,
@@ -74,6 +74,13 @@ impl State {
     /// Whether results were left out because of what they did.
     pub fn narrowed(&self) -> bool {
         self.left.as_ref().is_some_and(|n| n.narrowed())
+    }
+    /// Whether a type is being made that is neither kept nor dropped.
+    pub fn pending(&self) -> bool {
+        self.object.is_some() || self.learning.is_some()
+    }
+    pub fn drop_object(&mut self) {
+        (self.object, self.learning, self.kept, self.page) = (None, None, None, false);
     }
     /// Whether the results are still those of an earlier question.
     pub fn stale(&self) -> bool {
@@ -88,14 +95,13 @@ pub fn followed<'a>(doc: &Doc, look: &Look<'a>) -> Option<&'a Moment> {
     look.moment.filter(|m| doc.live.is_some() && m.when == When::Now && matches!(look.phase, Phase::Running | Phase::Stopped))
 }
 
-/// Called while the panel is shown. In memory every place that fits is kept with its value, so that it
-/// can be compared later. A regular expression has none and is searched for as in a file.
-pub fn advance(ctx: &Context, doc: &mut Doc, look: &Look, actions: &mut Vec<Action>) {
+/// Called while Types is shown: take the type that was made, and once it is kept say what the object is.
+pub fn made(ctx: &Context, doc: &mut Doc, actions: &mut Vec<Action>) {
     if let Some(o) = jobs::take(&mut doc.narrow.learning) {
         doc.narrow.object = o;
     }
     if let Some((name, at)) = doc.narrow.kept.take_if(|k| doc.know.types.get(&k.0).is_some()) {
-        doc.narrow.page = false;
+        doc.narrow.drop_object();
         let at = at.and_then(|va| doc.live.as_ref()?.layout.offset(va));
         if let Some(at) = at {
             actions.push(Action::SetType(at, name.clone(), String::new()));
@@ -105,6 +111,11 @@ pub fn advance(ctx: &Context, doc: &mut Doc, look: &Look, actions: &mut Vec<Acti
         actions.push(Action::Toast(format!("{name} is among your types")));
         actions.push(Action::Reveal(View::Types));
     }
+}
+
+/// Called while the search is shown. In memory every place that fits is kept with its value, so that it
+/// can be compared later. A regular expression has none and is searched for as in a file.
+pub fn advance(ctx: &Context, doc: &mut Doc, look: &Look, actions: &mut Vec<Action>) {
     let now = ctx.input(|i| i.time);
     if let Some(m) = followed(doc, look).filter(|_| doc.search.mode != Mode::Regex) {
         if let Some(t) = doc.search.dirty_at.take() {
@@ -393,7 +404,8 @@ pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
     let job = Job::spawn(Doc::wake(ctx), move |_| work());
     let d = &mut app.docs[app.active];
     (d.narrow.object, d.narrow.learning, d.narrow.page) = (None, Some(job), true);
-    app.act(ctx, Action::Reveal(View::Search));
+    types::open(ctx, types::View::Yours);
+    app.act(ctx, Action::Reveal(View::Types));
     true
 }
 
@@ -652,8 +664,8 @@ pub fn alike_at(ctx: &Context, doc: &mut Doc, look: &Look, at: u64, size: Option
     if table.is_none() && size.is_none() {
         return false;
     }
-    doc.narrow.page = false;
     let s = &mut doc.search;
+    s.show_refs = false;
     s.error.clear();
     let m = m.clone();
     if let Some(t) = table {

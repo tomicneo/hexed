@@ -98,6 +98,57 @@ fn welcome() {
     shot(&mut h, "welcome");
 }
 
+/// Classes and the assistant are in no arrangement at first, so the rail leads to them and away again.
+#[test]
+fn the_rail_leads_to_classes_and_the_assistant() {
+    let mut h = app([1200.0, 760.0]);
+    let open = |h: &H| [View::Structure, View::Classes, View::Assistant].map(|v| h.state().panes.is_open(v));
+    let press = |h: &mut H, label: &str| {
+        // The panes have titles and menus of the same name. The rail is at the left edge.
+        let r = h.get_all_by_label(label).map(|n| n.rect()).find(|r| r.right() < 60.0).unwrap();
+        h.hover_at(r.center());
+        h.step();
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: r.center(), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.step();
+        }
+        settle(h, 40);
+    };
+    assert_eq!(open(&h), [true, false, false]);
+    press(&mut h, "Classes");
+    assert_eq!(open(&h), [true, true, false]);
+    shot(&mut h, "rail");
+    // It slid out over the bytes here, and does not come back by the same click that sends it away.
+    press(&mut h, "Classes");
+    assert_eq!(open(&h), [true, false, false]);
+    press(&mut h, "Assistant");
+    assert_eq!(open(&h), [true, false, true]);
+    shot(&mut h, "rail-assistant");
+    press(&mut h, "Assistant");
+    assert_eq!(open(&h), [true, false, false]);
+    // With room for all of it they have places of their own.
+    h.set_size(vec2(2000.0, 900.0));
+    settle(&mut h, 30);
+    for name in ["Classes", "Assistant"] {
+        let before = open(&h);
+        press(&mut h, name);
+        assert_ne!(open(&h), before, "{name}");
+        press(&mut h, name);
+        assert_eq!(open(&h), before, "{name}");
+    }
+    shot(&mut h, "rail-wide");
+    // In the lowest window nothing lies on something else.
+    h.set_size(vec2(760.0, 480.0));
+    settle(&mut h, 30);
+    shot(&mut h, "rail-low");
+    let mut all: Vec<_> = ["Structure", "Symbols", "Strings", "Search", "Marks", "Types", "Statistics", "Classes", "Assistant", "Keyboard shortcuts", "Preferences"]
+        .iter()
+        .map(|l| h.get_all_by_label(l).map(|n| n.rect()).find(|r| r.right() < 60.0).unwrap())
+        .collect();
+    all.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert!(all.windows(2).all(|w| w[0].bottom() <= w[1].top() + 0.5), "{all:?}");
+}
+
 #[test]
 fn compare_two_files() {
     let mut h = app([1500.0, 800.0]);

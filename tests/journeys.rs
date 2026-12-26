@@ -567,14 +567,14 @@ static UNPACKS: LazyLock<Vec<Fixture>> = LazyLock::new(|| stranger("unpacks", "s
 fn a_program_that_unpacks_itself() {
     for (f, far) in UNPACKS.iter().flat_map(|f| [(f, false), (f, true)]) {
         let mut w = Window::new(f);
-        w.key(CTRL, Key::Num8);
-        w.settle();
         w.sees(PANEL, "Packed code in .packed");
         // Nothing runs yet, so that comes first.
         w.windowless(if far { "far" } else { "" });
         w.click("Run to new code");
         w.settle();
         assert_eq!(w.stops(|w| w.key(NONE, Key::Enter)), "Stopped at the start");
+        w.click("More");
+        w.settle();
         assert_eq!(w.stops(|w| w.click("Run to code that is not there yet")), "Stopped in new code");
         w.sees(CODE, "test eax, eax");
         let nobody = w.lines(CODE).iter().any(|l| l.contains("[GetCurrentProcessId]"));
@@ -586,6 +586,8 @@ fn a_program_that_unpacks_itself() {
         w.key(NONE, Key::Enter);
         w.settle();
         w.sees(CODE, "begins_here");
+        w.click("More");
+        w.settle();
         w.click(if far { "Open this memory as a file" } else { "Open this module as a file" });
         w.settle();
         assert!(w.doc().live.is_none() && w.doc().buffer.path.is_none(), "a new file in front");

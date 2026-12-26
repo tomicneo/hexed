@@ -40,6 +40,15 @@ pub enum Pane {
     Text,
 }
 
+/// What can be done with a breakpoint before there is a program to stop.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Wait {
+    Turn,
+    Remove,
+    /// Ask when it should stop.
+    Condition,
+}
+
 /// Things panels ask the app to do once the frame's borrows are over.
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -48,6 +57,10 @@ pub enum Action {
     Panes(panes::Do),
     /// Bring a view up and give it the keyboard.
     Reveal(panes::View),
+    /// What the button of a view does: bring it up, or put it away if it can be seen.
+    Toggle(panes::View),
+    /// Something with a breakpoint that waits for a program.
+    Waiting(Breakpoint, Wait),
     /// Something of another view that is to be seen in Classes.
     Classes(super::classes::Go),
     /// Use a layout saved under this name, or remove it.
@@ -328,6 +341,8 @@ pub struct SymbolsState {
 
 pub struct TemplateState {
     pub source: String,
+    /// The text that it began with, of which nobody in here is the author.
+    pub began: String,
     pub base: u64,
     pub nodes: Vec<Node>,
     pub error: String,
@@ -530,6 +545,9 @@ pub struct Doc {
     /// The debugged program's next instruction, and breakpoints, inside this document.
     pub next: Option<u64>,
     pub points: Vec<Point>,
+    /// The breakpoints that the next program gets, without those of other open files. Empty while one is debugged,
+    /// which has its own.
+    pub waiting: Vec<Breakpoint>,
     /// What other files remember about this document.
     pub rows: remark::State,
     pub narrow: shape_ui::State,
@@ -599,7 +617,7 @@ impl Doc {
             search: SearchState::default(),
             strings: StringsState { min: 5, ..Default::default() },
             symbols: SymbolsState::default(),
-            template: TemplateState { source: template::PRESETS[0].1.into(), base: 0, nodes: vec![], error: String::new(), applied: None, follow: true },
+            template: TemplateState { source: template::PRESETS[0].1.into(), began: template::PRESETS[0].1.into(), base: 0, nodes: vec![], error: String::new(), applied: None, follow: true },
             disasm: DisasmState::default(),
             inspect_edit: None,
             digests: None,
@@ -620,6 +638,7 @@ impl Doc {
             live: None,
             next: None,
             points: vec![],
+            waiting: vec![],
             rows: Default::default(),
             narrow: Default::default(),
             moving: Default::default(),
@@ -874,6 +893,20 @@ impl Doc {
             basis.facts = Some(facts.clone());
             (facts, basis, know)
         }));
+    }
+
+    /// Begin with another template, which counts as written by the user only once it is changed. What was
+    /// written before stays with the file until then.
+    pub fn start_template(&mut self, source: String) {
+        (self.template.began, self.template.source) = (source.clone(), source);
+    }
+
+    /// Keep the template with the file. Memory is no file, and is gone when the program ends.
+    pub(super) fn keep_template(&mut self) {
+        if self.live.is_none() {
+            let t = &self.template;
+            self.project.template = if t.source == t.began { String::new() } else { t.source.clone() };
+        }
     }
 
     /// Change what the user said and bring every view up to date.

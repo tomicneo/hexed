@@ -64,8 +64,8 @@ pub(super) fn calm(look: &Look, s: &State, ctx: &Context) -> Option<Arc<View>> {
 
 /// The run bar, and below it why the program could not start. `rect` is what `height` asked for.
 /// `doc` is the memory document, whose `image` names every address. Called once per frame, before
-/// any `area`.
-pub fn strip(ui: &mut Ui, rect: Rect, dbg: &mut Debugger, doc: Option<&Doc>, actions: &mut Vec<Action>) {
+/// any `area`. `front` is the document one works in, which is what the offers are about.
+pub fn strip(ui: &mut Ui, rect: Rect, dbg: &mut Debugger, doc: Option<&Doc>, front: Option<&Doc>, actions: &mut Vec<Action>) {
     dbg.tell(doc);
     let (look, own) = dbg.split();
     kept::tick(&look, doc, own.kept);
@@ -86,7 +86,7 @@ pub fn strip(ui: &mut Ui, rect: Rect, dbg: &mut Debugger, doc: Option<&Doc>, act
         name_here(e, own.state);
     }
     let mut u = child(ui, top, rect, "debug-bar");
-    bar::bar(&mut u, top, &look, own, eyes.as_ref(), actions);
+    bar::bar(&mut u, top, &look, own, eyes.as_ref(), front, actions);
     if let Some(Status::Failed(why)) = look.now.map(|v| &v.status) {
         failure(&mut child(ui, below, rect, "debug-failure"), below, own, why, actions);
     }

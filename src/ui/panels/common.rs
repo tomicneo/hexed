@@ -124,6 +124,27 @@ pub fn heading(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
     actions(&mut child);
 }
 
+/// The title of a part that can be folded, and how many it holds. `open` is how it begins; returns how it is.
+pub fn folding(ui: &mut Ui, title: &str, count: usize, open: bool) -> bool {
+    let id = panes::id(("fold", title));
+    let mut open = ui.data(|d| d.get_temp(id)).unwrap_or(open);
+    ui.add_space(12.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, open, title));
+    if resp.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    world().head(ui.painter(), rect);
+    focus_ring(ui, rect, 5.0, &resp);
+    let (y, color) = (rect.center().y, mix(FAINT(), TEXT(), anim::hover(ui.ctx(), resp.id, resp.hovered())));
+    let x = text_at(ui, pos2(rect.left() + PAD, y), title, medium(11.5), color, rect.width() - 80.0);
+    super::types::caret(ui, pos2(x + 9.0, y), anim::toggle(ui.ctx(), resp.id.with("open"), open, 0.14), color);
+    text_right(ui, pos2(rect.right() - PAD, y), &commas(count as u64), theme::ui(11.0), FAINT());
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    open
+}
+
 /// Reserve a slim strip and animate it while a job runs, so nothing jumps.
 pub fn activity(ui: &mut Ui, running: Option<Option<f32>>) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.0), Sense::hover());

@@ -7,6 +7,7 @@ use super::{
     doc::{Action, Bookmark, Doc},
     dock, hexview, learn, moment, offers,
     palette::{self, Palette},
+    panels,
     panes::{self, Hold, Kind, Panes, Preset, View, zoom},
     session::{self, Program},
     settings::{Names, Settings},
@@ -187,6 +188,9 @@ impl App {
         if let Some(p) = doc.buffer.path.clone() {
             doc.bookmarks = self.settings.bookmarks.get(&p).cloned().unwrap_or_default();
             doc.project = self.settings.projects.get(&p).cloned().unwrap_or_default();
+            if !doc.project.template.is_empty() {
+                doc.template.source.clone_from(&doc.project.template);
+            }
             points = doc.project.breakpoints.iter().filter(|b| !self.debug.breakpoints.iter().any(|x| x.place == b.place)).cloned().collect();
             self.debug.breakpoints.extend(points.iter().cloned());
             self.settings.recent.retain(|r| *r != p);
@@ -917,6 +921,7 @@ impl App {
                 }
                 self.reveal(view);
             }
+            Action::Toggle(view) => self.toggle(view),
             Action::Layout(name) => self.arrange(move |p, _| p.apply_saved(&name)),
             Action::Unsave(name) => self.arrange(move |p, _| p.remove_saved(&name)),
             Action::Shown(view, on) => self.set_shown(view, on),
@@ -927,7 +932,7 @@ impl App {
             Action::Class(a) => classes::act(self, ctx, a),
             Action::Classes(to) => classes::go(self, ctx, to),
             Action::Look(_) | Action::WhereFrom(_) | Action::Input(_) => moment::act(self, ctx, action),
-            Action::GotoSpot(..) | Action::Stop { .. } | Action::SetPoint(..) | Action::SetProto(..) | Action::SetSlot { .. } | Action::SetVar { .. } | Action::SetHolds { .. } | Action::KeepNote(..) => session::act(self, ctx, action),
+            Action::GotoSpot(..) | Action::Stop { .. } | Action::SetPoint(..) | Action::Waiting(..) | Action::SetProto(..) | Action::SetSlot { .. } | Action::SetVar { .. } | Action::SetHolds { .. } | Action::KeepNote(..) => session::act(self, ctx, action),
             Action::PickCall(_) | Action::Keep(_) => debug::act(self, ctx, action),
             Action::KeepEdits(mut edits) => change::keep(self, ctx, &mut edits),
             Action::Probe(_) => offers::act(self, ctx, action),
@@ -1009,7 +1014,9 @@ impl App {
             Suggestion::Select(r) => doc.jump(r, true, now),
             Suggestion::Columns(n) => self.settings.columns = n,
             Suggestion::Template { base, source } => {
-                (doc.template.source, doc.template.base, doc.template.follow) = (source, base, false);
+                doc.start_template(source);
+                (doc.template.base, doc.template.follow) = (base, false);
+                panels::types::open(ctx, panels::types::View::Template);
                 self.act(ctx, Action::Reveal(View::Types));
             }
             Suggestion::Decode { range, op, key } => {
@@ -1097,7 +1104,7 @@ impl eframe::App for App {
         let status = Rect::from_min_max(pos2(all.left(), all.bottom() - chrome::STATUS), all.max);
         let has_doc = !self.docs.is_empty();
         let rail = Rect::from_min_max(below.min, pos2(below.left() + chrome::RAIL, if has_doc { status.top() } else { below.bottom() }));
-        chrome::rail(ui, rail, |p| self.panes.is_open(p.into()), has_doc, &mut actions);
+        chrome::rail(ui, rail, |v| self.panes.is_open(v), has_doc, &mut actions);
         let room = Rect::from_min_max(rail.right_top(), pos2(all.right(), rail.bottom()));
         let (tools, controls) = (self.toolbar_height(), debug::height(&ctx, &mut self.debug));
         let (mut strip, room) = room.split_top_bottom_at_y(room.top() + tools.max(controls));
@@ -1113,7 +1120,7 @@ impl eframe::App for App {
         strip.max.y = strip.top() + controls;
         self.debug.state.by_line = source::by_line(self);
         let memory = self.docs.iter().find(|d| Some(d.id) == self.debug.memory_doc);
-        debug::strip(&mut child(ui, strip, strip, "debugger"), strip, &mut self.debug, memory, &mut actions);
+        debug::strip(&mut child(ui, strip, strip, "debugger"), strip, &mut self.debug, memory, self.docs.get(self.active), &mut actions);
         let focused = self.panes.focused().cloned();
         self.ask_for(focused.as_ref(), actions);
         self.body(ui, room);

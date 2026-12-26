@@ -9,7 +9,7 @@ use eframe::egui::Ui;
 use serde::{Deserialize, Serialize};
 
 pub(super) mod common;
-pub mod insights;
+pub mod cards;
 pub mod marks;
 pub mod search;
 pub mod stats;
@@ -26,32 +26,36 @@ pub enum Panel {
     Strings,
     Search,
     Marks,
+    /// Older settings can say that the guesses were open, which are there now.
+    #[serde(alias = "Insights")]
     Template,
     Stats,
-    Insights,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 8] = [Panel::Structure, Panel::Symbols, Panel::Strings, Panel::Search, Panel::Marks, Panel::Template, Panel::Stats, Panel::Insights];
+    pub const ALL: [Panel; 7] = [Panel::Structure, Panel::Symbols, Panel::Strings, Panel::Search, Panel::Marks, Panel::Template, Panel::Stats];
 
     pub fn label(self) -> &'static str {
-        ["Structure", "Symbols", "Strings", "Search", "Bookmarks and patches", "Types", "Statistics", "Insights"][self as usize]
+        ["Structure", "Symbols", "Strings", "Search", "Marks", "Types", "Statistics"][self as usize]
+    }
+    /// The name, with what is in there where that alone would say little.
+    pub fn about(self) -> &'static str {
+        if self == Panel::Marks { "Marks: bookmarks, notes, breakpoints, patches" } else { self.label() }
     }
     pub fn icon(self) -> &'static str {
-        [ph::TREE_STRUCTURE, ph::FUNCTION, ph::QUOTES, ph::MAGNIFYING_GLASS, ph::BOOKMARK_SIMPLE, ph::SHAPES, ph::CHART_BAR, ph::SPARKLE][self as usize]
+        [ph::TREE_STRUCTURE, ph::FUNCTION, ph::QUOTES, ph::MAGNIFYING_GLASS, ph::BOOKMARK_SIMPLE, ph::SHAPES, ph::CHART_BAR][self as usize]
     }
 }
 
 /// Fill `ui` with the panel's content, below its title.
 pub fn show(ui: &mut Ui, panel: Panel, doc: &mut Doc, look: &Look, settings: &mut Settings, actions: &mut Vec<Action>) {
     match panel {
-        Panel::Structure => structure::show(ui, doc, settings, actions),
+        Panel::Structure => structure::show(ui, doc, look, settings, actions),
         Panel::Symbols => symbols::show(ui, doc, look, settings, actions),
         Panel::Strings => strings::show(ui, doc, look, settings, actions),
         Panel::Search => search::show(ui, doc, look, settings, actions),
         Panel::Marks => marks::show(ui, doc, look, settings, actions),
         Panel::Template => types::show(ui, doc, look, settings, actions),
         Panel::Stats => stats::show(ui, doc, settings, actions),
-        Panel::Insights => insights::show(ui, doc, look, settings, actions),
     }
 }

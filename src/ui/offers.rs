@@ -1,5 +1,5 @@
 //! What is worth doing next, given what the program is doing. A handful of chips at most, shown at
-//! the top of Insights and in the palette under "At this stop".
+//! the top of the menu of the debugger's bar and in the palette under "At this stop".
 use super::{
     app::App,
     commands::{Cmd, NEEDS},

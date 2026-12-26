@@ -288,6 +288,19 @@ fn breakpoints_are_not_touched() {
     shot(&mut h, "look-waiting");
     assert_eq!((keep(&mut h), &h.state().debug.breakpoints), (kept.clone(), &before));
 
+    // Marks lists them, and there they can be changed, since nothing of the program is touched by that.
+    act(&mut h, Action::Reveal(View::Marks));
+    settle(&mut h, 40);
+    shot(&mut h, "look-marks");
+    h.get_by_label("Nothing stops a program that is only looked at.");
+    ["140001000", "140003010", "[plugin.dll+10]"].iter().for_each(|l| assert!(h.query_all_by_label(&format!("Breakpoint {l}")).count() > 0, "{l}"));
+    assert_eq!((keep(&mut h), &h.state().debug.breakpoints), (kept.clone(), &before));
+    click(&mut h, "Enable [plugin.dll+10]");
+    assert!(!h.state().debug.breakpoints[2].enabled && h.query_by_label("Condition…").is_none());
+    click(&mut h, "Enable [plugin.dll+10]");
+    assert!(sent(&mut h).is_empty() && said(&mut h).is_empty());
+    assert_eq!((keep(&mut h), &h.state().debug.breakpoints), (kept.clone(), &before));
+
     // A file that has nothing to do with this program is as it is without one.
     let at = h.state().docs.iter().position(|d| d.buffer.path.as_ref() == Some(&path)).unwrap();
     act(&mut h, Action::Activate(at));

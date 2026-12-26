@@ -1,4 +1,4 @@
-//! Describe a structure in a few lines and read the bytes through it. The Types panel's script view.
+//! Describe a structure in a few lines and read the bytes through it. A part of the Types panel.
 use super::{common::*, types};
 use crate::{
     re::template::{self, PRESETS},
@@ -14,21 +14,25 @@ use eframe::egui::{self, Id, Popup, Rect, Response, ScrollArea, Sense, Stroke, S
 
 pub fn show(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-    text_at(ui, pos2(rect.left() + PAD, rect.center().y), "Layout", medium(11.5), FAINT(), 80.0);
+    text_at(ui, pos2(rect.left() + PAD, rect.center().y), "Template", medium(11.5), FAINT(), 80.0);
     let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(PAD, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-    let presets = link(&mut right, "Start from a preset", false);
+    let presets = link(&mut right, "Start from an example", false);
     panes::zoom::steady(ui.ctx(), || Popup::menu(&presets).show(|ui| {
         ui.set_width(160.0);
         ui.spacing_mut().item_spacing.y = 0.0;
         for (name, source) in PRESETS {
             if menu_item(ui, ph::SHAPES, name, "") {
-                doc.template.source = (*source).into();
+                doc.start_template((*source).into());
             }
         }
     }));
 
+    note(ui, if doc.live.is_some() { "Reads memory from one place, field by field" } else { "Reads the whole file from one place, field by field" }, FAINT());
+    ui.add_space(4.0);
     let (line, _) = located(&doc.template.error);
-    editor(ui, panes::id(("template-source", doc.id)), &mut doc.template.source, "Template source", "", line, !doc.template.error.is_empty());
+    if editor(ui, panes::id(("template-source", doc.id)), &mut doc.template.source, "Template source", "", line, !doc.template.error.is_empty()).changed() {
+        doc.keep_template();
+    }
 
     // Evaluate only when something it depends on has changed.
     let base = if doc.template.follow { doc.view.cursor } else { doc.template.base };
@@ -64,7 +68,7 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
     let nodes = std::mem::take(&mut doc.template.nodes);
     let stale = !doc.template.error.is_empty();
     if nodes.is_empty() && !stale {
-        empty(ui, ph::SHAPES, "Nothing to show yet", "Write a field such as “u32 size;” or start from a preset.");
+        empty(ui, ph::SHAPES, "Nothing to show yet", "Write a field such as “u32 size;” or start from an example.");
     }
     if stale {
         ui.multiply_opacity(0.45);

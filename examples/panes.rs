@@ -162,7 +162,7 @@ impl Demo {
 }
 
 /// The views of the side panels, in the order of `Panel::ALL`.
-const VIEWS: [View; 8] = [View::Structure, View::Symbols, View::Strings, View::Search, View::Marks, View::Types, View::Statistics, View::Insights];
+const VIEWS: [View; 7] = [View::Structure, View::Symbols, View::Strings, View::Search, View::Marks, View::Types, View::Statistics];
 
 /// Different in each pinned pane, while that is drawn or entered.
 fn grid_id() -> Id {

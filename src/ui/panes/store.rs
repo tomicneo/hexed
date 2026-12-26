@@ -38,6 +38,9 @@ impl Arrangements {
     }
 }
 
+/// The id of the pane of guesses, which is part of Types and of Structure now.
+const INSIGHTS: u64 = 12;
+
 /// A field, if it is there and makes sense.
 fn get<T: DeserializeOwned>(m: &Map<String, Value>, name: &str) -> Option<T> {
     serde_json::from_value(m.get(name)?.clone()).ok()
@@ -58,6 +61,7 @@ fn layout(v: &Value) -> Layout {
     let Some(main) = v.get("main").and_then(node) else { return Layout::default() };
     let windows = v.get("windows").and_then(Value::as_array).into_iter().flatten().filter_map(window).collect();
     let mut l = Layout { main, windows, next: v.get("next").and_then(Value::as_u64).unwrap_or(0) };
+    without_insights(&mut l);
     l.repair();
     l
 }
@@ -66,11 +70,13 @@ fn node(v: &Value) -> Option<Node> {
     if let Some(m) = v.get("Group").and_then(Value::as_object) {
         let pane = |v: &Value| {
             let m = v.as_object()?;
+            let hold = get(m, "hold").unwrap_or_default();
+            let gone = m.get("view").and_then(Value::as_str) == Some("Insights");
             Some(Pane {
-                id: get(m, "id").unwrap_or(0),
-                view: get(m, "view")?,
+                id: if gone && hold == Hold::Follow { INSIGHTS } else { get(m, "id").unwrap_or(0) },
+                view: if gone { View::Types } else { get(m, "view")? },
                 zoom: get(m, "zoom").unwrap_or(1.0),
-                hold: get(m, "hold").unwrap_or_default(),
+                hold,
                 stay: get(m, "stay").unwrap_or_default(),
             })
         };
@@ -82,6 +88,22 @@ fn node(v: &Value) -> Option<Node> {
     let m = v.get("Split")?.as_object()?;
     let part = |v: &Value| Some(Part { size: v.get("size").and_then(Value::as_f64).unwrap_or(f64::NAN) as f32, node: node(v.get("node")?)? });
     Some(Node::Split { down: get(m, "down").unwrap_or(false), parts: m.get("parts")?.as_array()?.iter().filter_map(part).collect() })
+}
+
+/// Whoever had the guesses open sees them in Types now, which takes that place unless it can be seen already.
+fn without_insights(l: &mut Layout) {
+    let mut all: Vec<&mut Node> = std::iter::once(&mut l.main).chain(l.windows.iter_mut().map(|w| &mut w.node)).collect();
+    let mut groups: Vec<&mut Group> = all.iter_mut().flat_map(|n| n.groups_mut()).collect();
+    let types = |p: &Pane| p.view == View::Types && p.hold == Hold::Follow && p.id != INSIGHTS;
+    let seen = |of: &dyn Fn(&Pane) -> bool| groups.iter().any(|g| g.panes.iter().any(|p| of(p) && p.stay != Stay::Shut));
+    let moves = seen(&|p| p.id == INSIGHTS) && !seen(&types);
+    for g in &mut groups {
+        let front = g.panes.get(g.open).is_some_and(|p| p.id == INSIGHTS);
+        g.keep(|p| if moves { !types(p) } else { p.id != INSIGHTS });
+        if front && let Some(i) = g.panes.iter().position(|p| p.view == View::Types && p.hold == Hold::Follow && p.stay != Stay::Shut) {
+            g.open = i;
+        }
+    }
 }
 
 impl Layout {

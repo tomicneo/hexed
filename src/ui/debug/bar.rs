@@ -9,13 +9,17 @@ use crate::{
         moment::When,
         story::{self, Story},
     },
-    re::phrase::{self, Link, Tone, Word},
+    re::{
+        phrase::{self, Link, Tone, Word},
+        smart::Probe,
+    },
     ui::{
         anim,
         commands::{self, Cmd},
-        doc::Action,
+        doc::{Action, Doc},
         look::{self, Look},
         moments::{self, Moment},
+        offers,
         panels::common::capital,
         panes,
         theme::{self, *},
@@ -148,7 +152,7 @@ fn elapsed(ctx: &Context, since: f64) -> String {
 }
 
 /// Run controls and status, drawn into the space the app gives them.
-pub(super) fn bar(ui: &mut Ui, rect: Rect, look: &Look, own: &mut Controls, eyes: Option<&super::names::Eyes>, actions: &mut Vec<Action>) {
+pub(super) fn bar(ui: &mut Ui, rect: Rect, look: &Look, own: &mut Controls, eyes: Option<&super::names::Eyes>, front: Option<&Doc>, actions: &mut Vec<Action>) {
     let ctx = ui.ctx().clone();
     let Some(v) = calm(look, own.state, &ctx) else { return };
     if v.looks {
@@ -199,7 +203,7 @@ pub(super) fn bar(ui: &mut Ui, rect: Rect, look: &Look, own: &mut Controls, eyes
         }
     }
     let more = tool(ui, slot(0.0), ph::DOTS_THREE, "More", None, Ok(()), DIM());
-    more_menu(&more, own, &v, exception.map(|e| e.0), story, look.learn.on, attached, when, actions);
+    more_menu(&more, own, &v, exception.map(|e| e.0), look, front, story, attached, when, actions);
     let left = x + 10.0;
 
     // ---- From the right: the panel's switch, then what can be done about the stop ----
@@ -535,7 +539,7 @@ fn text_button(ui: &mut Ui, right: f32, y: f32, label: &str, name: &str, tip: &s
 }
 
 #[expect(clippy::too_many_arguments)]
-fn more_menu(resp: &Response, own: &mut Controls, v: &View, exception: Option<u32>, story: Option<&Story>, learns: bool, attached: bool, when: When, actions: &mut Vec<Action>) {
+fn more_menu(resp: &Response, own: &mut Controls, v: &View, exception: Option<u32>, look: &Look, front: Option<&Doc>, story: Option<&Story>, attached: bool, when: When, actions: &mut Vec<Action>) {
     let menu = || Popup::menu(resp).show(|ui| {
         ui.set_width(270.0);
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -544,6 +548,15 @@ fn more_menu(resp: &Response, own: &mut Controls, v: &View, exception: Option<u3
             && item(ui, ph::ARROW_BEND_UP_LEFT, "Where the bad value came from", "", None)
         {
             actions.push(Action::WhereFrom(want));
+        }
+        let learns = look.learn.on;
+        let more = front.map(|d| offers::now(&look.on(d), look.story)).unwrap_or_default();
+        let mut more = more.into_iter().filter(|c| !matches!(c.act, Action::WhereFrom(_)) && !(learns && matches!(c.act, Action::Probe(Probe::Learn)))).peekable();
+        let some = more.peek().is_some();
+        for c in more {
+            if item(ui, ph::LIGHTBULB, &c.label, "", None) {
+                actions.push(c.act);
+            }
         }
         if let Some(code) = exception {
             if item(ui, ph::ARROW_FAT_LINE_RIGHT, "Pass the exception to the program", "", None) {
@@ -554,6 +567,8 @@ fn more_menu(resp: &Response, own: &mut Controls, v: &View, exception: Option<u3
                 Some(id) if item(ui, ph::BELL, "Stop for this again", "", None) => actions.push(Action::Debug(Command::RemoveBreakpoint(id))),
                 _ => {}
             }
+        }
+        if some || exception.is_some() {
             gap(ui);
         }
         let all = commands::all();

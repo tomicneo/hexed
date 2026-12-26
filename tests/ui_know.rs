@@ -1,4 +1,4 @@
-//! The Symbols and Insights panels. Behaviour, plus PNGs in `shots/know-*.png`.
+//! The Symbols panel, and what stands out in Types and Structure. Behaviour, plus PNGs in `shots/know-*.png`.
 //!
 //! The other surfaces that show names and types are in `ui_dock.rs`, `ui_panels.rs` and `ui.rs`.
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -174,7 +174,7 @@ fn cards(at: u64) -> Vec<Insight> {
 fn panels_at_every_width() {
     use Panel::*;
     for width in [240.0, 330.0, 480.0] {
-        let mut h = sheet(Doc::new(1, own(), 0.0), &[Some(Structure), Some(Symbols), Some(Template), Some(Insights)], width, 760.0);
+        let mut h = sheet(Doc::new(1, own(), 0.0), &[Some(Structure), Some(Symbols), Some(Template)], width, 760.0);
         let nt = furnish(&mut h.state_mut().doc);
         h.state_mut().doc.view.cursor = nt + 6;
         h.state_mut().doc.insights = cards(nt);
@@ -189,18 +189,37 @@ fn panels_at_every_width() {
 }
 
 #[test]
-fn insights_hold_one_ranked_list() {
-    let mut h = sheet(Doc::new(1, own(), 0.0), &[Some(Panel::Insights), Some(Panel::Template)], 300.0, 760.0);
+fn what_stands_out_is_said_beside_the_types() {
+    let mut h = sheet(Doc::new(1, own(), 0.0), &[Some(Panel::Template)], 300.0, 760.0);
     let nt = furnish(&mut h.state_mut().doc);
     let at = nt + 0x200;
     let d = &mut h.state_mut().doc;
     d.view.cursor = at;
     d.insights = cards(at);
+    let twin = Insight { id: "text", title: "UNICODE_STRING for a path".into(), detail: String::new(), range: Some(at..at + 16), confidence: 0.8, action: None };
+    d.insights.push(twin);
     d.guesses = vec![mark(at, 16, named("UNICODE_STRING"), "", Origin::Guess, 0.82, "even length, 2 bytes less than the maximum")];
     steps(&mut h, 60);
     shot(&mut h, "insights");
     let y = |l: &str| h.get_by_label(l).rect().top();
-    assert!(y("24-byte records. Very likely") < y("UNICODE_STRING. Likely") && y("UNICODE_STRING. Likely") < y("Unix time. Possible"));
+    // The types first, then the rest by how sure it is, and what is about the same type is said once.
+    assert!(y("Keep UNICODE_STRING. Likely") < y("24-byte records. Very likely") && y("24-byte records. Very likely") < y("Unix time. Possible"));
+    assert!(h.query_by_label("UNICODE_STRING for a path. Likely").is_none());
+    let fields = |h: &Harness<'static, Sheet>| h.get_by_label("Buffer").rect();
+    let below = fields(&h);
+    assert!(below.top() > y("Unix time. Possible"));
+    // The fields keep their room where there is little, and the cards are a click away.
+    h.set_size(vec2(301.0, 330.0));
+    steps(&mut h, 60);
+    shot(&mut h, "insights-low");
+    assert!(h.query_by_label("24-byte records. Very likely").is_none() && fields(&h).bottom() < 330.0);
+    h.get_by_label("Show 2 more").click();
+    steps(&mut h, 60);
+    shot(&mut h, "insights-low-all");
+    h.get_by_label("24-byte records. Very likely");
+    h.get_by_label("Show fewer").click();
+    steps(&mut h, 60);
+    assert!(h.query_by_label("24-byte records. Very likely").is_none());
 }
 
 #[test]
@@ -236,7 +255,7 @@ fn the_whole_window() {
 #[test]
 fn everything_comes_to_rest() {
     let (mut h, nt) = exe(Panel::Template);
-    for panel in [Panel::Template, Panel::Symbols, Panel::Structure, Panel::Insights] {
+    for panel in [Panel::Template, Panel::Symbols, Panel::Structure] {
         bring(&mut h, panel);
         for at in [nt + 6, nt + 0x300] {
             go(&mut h, at..at + 1);
@@ -605,7 +624,7 @@ fn a_name_belongs_to_the_round_it_was_typed_for() {
 #[test]
 fn what_a_function_takes_can_be_kept() {
     let game = dll::Dll { base: dll::LIKES, ..dll::Dll::new("game.exe", 1, 0) };
-    let mut h = app(Panel::Insights, Buffer::from_vec(game.file.clone()));
+    let mut h = app(Panel::Template, Buffer::from_vec(game.file.clone()));
     settle(&mut h, 60);
     let call = |seq| {
         let kinds = [Kinds::of(Kinds::TEXT), Kinds::UNKNOWN, Kinds::of(Kinds::HANDLE), Kinds::UNKNOWN, Kinds::UNKNOWN, Kinds::UNKNOWN];
@@ -672,7 +691,7 @@ fn enter_follows_where_a_call_went() {
 
 #[test]
 fn offers_fit_the_moment() {
-    let (mut h, _) = exe(Panel::Insights);
+    let (mut h, _) = exe(Panel::Template);
     settle(&mut h, 60);
     let f = functions(&h, 6);
     let offered = |h: &H| {
@@ -685,6 +704,7 @@ fn offers_fit_the_moment() {
     assert!(offered(&h).is_empty(), "it does not stand still");
     runs(&mut h, Status::Stopped(Reason::Pause), f[0]);
     assert!(probe(&offered(&h), Probe::Learn));
+    click(&mut h, "More");
     shot(&mut h, "offers");
     click(&mut h, "Learn what runs from here");
     assert!(h.state().debug.learn.on);
@@ -700,7 +720,7 @@ fn offers_fit_the_moment() {
 
 #[test]
 fn probes_are_carried_out() {
-    let (mut h, _) = exe(Panel::Insights);
+    let (mut h, _) = exe(Panel::Template);
     settle(&mut h, 60);
     let f = functions(&h, 6);
     let act = |h: &mut H, p: Probe| {
@@ -745,7 +765,7 @@ fn probes_are_carried_out() {
 /// A chip that stayed would set the same breakpoint again with every click.
 #[test]
 fn an_offer_that_was_taken_is_gone() {
-    let (mut h, _) = exe(Panel::Insights);
+    let (mut h, _) = exe(Panel::Template);
     settle(&mut h, 60);
     let image = doc(&h).image.clone().unwrap();
     let text = image.sections.iter().find(|s| s.exec).unwrap().clone();
@@ -755,6 +775,7 @@ fn an_offer_that_was_taken_is_gone() {
     runs(&mut h, Status::Stopped(Reason::Breakpoint(1)), va);
     sent(&mut h);
     let label = "Log what memcmp compares here";
+    click(&mut h, "More");
     click(&mut h, label);
     let [Command::AddBreakpoint(b)] = &sent(&mut h)[..] else { panic!() };
     // The engine has it now.
@@ -763,7 +784,9 @@ fn an_offer_that_was_taken_is_gone() {
     (v.revision, v.breakpoints) = (2, vec![dbg::Armed { id: 1, spec: b.clone(), address: None, hits: 0, error: String::new() }]);
     s.view = Arc::new(v);
     settle(&mut h, 10);
-    assert!(h.query_by_label(label).is_none());
+    click(&mut h, "More");
+    assert!(h.query_by_label("Run to cursor").is_some() && h.query_by_label(label).is_none());
+    press(&mut h, Key::Escape);
     let ctx = h.ctx.clone();
     h.state_mut().act(&ctx, Action::Probe(Probe::LogBoth(va)));
     // The one it has may learn which line of the source it is on.
@@ -778,7 +801,7 @@ fn an_offer_that_was_taken_is_gone() {
 
 #[test]
 fn an_insight_says_what_running_it_would_tell() {
-    let (mut h, _) = exe(Panel::Insights);
+    let (mut h, _) = exe(Panel::Template);
     settle(&mut h, 60);
     let image = doc(&h).image.clone().unwrap();
     let text = image.sections.iter().find(|s| s.exec).unwrap().clone();
@@ -816,7 +839,7 @@ fn running_past_a_loop_leaves_what_it_decrypts_alone() {
         assert_eq!(r.read::<6>(v.ip().unwrap()), [0xB8, 42, 0, 0, 0, 0xC3]);
         assert_eq!(r.finish(), 42);
     };
-    let mut h = app(Panel::Insights, Buffer::open(&f.path).unwrap());
+    let mut h = app(Panel::Template, Buffer::open(&f.path).unwrap());
     settle(&mut h, 60);
     let at = doc(&h).image.as_ref().map(|i| i.va_to_offset(i.base + f.exports["stub"]).unwrap()).unwrap();
     go(&mut h, at + 12..at + 13);
@@ -849,7 +872,7 @@ fn what_was_seen_comes_to_rest() {
     runs(&mut h, Status::Stopped(Reason::Pause), f[0]);
     run(&mut h, Cmd::Learn);
     round(&mut h, 0, "First round", &f, &f[..3], true);
-    for panel in [Panel::Symbols, Panel::Strings, Panel::Insights] {
+    for panel in [Panel::Symbols, Panel::Strings, Panel::Template, Panel::Structure] {
         bring(&mut h, panel);
         settle(&mut h, 200);
         for _ in 0..20 {

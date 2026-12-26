@@ -58,6 +58,8 @@ pub struct Project {
     pub roots: super::source::Roots,
     /// Objects that are open among the classes, in the order of their tabs.
     pub objects: Vec<Object>,
+    /// The template that reads the whole file, once the user wrote one. Empty while it is one of the examples.
+    pub template: String,
 }
 
 /// Something in memory that is one of a class.

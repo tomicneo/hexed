@@ -38,8 +38,8 @@ pub enum View {
     Marks,
     Types,
     Statistics,
-    Insights,
-    Registers,
+    /// The number before it belonged to a view that is gone. See `store::without_insights`.
+    Registers = 12,
     Stack,
     Calls,
     Breakpoints,
@@ -68,7 +68,7 @@ pub enum Kind {
 }
 
 impl View {
-    pub const ALL: [View; 25] = {
+    pub const ALL: [View; 24] = {
         use View::*;
         [
             Bytes,
@@ -82,7 +82,6 @@ impl View {
             Marks,
             Types,
             Statistics,
-            Insights,
             Registers,
             Stack,
             Calls,
@@ -115,7 +114,7 @@ impl View {
 }
 
 /// The views of the side panels, in the order of the rail.
-pub const SIDE: [View; 8] = [View::Structure, View::Symbols, View::Strings, View::Search, View::Marks, View::Types, View::Statistics, View::Insights];
+pub const SIDE: [View; 7] = [View::Structure, View::Symbols, View::Strings, View::Search, View::Marks, View::Types, View::Statistics];
 
 impl From<Panel> for View {
     fn from(p: Panel) -> View {

@@ -1839,8 +1839,8 @@ fn view(name: &str) -> Option<Pane> {
         "symbols" => Pane::Symbols,
         "strings" => Pane::Strings,
         "search" => Pane::Search,
-        "types" => Pane::Types,
-        "insights" => Pane::Insights,
+        // The other word is from before those were one.
+        "types" | "insights" => Pane::Types,
         "registers" => Pane::Registers,
         "stack" => Pane::Stack,
         "calls" => Pane::Calls,

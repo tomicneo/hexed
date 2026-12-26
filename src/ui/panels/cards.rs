@@ -1,5 +1,5 @@
-//! What the bytes probably are: at the cursor, across the file, and hidden inside it.
-use super::{common::*, types};
+//! What stands out, said in cards: about the cursor for Types, and about the whole file for Structure.
+use super::common::*;
 use crate::{
     core::jobs::Job,
     re::{
@@ -8,15 +8,11 @@ use crate::{
         image::Arch,
         scan,
         smart::{Insight, Probe, Suggestion},
-        types::{Origin, Type, read},
+        types::{Mark, Origin, read},
     },
     ui::{
         anim,
-        panes::View,
         doc::{Action, Doc},
-        look::Look,
-        offers,
-        settings::Settings,
         panes,
         theme::{self, *},
         widgets::*,
@@ -24,13 +20,17 @@ use crate::{
 };
 use eframe::egui::{
     self, Align2, Id, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2,
-    text::{LayoutJob, TextWrapping},
+    text::{Galley, LayoutJob, TextWrapping},
     vec2,
 };
 use std::{ops::Range, sync::Arc};
 
-/// Cards shown before the rest are offered behind a link.
+/// Cards shown before the rest are offered behind a link: where nothing else has something to say, and above
+/// the fields of a type.
 const FEW: usize = 4;
+const BESIDE: usize = 2;
+/// The height of the link to the others.
+const MORE: f32 = 22.0;
 /// How long the cursor must rest before the set of cards may change.
 const REST: f64 = 0.09;
 
@@ -121,57 +121,22 @@ fn prototype(s: &Sig) -> String {
     format!("{}{name}({})", ty(&s.ret), if params.is_empty() { "void".into() } else { params.join(", ") })
 }
 
-/// Everything there is to say about the cursor, best first: what is known, then
-/// guesses about types and other observations by how sure they are.
+/// Whether a text has a name in it as a word of its own, not as `int` is in `pointer`.
+fn names(text: &str, name: &str) -> bool {
+    let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    text.match_indices(name).any(|(i, n)| !part(text[..i].chars().next_back()) && !part(text[i + n.len()..].chars().next()))
+}
+
+/// What there is to say about the cursor or the selection beside the types: what a function was called with,
+/// then what stands out, by how sure that is.
 fn gather(doc: &Doc) -> Vec<Card> {
-    let at = doc.view.cursor;
-    let mut out: Vec<Card> = doc.insights.iter().map(|c| Card::insight(doc, c)).collect();
-    let around = doc.know.marks.at(at);
-    let sure = around.last().filter(|m| m.origin > Origin::Guess);
-    if sure.is_none() {
-        for m in types::guesses(doc) {
-            let name = read::name(&m.ty);
-            // The same observation may have been made about the bytes and about the type.
-            let short = name.to_lowercase();
-            let twin = out.iter().position(|c| c.range.as_ref() == Some(&m.range) && c.title.to_lowercase().contains(&short));
-            if let Some(i) = twin {
-                out.remove(i);
-            }
-            let detail = if m.why.is_empty() { read::value(&doc.env(), &m.ty, m.range.start) } else { capital(&m.why) };
-            out.push(Card {
-                key: format!("type {name}"),
-                title: name,
-                detail,
-                range: Some(m.range.clone()),
-                confidence: Some(m.confidence),
-                buttons: vec![("Keep".into(), types::keep(&m), true), ("Not this".into(), Action::ClearType(m.range.start), false)],
-            });
-        }
-    }
+    let known = doc.know.marks.at(doc.view.cursor);
+    let around: Vec<&Mark> = known.iter().copied().chain(&doc.guesses).collect();
+    // What was noticed about the type of these very bytes is said where that type is.
+    let twin = |c: &Insight| around.iter().any(|m| c.range.as_ref() == Some(&m.range) && names(&c.title.to_lowercase(), &read::name(&m.ty).to_lowercase()));
+    let mut out: Vec<Card> = doc.insights.iter().filter(|c| !twin(c)).map(|c| Card::insight(doc, c)).collect();
     out.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
-    if let Some(m) = sure {
-        let ty = read::name(&m.ty);
-        // The number of a byte in a text or a table of plain values says nothing about it.
-        let place = read::place(&doc.know.types, &m.ty, m.range.start, at).filter(|p| p.path.contains('.') || !p.path.is_empty() && !p.path.starts_with('['));
-        let title = place.as_ref().map_or_else(|| types::title(m), |p| p.path.clone());
-        let value = place.as_ref().map_or_else(|| read::value(&doc.env(), &m.ty, m.range.start), |p| read::value_in(&doc.env(), p));
-        let detail = match (title == ty, value.is_empty()) {
-            (true, _) => value,
-            (false, true) => format!("In {ty}"),
-            (false, false) => format!("In {ty}: {value}"),
-        };
-        let mut element = &m.ty;
-        while let Type::Array(of, _) = element {
-            element = of;
-        }
-        let fields = matches!(element, Type::Named(_)).then(|| ("Show all fields".into(), Action::Reveal(View::Types), false));
-        // Bytes known only to be bytes are worth a card if there is nothing better to say.
-        if title != ty || !ty.starts_with("hex8[") || out.is_empty() {
-            out.insert(0, Card { key: "known".into(), title, detail, range: Some(place.map_or(m.range.clone(), |p| p.range)), confidence: None, buttons: fields.into_iter().collect() });
-        }
-    }
-    out.extend(seen_sig(doc));
-    out
+    seen_sig(doc).into_iter().chain(out).collect()
 }
 
 #[derive(Clone, Default)]
@@ -182,55 +147,10 @@ struct Shown {
     all: bool,
 }
 
-pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, _settings: &mut Settings, actions: &mut Vec<Action>) {
-    if doc.is_empty() {
-        empty(ui, ph::SPARKLE, "No bytes to read", "This file is empty.");
-        return;
-    }
-    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let mut chips = offers::now(&look.on(doc), look.story);
-        chips.retain(|c| !(look.learn.on && matches!(c.act, Action::Probe(Probe::Learn))));
-        if !chips.is_empty() {
-            heading(ui, "At this stop", |_| {});
-            // One below the other: they are sentences, and the panel is narrow.
-            for c in chips {
-                ui.add_space(3.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(PAD);
-                    if chip(ui, &c.label, false, "").clicked() {
-                        actions.push(c.act);
-                    }
-                });
-            }
-            ui.add_space(4.0);
-        }
-        live(ui, doc, actions);
-        let model = doc.model.clone();
-        heading(ui, "Whole file", |_| {});
-        match &model {
-            None => note(ui, "Surveying the file…", FAINT()),
-            Some(m) if m.insights.is_empty() => note(ui, "Nothing unusual stands out.", FAINT()),
-            Some(m) => {
-                for (i, c) in m.insights.iter().enumerate() {
-                    card(ui, &Card::insight(doc, c), panes::id(("file-card", doc.id, i)), doc, actions);
-                }
-            }
-        }
-        embedded(ui, doc, actions);
-        if let Some(m) = model.filter(|m| !m.regions.is_empty()) {
-            heading(ui, "Regions", |ui| {
-                text_right(ui, ui.max_rect().right_center(), &commas(m.regions.len() as u64), theme::ui(11.0), FAINT());
-            });
-            regions(ui, &m.regions, &mut doc.view, actions);
-        }
-        ui.add_space(16.0);
-    });
-}
-
-fn live(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
-    let key = panes::id(("live-insights", doc.id));
+/// The cards about the cursor. `keep` is the room that what comes below them needs, or nothing where they can
+/// have all of it. Returns whether there are any.
+pub fn noticed(ui: &mut Ui, doc: &mut Doc, keep: Option<f32>, actions: &mut Vec<Action>) -> bool {
+    let key = panes::id(("noticed", doc.id));
     let now = ui.input(|i| i.time);
     let mut s: Shown = ui.data(|d| d.get_temp(key)).unwrap_or_default();
     if s.cursor != doc.view.cursor {
@@ -249,39 +169,67 @@ fn live(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
         ui.ctx().request_repaint_after_secs(REST as f32);
     }
 
-    let selected = doc.view.anchor.is_some();
-    heading(ui, if selected { "In this selection" } else { "At the cursor" }, |_| {});
+    let cards = s.cards.clone();
+    let width = ui.available_width();
+    let room = keep.map_or(f32::INFINITY, |k| ui.available_height() - k);
+    let some = match keep {
+        None => cards.len().min(FEW),
+        // Whole ones only, and with room for the link to the others.
+        Some(_) => {
+            let mut left = room - MORE;
+            cards.iter().take(BESIDE).take_while(|c| { left -= Laid::new(ui, c, width).height; left >= 0.0 }).count()
+        }
+    };
+    let n = if s.all { cards.len() } else { some };
     // Measure the content, then let the space it takes glide to that height.
     let top = ui.cursor().min;
-    let width = ui.available_width();
-    let height = anim::smooth(ui.ctx(), key.with("height"), ui.data(|d| d.get_temp::<f32>(key.with("natural"))).unwrap_or(24.0), 22.0);
+    let natural = ui.data(|d| d.get_temp::<f32>(key.with("natural"))).unwrap_or(0.0);
+    let height = anim::smooth(ui.ctx(), key.with("height"), natural, 22.0);
     let area = Rect::from_min_size(top, vec2(width, height));
-    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("live").max_rect(Rect::from_min_size(top, vec2(width, f32::INFINITY))));
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("noticed").max_rect(Rect::from_min_size(top, vec2(width, f32::INFINITY))));
     child.shrink_clip_rect(area.expand2(vec2(4.0, 0.0)));
-    if s.cards.is_empty() {
-        note(&mut child, "Nothing stands out here.", FAINT());
+    let mut turned = false;
+    child.spacing_mut().item_spacing.y = 0.0;
+    let mut all = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for c in &cards[..n] {
+            card(ui, c, key.with(&c.key), doc, actions);
+        }
+    };
+    if s.all && keep.is_some() {
+        // All of them can take some of the room of what is below, but never all of it.
+        let most = room.max(ui.available_height() * 0.5) - MORE;
+        ScrollArea::vertical().id_salt("noticed-all").max_height(most).auto_shrink([false, true]).show(&mut child, all);
+    } else {
+        all(&mut child);
     }
-    let cards = s.cards.clone();
-    let n = if s.all { cards.len() } else { cards.len().min(FEW) };
-    for c in &cards[..n] {
-        card(&mut child, c, key.with(&c.key), doc, actions);
-    }
-    if cards.len() > FEW {
+    // Below what scrolls, where the way back is always at hand.
+    if cards.len() > some {
         child.horizontal(|ui| {
             ui.add_space(PAD);
-            let label = if s.all { "Show fewer".into() } else { format!("Show {} more", cards.len() - FEW) };
-            if link(ui, &label, false).clicked() {
-                s.all = !s.all;
-            }
+            ui.set_height(MORE);
+            let label = if s.all { "Show fewer".into() } else { format!("Show {} more", cards.len() - n) };
+            turned = link(ui, &label, false).clicked();
         });
     }
-    let natural = child.min_rect().height();
-    if (natural - ui.data(|d| d.get_temp::<f32>(key.with("natural"))).unwrap_or(0.0)).abs() > 0.5 {
-        ui.data_mut(|d| d.insert_temp(key.with("natural"), natural));
+    let wanted = if cards.is_empty() { 0.0 } else { child.min_rect().height() };
+    if (wanted - natural).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(key.with("natural"), wanted));
         ui.ctx().request_repaint();
     }
     ui.allocate_rect(area, Sense::hover());
+    s.all ^= turned;
     ui.data_mut(|d| d.insert_temp(key, s));
+    !cards.is_empty()
+}
+
+/// What stands out in the whole file, if anything does.
+pub fn findings(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
+    let Some(m) = doc.model.clone().filter(|m| !m.insights.is_empty()) else { return };
+    heading(ui, "Findings", |_| {});
+    for (i, c) in m.insights.iter().enumerate() {
+        card(ui, &Card::insight(doc, c), panes::id(("file-card", doc.id, i)), doc, actions);
+    }
 }
 
 /// A confidence in words, and as bars out of three.
@@ -304,15 +252,30 @@ pub fn bars(p: &egui::Painter, at: egui::Pos2, lit: usize) {
     }
 }
 
+/// The texts of a card at some width, and how high it is with them.
+struct Laid {
+    title: Arc<Galley>,
+    detail: Arc<Galley>,
+    height: f32,
+}
+
+impl Laid {
+    fn new(ui: &Ui, c: &Card, width: f32) -> Self {
+        let width = width - 2.0 * PAD;
+        let title = galley(ui, &c.title, medium(12.5), TEXT(), width - 34.0);
+        let mut job = LayoutJob::simple(c.detail.clone(), theme::ui(12.0), DIM(), width);
+        job.wrap = TextWrapping { max_width: width, max_rows: 3, ..Default::default() };
+        let detail = ui.painter().layout_job(job);
+        let links = if c.buttons.is_empty() { 0.0 } else { 24.0 };
+        let body = if c.detail.is_empty() { 0.0 } else { detail.size().y + 2.0 };
+        let height = 8.0 + title.size().y + body + links + 8.0;
+        Self { title, detail, height }
+    }
+}
+
 fn card(ui: &mut Ui, c: &Card, id: Id, doc: &mut Doc, actions: &mut Vec<Action>) {
-    let width = ui.available_width() - 2.0 * PAD;
-    let title = galley(ui, &c.title, medium(12.5), TEXT(), width - 34.0);
-    let mut job = LayoutJob::simple(c.detail.clone(), theme::ui(12.0), DIM(), width);
-    job.wrap = TextWrapping { max_width: width, max_rows: 3, ..Default::default() };
-    let detail = ui.painter().layout_job(job);
-    let action_height = if c.buttons.is_empty() { 0.0 } else { 24.0 };
-    let body = if c.detail.is_empty() { 0.0 } else { detail.size().y + 2.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0 + title.size().y + body + action_height + 8.0), Sense::click());
+    let Laid { title, detail, height } = Laid::new(ui, c, ui.available_width());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let (word, lit) = c.confidence.map_or(("Known", 0), sureness);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{}. {word}", c.title)));
 
@@ -358,7 +321,8 @@ fn card(ui: &mut Ui, c: &Card, id: Id, doc: &mut Doc, actions: &mut Vec<Action>)
     }
 }
 
-fn embedded(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
+/// Files inside this one and tables of ciphers, once somebody asks for them.
+pub fn embedded(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
     let running = doc.scan_job.as_ref().map(|j| j.token.progress());
     let has = doc.findings.is_some();
     let mut start = false;
@@ -372,16 +336,18 @@ fn embedded(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
     }
     match &doc.findings {
         None if running.is_none() => {
-            note(ui, "Look for files inside this one, and tables used by AES, SHA, CRC32 and others.", FAINT());
+            let inside = if doc.live.is_some() { "in the memory of the program" } else { "inside this one" };
+            note(ui, &format!("Look for files {inside}, and tables used by AES, SHA, CRC32 and others."), FAINT());
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.add_space(PAD);
-                start |= button(ui, "Scan file", Tone::Quiet).clicked();
+                start |= button(ui, if doc.live.is_some() { "Scan memory" } else { "Scan file" }, Tone::Quiet).clicked();
             });
         }
         None => note(ui, "Scanning…", FAINT()),
         Some(f) if f.is_empty() => note(ui, "No embedded files or known constants found.", FAINT()),
         Some(f) => {
+            let places: Vec<u64> = f.iter().map(|x| doc.va(x.offset).filter(|_| doc.live.is_some()).unwrap_or(x.offset)).collect();
             let view = &mut doc.view;
             inline_rows(ui, "findings", 26.0, f.len(), |ui, i| {
                 let x = &f[i];
@@ -389,7 +355,7 @@ fn embedded(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
                 let (rect, resp) = named_row(ui, 26.0, r.contains(&view.cursor), x.name);
                 let y = rect.center().y;
                 ui.painter().text(pos2(rect.left() + PAD, y), Align2::LEFT_CENTER, if x.crypto { ph::KEY } else { ph::FILE }, icon(14.0), FAINT());
-                let edge = text_right(ui, pos2(rect.right() - PAD, y), &format!("{:X}", x.offset), mono(11.0), DIM());
+                let edge = text_right(ui, pos2(rect.right() - PAD, y), &format!("{:X}", places[i]), mono(11.0), DIM());
                 text_at(ui, pos2(rect.left() + PAD + 22.0, y), x.name, theme::ui(12.5), TEXT(), edge - rect.left() - PAD - 30.0);
                 span(&resp, r.clone(), view);
                 if resp.clicked() {

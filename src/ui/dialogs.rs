@@ -762,7 +762,7 @@ fn shortcuts(ui: &mut Ui) -> Outcome {
     for (g, title) in GROUPS.iter().enumerate() {
         let panels = |d: &&Def| matches!(d.cmd, Cmd::Show(_));
         let mut rows: Vec<(String, String)> = defs.iter().filter(|d| d.shortcut().is_some() && group(d.cmd) == g && !panels(d)).map(|d| (plain(&d.name), d.keys())).collect();
-        // Eight near-identical rows say less than one.
+        // That many near-identical rows say less than one.
         let many: Vec<&Def> = defs.iter().filter(|d| group(d.cmd) == g && panels(d)).collect();
         if let (Some(a), Some(b)) = (many.first(), many.last()) {
             if q.is_empty() {

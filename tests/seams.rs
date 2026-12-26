@@ -6,7 +6,7 @@ use hexed::{
     re::know::{Object, Project},
     ui::{
         debug::{Origin, StandIn},
-        panes::{Arrangements, Hold, Layout, Node, Preset, Side, Stay, Target, What},
+        panes::{Arrangements, before::Before, Hold, Layout, Node, Preset, Side, Stay, Target, What},
         source, trail,
     },
 };
@@ -51,10 +51,15 @@ fn without_column(n: &mut Node, v: View) {
     }
 }
 
+/// The pane of guesses as it was saved, which is part of Types and Structure now.
+const INSIGHTS: &str = r#",{"id":12,"view":"Insights","zoom":1.0,"hold":"Follow","stay":"Shut"}"#;
+
 #[test]
 fn old_arrangements_load_unchanged() {
     let old = SAVED.replace('\n', "");
     let mut a = Arrangements::load(&old);
+    assert_eq!(old.matches(INSIGHTS).count(), 4, "one in each");
+    let old = old.replace(INSIGHTS, "");
     let again = a.save();
     assert_eq!(Arrangements::load(&again), a);
     for l in [Some(&mut a.normal), a.debugging.as_mut()].into_iter().flatten().chain(a.named.iter_mut().map(|n| &mut n.1)) {
@@ -62,6 +67,56 @@ fn old_arrangements_load_unchanged() {
         without_text(l);
     }
     assert_eq!(a.save(), old);
+}
+
+/// Whoever had the guesses open has Types in their place, and everything else stays as it was.
+#[test]
+fn open_guesses_come_back_as_types() {
+    let shown = |l: &Layout, v: View| l.follower(v).map(|p| p.stay);
+    let group = |l: &Layout, v: View| l.find(v.id()).map(|(w, g)| (w, g.id, g.panes[g.open].view));
+    let load = |text: &str| Arrangements::load(text).normal;
+    let old = SAVED.replace('\n', "");
+    let first = |from: &str, to: &str| old.replacen(from, to, 1);
+    let was = load(&old);
+
+    // Open and in front at the left, with Types closed beside it.
+    let open = r#",{"id":12,"view":"Insights","zoom":1.3,"hold":"Follow","stay":"Here"}],"open":7"#;
+    let text = first(&format!("{INSIGHTS}],\"open\":0"), open);
+    assert_ne!(text, old);
+    let l = load(&text);
+    assert_eq!(shown(&l, View::Types), Some(Stay::Here));
+    assert_eq!(group(&l, View::Types), Some((0, 1000, View::Types)), "in its place and in front");
+    assert_eq!(l.pane(View::Types.id()).unwrap().zoom, 1.3);
+    assert_eq!(l.groups().flat_map(|g| &g.1.panes).filter(|p| p.view == View::Types).count(), 1);
+    for v in View::ALL.into_iter().filter(|v| *v != View::Types) {
+        assert_eq!(l.follower(v), was.follower(v), "{v:?}");
+    }
+
+    // Both open: Types stays where it is, and comes to the front where the other one was.
+    let both = text.replacen(r#""view":"Types","zoom":1.0,"hold":"Follow","stay":"Shut""#, r#""view":"Types","zoom":1.0,"hold":"Follow","stay":"Here""#, 1);
+    let l = load(&both);
+    assert_eq!((shown(&l, View::Types), group(&l, View::Types)), (Some(Stay::Here), Some((0, 1000, View::Types))));
+    assert_eq!(l.pane(View::Types.id()).unwrap().zoom, 1.0);
+
+    // In a window of its own.
+    let there = r#"{"id":1020,"node":{"Group":{"id":1021,"panes":[{"id":12,"view":"Insights","zoom":1.0,"hold":"Follow","stay":"Here"}],"open":0,"hides":false}},"at":null,"size":{"x":500.0,"y":400.0},"maximised":false,"on_top":true}"#;
+    let main = old.replacen(INSIGHTS, "", 1);
+    let out = main.replacen(r#""windows":[]"#, &format!("\"windows\":[{there}]"), 1);
+    assert_ne!(out, main);
+    let l = load(&out);
+    assert_eq!((shown(&l, View::Types), l.windows.len(), l.windows[0].on_top), (Some(Stay::Here), 1, true));
+    assert_eq!(l.windows[0].node.groups()[0].panes[0].view, View::Types);
+
+    // Pinned to a file, it goes on being pinned to it.
+    let pinned = r#",{"id":1009,"view":"Insights","zoom":1.0,"hold":{"File":{"path":"C:/samples/crackme.exe"}},"stay":"Here"}"#;
+    let l = load(&first(INSIGHTS, pinned));
+    assert_eq!(l.pane(1009).map(|p| (p.view, p.stay)), Some((View::Types, Stay::Here)));
+    assert_eq!(shown(&l, View::Types), Some(Stay::Shut));
+
+    // Settings from before there were panes at all.
+    let before: Before = serde_json::from_str(r#"{"panel":"Insights"}"#).unwrap();
+    let l = Arrangements::from(before).normal;
+    assert_eq!((shown(&l, View::Types), shown(&l, View::Structure)), (Some(Stay::Here), Some(Stay::Shut)));
 }
 
 /// What the ready-made ones were, they still are, except for the place that is shut.

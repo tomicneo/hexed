@@ -244,6 +244,8 @@ impl Def {
             AddNote => &["comment"],
             Rename => &["label"],
             Goto => &["jump to"],
+            Show(Panel::Marks) => &["bookmarks and patches", "show bookmarks and patches", "comments"],
+            Show(Panel::Template) => &["insights", "show insights", "guesses", "template", "script", "layout", "preset", "pattern"],
             Graph => &["flow chart", "control flow", "blocks", "boxes", "ida"],
             Xrefs => &["xrefs", "cross references"],
             Assistant => &["go to the assistant", "ask", "ai", "chat", "claude", "gpt", "llm"],
@@ -524,8 +526,8 @@ pub fn all() -> Vec<Def> {
     add(NextDiff, "Next difference", ph::CARET_DOUBLE_DOWN, Some((NONE, Key::F8)));
     add(PrevDiff, "Previous difference", ph::CARET_DOUBLE_UP, Some((SHIFT, Key::F8)));
     for (i, p) in Panel::ALL.into_iter().enumerate() {
-        let key = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8][i];
-        add(Show(p), &format!("Show {}", p.label().to_lowercase()), p.icon(), Some((CTRL, key)));
+        let key = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7][i];
+        add(Show(p), &format!("Show {}", p.about().to_lowercase()), p.icon(), Some((CTRL, key)));
     }
     add(ToggleLeft, "Toggle side panel", ph::SIDEBAR_SIMPLE, Some((CTRL, Key::B)));
     add(ToggleRight, "Toggle inspector and code", ph::SQUARE_SPLIT_HORIZONTAL, Some((CTRL, Key::I)));
@@ -581,6 +583,7 @@ mod tests {
         for (old, cmd) in [
             ("interpret as type", Cmd::InterpretAs), ("ask", Cmd::Ask), ("keep this value", Cmd::KeepValue), ("keep an eye", Cmd::KeepValue), ("stop when these bytes are written", Cmd::BreakOnWrite),
             ("stop when these bytes are used", Cmd::BreakOnUse), ("explain this", Cmd::Explain), ("go to the assistant", Cmd::Assistant), ("go to classes", Cmd::Classes), ("learn while", Cmd::Learn), ("hold this", Cmd::Hold),
+            ("bookmarks and patches", Cmd::Show(Panel::Marks)), ("insights", Cmd::Show(Panel::Template)), ("script", Cmd::Show(Panel::Template)), ("layout", Cmd::Show(Panel::Template)), ("preset", Cmd::Show(Panel::Template)), ("pattern", Cmd::Show(Panel::Template)),
         ] {
             let d = all().into_iter().find(|d| d.cmd == cmd).unwrap();
             assert!(d.also().iter().any(|a| a.starts_with(old)), "{old}");

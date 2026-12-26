@@ -999,7 +999,7 @@ fn types_are_guessed_for_the_pane_that_asks() {
 fn the_status_line_does_not_speak_of_the_other_cursor() {
     let (mut h, id) = twice(vec![0x11; 4096]);
     let (own, middle) = (rect(&h, id), rect(&h, View::Bytes.id()));
-    let said = |h: &H| labels(h).iter().any(|l| l.0 == "Show insights");
+    let said = |h: &H| labels(h).iter().any(|l| l.0 == "Show what this may be");
     let say = |h: &mut H| {
         doc_mut(h).insights = vec![Insight { id: "test", title: "A pointer".into(), detail: String::new(), confidence: 0.9, action: None, range: None }];
         h.run_steps(20);
