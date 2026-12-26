@@ -150,8 +150,8 @@ pub struct State {
     menu: Menu,
     finder: Finder,
     told: Told,
-    /// Sizes of the blocks behind pointers that were just unfolded.
-    sizes: HashMap<Key, Job<guess::Facts>>,
+    /// Sizes of the blocks behind pointers that were just unfolded, with where each leads.
+    sizes: HashMap<Key, (u64, Job<guess::Facts>)>,
     /// The memory that `Pane::watch` looks at.
     watched: Option<SharedMemory>,
     /// What the rows are that were drawn last, and the text that they have their names from.
@@ -920,7 +920,11 @@ fn plan(ctx: &Context, f: &Seen, o: &Object, s: &mut Pane, st: &mut State) -> (P
         let from = (st.jump.unwrap_or(st.top) / ROW) as usize;
         let many = (st.high / ROW) as usize + 8;
         let wanted: Vec<Range<u64>> = (from.saturating_sub(4)..(from + many).min(p.len())).filter_map(|i| p.place(i).1).map(|r| r.start..r.end.min(r.start.saturating_add(PART))).collect();
-        let Some(source) = &source else { return (p, va, why, class_of(f, &kin, single)) };
+        let Some(source) = &source else {
+            // Nobody is left to take the answers.
+            st.sizes.clear();
+            return (p, va, why, class_of(f, &kin, single));
+        };
         // Asking whether it is there also asks for what is old by now.
         wanted.iter().for_each(|r| _ = s.memory.there(r));
         if s.memory.asks() && round < ROUNDS || round == 0 && s.memory.missing() {
@@ -945,6 +949,9 @@ fn class_of(f: &Seen, kin: &Kin, single: Option<Arc<Class>>) -> Option<Arc<Class
 /// Settle what depends on memory, once for each row that was unfolded. Returns whether that changes the rows.
 fn settle(f: &Seen, p: &Plan, s: &mut Pane, st: &mut State) -> bool {
     let mut new = false;
+    // A row may be folded again before its answer is there, or lead elsewhere by then. Nobody would ever take that,
+    // and as long as one is waited for there are frames.
+    st.sizes.retain(|k, (va, _)| p.loose.iter().any(|(l, what, to)| (l, *what, *to) == (k, Loose::Raw, Some(*va))));
     for (k, what, to) in &p.loose {
         let n = match what {
             Loose::Again(yes) => *yes as usize,
@@ -960,12 +967,12 @@ fn settle(f: &Seen, p: &Plan, s: &mut Pane, st: &mut State) -> bool {
                 if !st.sizes.contains_key(k)
                     && let Some(job) = f.look.moment.and_then(|_| guess::facts(f.app, *to))
                 {
-                    st.sizes.insert(k.clone(), job);
+                    st.sizes.insert(k.clone(), (*to, job));
                 }
-                let mut job = st.sizes.remove(k);
+                let mut job = st.sizes.remove(k).map(|j| j.1);
                 let block = jobs::take(&mut job).map(|t| room(t.block, *to));
                 if let Some(job) = job {
-                    st.sizes.insert(k.clone(), job);
+                    st.sizes.insert(k.clone(), (*to, job));
                     continue;
                 }
                 block.flatten().unwrap_or(rows::RAW)
@@ -1228,7 +1235,7 @@ fn head(ui: &mut Ui, rect: Rect, f: &Seen, x: &Looked, s: &mut Pane, st: &mut St
     // ---- Its size, and what is known of the place ----
     let size = x.class.as_ref().map(|c| plural(c.size as u64, "byte", "bytes"));
     let mut facts: Vec<String> = vec![];
-    if let Some(t) = &st.told.known {
+    if let Some(t) = st.told.known.as_ref().filter(|_| x.va.is_some()) {
         facts.extend(Some(t.place.clone()).filter(|t| !t.is_empty()));
         facts.extend(t.class.as_ref().filter(|c| **c != x.o.ty).map(|c| format!("Class {c} by its RTTI")));
     }

@@ -546,6 +546,49 @@ fn what_was_not_kept_of_a_moment_is_said_so() {
     assert!(labels(&h).iter().all(|l| l != "Where it was is not known for this moment"), "{:?}", labels(&h));
 }
 
+/// The size of the block behind a pointer is asked for aside. Who folds the row before that is there, or whose
+/// pointer leads nowhere by then, waits for nothing any more.
+#[test]
+fn an_answer_nobody_waits_for_costs_no_frames() {
+    let (first, second) = (HEAP + 0x100, HEAP + 0x140);
+    for what in ["folded", "null", "ended"] {
+        let (mut h, memory) = pane(PLAYER, &[("rcx", "Player")]);
+        memory.put(first + 0x988, &second.to_le_bytes());
+        change(&mut h, |v| v.stop += 1);
+        fill(&mut h);
+        rest(&mut h);
+        // Whoever asks from elsewhere waits a while for each answer.
+        memory.1.store(true, std::sync::atomic::Ordering::Relaxed);
+        let caret = at(&h, "988>", "caret").center();
+        h.hover_at(caret);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: caret, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.step();
+        }
+        (0..2).for_each(|_| h.step());
+        assert!(keys(&h).iter().any(|k| k == "988>/0") && h.state().classes.pane.more.is_empty(), "it is open, and asks");
+        match what {
+            "folded" => h.state_mut().classes.pane.open.clear(),
+            "null" => {
+                memory.put(first + 0x988, &[0; 8]);
+                change(&mut h, |v| v.stop += 1);
+            }
+            _ => change(&mut h, |v| v.status = Status::Exited(0)),
+        }
+        // Far longer than any answer takes.
+        (0..60).for_each(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            h.step();
+        });
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(400) {
+            std::thread::sleep(Duration::from_millis(20));
+            h.step();
+            assert!(!ours(&h), "{what}: {:?}", h.ctx.repaint_causes());
+        }
+    }
+}
+
 /// Memory ends in the middle of a field. As much of a text as there is is shown, and of the rest why it is not.
 #[test]
 fn a_field_across_the_end_of_memory_says_so() {
