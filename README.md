@@ -34,6 +34,8 @@
 
 ![A function that searches an export directory, as pseudocode beside its bytes and instructions, without a PDB](assets/readme/pseudocode.png)
 
+![The same function as a graph: boxes of pseudocode, with green and red lines from each condition to where it leads](assets/readme/graph.png)
+
 ### A debugger in the same window
 
 - **Source, disassembly, bytes and variables side by side**, for 64-bit and 32-bit programs. Start `hexed game.exe` in your project folder, like `devenv /debugexe`, and it finds the sources and the PDB.
