@@ -651,3 +651,14 @@ fn templates() {
     s.names.push(("said", Value::Text("é".repeat(5000))));
     assert!(Template::parse(&"{said}".repeat(1000), 64).unwrap().write(&s).len() <= 1 << 16);
 }
+
+/// 1 and 0 are the answers to comparisons, and ordinary numbers as well.
+#[test]
+fn what_is_answered_with_yes_or_no() {
+    for text in ["rcx == 2A", "rcx != 0", "rcx < 1 || rdx", "!rcx", "changed(rcx)", "text(rcx) ~ \"a\"", "(rcx >= 1)"] {
+        assert!(Ask::parse(text, 64).unwrap().decides(), "{text}");
+    }
+    for text in ["rcx", "1", "0", "rcx & 1", "rcx - 1", "zf", "[rcx == 1]", "(rcx == 1) + 1", "text(rcx)", "~rcx"] {
+        assert!(!Ask::parse(text, 64).unwrap().decides(), "{text}");
+    }
+}

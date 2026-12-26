@@ -96,6 +96,11 @@ const WORD: i32 = 1200;
 const PATIENCE: f64 = 0.1;
 /// What the first character of a text asks for, for the list of shortcuts.
 pub const PREFIXES: &[(&str, &str)] = &[("Go to a place", ":"), ("Symbols", "@"), ("Types", "#"), ("Work something out", "="), ("Source files", "/")];
+const TRUE: &str = "True";
+const FALSE: &str = "False";
+const NO_ANSWER: &str = "No answer";
+const NOT_ZERO: &str = "is not 0";
+const ZERO: &str = "The result is 0";
 const LOOKING: &str = "Looking through the names…";
 const NOTHING: &str = "Nothing is called that";
 const IN_BYTES: &str = "In the bytes";
@@ -1257,7 +1262,9 @@ impl Palette {
             return own_answer(ui, doc, look, &self.query);
         }
         let asking = Asking::new(doc, look);
-        let result = self.understood(doc, look).map_err(|e| e.text).and_then(|a| asking.value(&a));
+        let ask = self.understood(doc, look).map_err(|e| e.text);
+        let decides = ask.as_ref().is_ok_and(|a| a.decides());
+        let result = ask.and_then(|a| asking.value(&a));
         let (area, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
         let (x, room) = (area.left() + 18.0, area.width() - 36.0);
         let cell = |x: f32, label: &str, value: &str, w: f32| {
@@ -1279,6 +1286,11 @@ impl Palette {
                 text_at(ui, pos2(x, area.top() + 25.0), &format!("{t:?}"), mono(18.0), TEXT(), room);
                 cell(x, "Length", &plural(t.chars().count() as u64, "character", "characters"), room);
                 t
+            }
+            Ok(v @ Value::Number { .. }) if decides => {
+                let yes = session::truth(&v);
+                verdict(ui, pos2(x, area.center().y), yes);
+                if yes { TRUE } else { FALSE }.into()
             }
             Ok(Value::Number { v, bytes }) => {
                 let hex = format!("{v:X}");
@@ -1309,16 +1321,32 @@ impl Palette {
         const THEN: &str = "Understood. It is worked out when the program gets there";
         // Variables have the values of this moment only in the function that it is in.
         let here = |all: &[(Option<u32>, Breakpoint)]| !self.own || look.moment.is_some_and(|m| source::say::within(doc, m, &all[0].1.place));
-        let holds = |yes: bool| ("Now", if yes { "It holds" } else { "It does not hold" }.to_string(), if yes { TEXT() } else { DIM() });
+        // Whether it holds now is what everybody looks for here, so that is large. What is said beside it is small.
+        let mut large = None;
+        let mut holds = |yes: bool, beside: String| {
+            large = Some(yes);
+            ("Now", beside, DIM())
+        };
+        // A calculation holds unless it comes to 0, so the number is said with it.
+        let told_by = |yes: bool, number: Option<String>| match number {
+            Some(n) if yes => format!("{n} {NOT_ZERO}"),
+            Some(_) => ZERO.into(),
+            None => String::new(),
+        };
+        let own = || look.moment.and_then(|m| source::say::answer(doc, m, self.query.trim()));
         let (title, text, color) = match told(doc, look, prompt, &self.query, self.own) {
             Err(_) if empty && *prompt == Prompt::Until => ("", "It is looked at after every step, so this may take a while".into(), DIM()),
             Err(e) => ("", sentence(&e), WARN()),
             Ok(_) => match prompt {
                 Prompt::Condition(all) | Prompt::Log(all) if !empty && !here(all) => ("", THEN.into(), DIM()),
                 Prompt::Condition(all) if empty => ("", format!("{} every time", if all[0].1.then == Then::Log { "Logs" } else { "Stops" }), DIM()),
-                Prompt::Condition(all) => match asking.at(all[0].1.place.clone()).read(&source::say::stored(&self.query, self.own)).map_err(|e| e.text).and_then(|a| Asking::new(doc, look).value(&a)) {
-                    Ok(Value::Nothing) => ("Now", "No answer, so it does not hold".into(), DIM()),
-                    Ok(v) => holds(session::truth(&v)),
+                Prompt::Condition(all) => match asking.at(all[0].1.place.clone()).read(&source::say::stored(&self.query, self.own)).map_err(|e| e.text).and_then(|a| Ok((Asking::new(doc, look).value(&a)?, a.decides()))) {
+                    Ok((Value::Nothing, _)) => holds(false, NO_ANSWER.into()),
+                    Ok((v, decides)) => {
+                        let number = if self.own { own().and_then(|a| a.ok()?.number) } else { number_of(&v, decides) };
+                        let yes = session::truth(&v);
+                        holds(yes, told_by(yes, number))
+                    }
                     // The registers it asks for are those of another moment, or of none yet.
                     Err(_) if look.moment.is_none() => ("", THEN.into(), DIM()),
                     Err(e) => ("Now", sentence(&e), DIM()),
@@ -1330,22 +1358,42 @@ impl Palette {
                 }
                 Prompt::Returned { .. } if empty => ("", "The register for results stays as it is".into(), DIM()),
                 Prompt::Returned { .. } => ("", "Goes on behind the call as if it had returned this".into(), DIM()),
-                Prompt::Until if self.own => match look.moment.and_then(|m| source::say::answer(doc, m, self.query.trim())) {
-                    Some(Ok(a)) => holds(a.holds == Ok(true)),
+                Prompt::Until if self.own => match own() {
+                    Some(Ok(a)) => {
+                        let yes = a.holds == Ok(true);
+                        holds(yes, told_by(yes, a.number))
+                    }
                     Some(Err(e)) => ("Now", sentence(&e), DIM()),
                     None => ("", THEN.into(), DIM()),
                 },
-                Prompt::Until => match asking.read(&self.query).map_err(|e| e.text).and_then(|a| asking.value(&a)) {
-                    Ok(Value::Nothing) => ("Now", "No answer, so it does not hold".into(), DIM()),
-                    Ok(v) => holds(session::truth(&v)),
+                Prompt::Until => match asking.read(&self.query).map_err(|e| e.text).and_then(|a| Ok((asking.value(&a)?, a.decides()))) {
+                    Ok((Value::Nothing, _)) => holds(false, NO_ANSWER.into()),
+                    Ok((v, decides)) => {
+                        let yes = session::truth(&v);
+                        holds(yes, told_by(yes, number_of(&v, decides)))
+                    }
                     Err(e) => ("Now", sentence(&e), DIM()),
                 },
             },
         };
         let y = area.center().y;
         let at = if title.is_empty() { x } else { text_at(ui, pos2(x, y), title, theme::ui(11.5), FAINT(), 60.0) + 12.0 };
-        text_at(ui, pos2(at, y), &text, theme::ui(13.5), color, room - (at - x));
-        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
+        let after = large.map_or(at, |yes| verdict(ui, pos2(at, y), yes) + 12.0);
+        let rest = |from: f32| (room - (from - x)).max(0.0);
+        match text.strip_suffix(NOT_ZERO).filter(|_| large.is_some()) {
+            Some(number) => {
+                let end = text_at(ui, pos2(after, y), number.trim_end(), mono(13.0), color, rest(after)) + 5.0;
+                text_at(ui, pos2(end, y), NOT_ZERO, theme::ui(13.5), color, rest(end));
+            }
+            None if large.is_some() && text == ZERO => {
+                let end = text_at(ui, pos2(after, y), ZERO.trim_end_matches('0').trim_end(), theme::ui(13.5), color, rest(after)) + 5.0;
+                text_at(ui, pos2(end, y), "0", mono(13.0), color, rest(end));
+            }
+            None => _ = text_at(ui, pos2(after, y), &text, theme::ui(13.5), color, rest(after)),
+        }
+        let word = large.map(|yes| if yes { TRUE } else { FALSE });
+        let spoken = word.into_iter().chain([&*text]).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ");
+        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
         None
     }
 
@@ -1638,6 +1686,16 @@ fn own_deeds(doc: &Doc, look: &Look, typed: &str) -> Vec<Entry> {
     v
 }
 
+/// What a question comes to, if that is a number and says more than yes or no.
+fn number_of(v: &Value, decides: bool) -> Option<String> {
+    if let Value::Number { v, .. } = v && !decides { Some(format!("{v:X}")) } else { None }
+}
+
+/// Yes or no, as the main thing where it stands. Returns where it ends.
+fn verdict(ui: &Ui, at: egui::Pos2, yes: bool) -> f32 {
+    text_at(ui, at, if yes { TRUE } else { FALSE }, medium(23.0), TEXT(), 120.0)
+}
+
 /// The answer to a question in the program's words.
 fn own_answer(ui: &mut Ui, doc: &Doc, look: &Look, typed: &str) {
     let (area, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
@@ -1652,6 +1710,11 @@ fn own_answer(ui: &mut Ui, doc: &Doc, look: &Look, typed: &str) {
     };
     let wrong = || Asking::new(doc, look).place().and_then(|at| source::say::wrong(doc, at, typed, false));
     let spoken = match look.moment.and_then(|m| source::say::answer(doc, m, typed)) {
+        Some(Ok(a)) if a.decides => {
+            let yes = a.holds == Ok(true);
+            verdict(ui, pos2(x, area.center().y), yes);
+            if yes { TRUE } else { FALSE }.into()
+        }
         Some(Ok(a)) => {
             text_at(ui, pos2(x, area.top() + 25.0), a.text.as_deref().unwrap_or("Has no short form, watch it to look into it"), if a.text.is_some() { mono(18.0) } else { theme::ui(13.5) }, if a.text.is_some() { TEXT() } else { DIM() }, room);
             if !a.ty.is_empty() {

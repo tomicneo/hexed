@@ -1054,12 +1054,14 @@ fn the_program_runs_until_something_holds() {
     f.shot("session-until-empty");
     f.press(Key::Enter);
     assert!(f.h.state().program.sent.is_empty() && f.h.state().palette.open && f.has("so this may take a while"), "it is still open");
-    for (text, says) in [("rcx == ", None), ("text(rsp)", Some("neither holds nor fails")), ("rcx == 2A", Some("It holds")), ("rcx == 2B", Some("It does not hold"))] {
+    for (text, says) in [("rcx == ", None), ("text(rsp)", Some("neither holds nor fails")), ("rcx + 1A02", Some("True, 1A2C is not 0")), ("rcx - 2A", Some("False, The result is 0")), ("rcx == 2A", Some("True")), ("rcx == 2B", Some("False"))] {
         f.run(Cmd::RunUntil);
         f.typed(text);
         f.settle();
         f.shot(&format!("session-until-{}", text.len()));
-        assert!(says.is_none_or(|s| f.has(s)), "{text}");
+        // Of a comparison there is only the large word.
+        let whole = |s: &str| f.h.query_by_label(s).is_some();
+        assert!(says.is_none_or(|s| if s.starts_with("neither") { f.has(s) } else { whole(s) }), "{text}");
         if !text.contains('2') {
             f.press(Key::Enter);
             f.settle();
@@ -1132,6 +1134,40 @@ fn the_menus_lead_to_the_other_tab() {
     }
 }
 
+/// Whether something holds now is said in one large word, and a number stays a number.
+#[test]
+fn yes_and_no_are_said_large() {
+    let mut f = Fake::new().start();
+    let ip = f.ip();
+    f.stop_at(ip + 4, 1);
+    let shown = |f: &Fake, label: &str| f.h.query_by_label(label).is_some();
+    for (theme, size) in [("hexed", [1280.0, 800.0]), ("filings", [1280.0, 800.0]), ("horizon", [760.0, 560.0])] {
+        f.h.state_mut().settings.theme = theme.into();
+        f.h.set_size(vec2(size[0], size[1]));
+        f.settle();
+        for (n, (text, says)) in [("rcx == 1", "True"), ("rcx == 2", "False"), ("result == 1 && 1", "False"), ("result", "False, No answer"), ("rcx+0x22", "True, 23 is not 0"), ("rcx - 1", "False, The result is 0")].into_iter().enumerate() {
+            for (name, cmd) in [("until", Cmd::RunUntil), ("condition", Cmd::Condition)] {
+                f.run(cmd);
+                f.typed(text);
+                f.settle();
+                f.shot(&format!("session-{name}-says-{theme}-{n}"));
+                assert!(shown(&f, says), "{theme} {name} {text}");
+                f.press(Key::Escape);
+                f.settle();
+            }
+        }
+        // The same where a question is only answered, if it is one of yes or no.
+        for (n, (text, says)) in [("rcx == 1", "True"), ("!rcx", "False"), ("rcx > 0 && rcx < 1", "False"), ("rcx", "1, 1, "), ("rcx - 1", "0, 0, ")].into_iter().enumerate() {
+            f.act(Action::Ask(text.into()));
+            f.settle();
+            f.shot(&format!("session-ask-says-{theme}-{n}"));
+            assert!(if n < 3 { shown(&f, says) } else { f.has(says) && !shown(&f, "True") && !shown(&f, "False") }, "{theme} {text}");
+            f.press(Key::Escape);
+            f.settle();
+        }
+    }
+}
+
 /// `=` in the palette, over the listing and as a shortcut.
 #[test]
 fn a_question_is_answered_while_it_is_typed() {
@@ -1183,7 +1219,7 @@ fn a_question_is_answered_while_it_is_typed() {
     // A name from the file, and an offset as they stand in every report.
     f.act(Action::Rename(ip, "begin".into()));
     f.act(Action::Ask("begin + 4 == rip".into()));
-    assert!(f.has("1, 1"));
+    assert!(f.h.query_by_label("True").is_some());
     f.press(Key::Escape);
     // "Go to" takes the same questions there.
     for (text, to) in [(format!("+{:X}", ip + 9 - BASE), ip + 9), ("begin + D".into(), ip + 13), ("rip".into(), ip + 4)] {
@@ -1217,7 +1253,7 @@ fn conditions_and_logs_know_names() {
     f.act(Action::Rename(ip, "begin".into()));
     f.run(Cmd::Condition);
     f.typed("rcx == 5 && rip > begin");
-    assert!(f.has("It holds"));
+    assert!(f.h.query_by_label("True").is_some());
     f.shot("session-condition");
     f.h.state_mut().program.sent.clear();
     f.press(Key::Enter);
@@ -1737,7 +1773,7 @@ fn a_condition_means_what_its_preview_says() {
         f.h.state_mut().program.sent.clear();
         f.run(Cmd::Condition);
         f.typed(text);
-        assert!(f.has("It holds"), "{text}");
+        assert!(f.h.query_by_label("True").is_some(), "{text}");
         f.press(Key::Enter);
         f.settle();
         let sent = std::mem::take(&mut f.h.state_mut().program.sent);

@@ -401,6 +401,20 @@ fn conditions_in_the_words_of_the_program() {
         if i == Some("8") {
             w.shot("condition");
         }
+        if i == Some("12") {
+            // Whether it holds is said large, and of a calculation the number in the words of the program.
+            w.act(Action::Reveal(Shown::Source));
+            w.settle();
+            w.act(Action::Run(Cmd::RunUntil));
+            w.settle();
+            for (text, says) in [("i == 12", "True"), ("i + 1", "True, 13 is not 0"), ("i - 12", "False, The result is 0")] {
+                w.write(text);
+                w.settle();
+                w.shot("until");
+                assert!(w.h.query_by_label(says).is_some(), "{text}");
+            }
+            w.key(NONE, Key::Escape);
+        }
         w.end();
     }
 }

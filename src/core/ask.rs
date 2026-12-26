@@ -195,6 +195,16 @@ impl Ask {
         self.value(s).map(|v| truth(&v))
     }
 
+    /// Whether it is a question that is answered with yes or no, such as a comparison. Its value is 1 or 0 then,
+    /// which other questions can come to as well.
+    pub fn decides(&self) -> bool {
+        match &self.node {
+            Node::Not(_) | Node::Changed(_) | Node::Binary(Op::And | Op::Or | Op::Has, ..) => true,
+            Node::Binary(op, ..) => compares(*op),
+            _ => false,
+        }
+    }
+
     /// Names and fields become numbers or `module+rva`, so that the engine needs no symbols. What
     /// is left are modules, which the scope knows, also when they load later.
     pub fn lower(&self, names: &dyn Fn(&str) -> Option<Named>) -> Result<Ask, Mistake> {

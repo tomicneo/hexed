@@ -205,6 +205,10 @@ pub struct Answer {
     pub at: Option<(u64, u64)>,
     pub leads: Option<u64>,
     pub holds: Result<bool, String>,
+    /// It is a yes or no by itself, as a comparison is, and not something of the program.
+    pub decides: bool,
+    /// The number that it is, if it is one and not a yes or no.
+    pub number: Option<String>,
 }
 
 /// `None` while the call has no text.
@@ -218,6 +222,8 @@ pub fn answer(doc: &Doc, m: &Moment, typed: &str) -> Option<Result<Answer, Strin
             at: thing.and_then(|t| Some((t.at?, h.types.size_of(&t.ty).max(1)))),
             leads: thing.and_then(|t| h.pointer(t)).filter(|va| *va != 0),
             holds: said.truth(h),
+            decides: matches!(said, Said::Yes(_)),
+            number: said.number(h),
         }
     })))
 }

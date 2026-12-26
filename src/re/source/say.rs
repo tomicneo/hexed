@@ -479,6 +479,18 @@ impl Said {
         })
     }
 
+    /// The number that it is, as it is written in the language of the source. A yes or no is none.
+    pub fn number(&self, h: &Holds) -> Option<String> {
+        let ty = if let Said::Thing(t) = self { Some(h.types.strip(&t.ty)) } else { None };
+        match Now::plain(h, self.clone()).ok()? {
+            _ if matches!(ty, Some(Type::Prim(Prim::Bool(_)))) => None,
+            Said::Number { v, .. } if matches!(ty, Some(Type::Pointer(_))) => Some(format!("0x{v:X}")),
+            Said::Number { v, .. } => Some(v.to_string()),
+            Said::Float(v) => Some(v.to_string()),
+            _ => None,
+        }
+    }
+
     /// Whether it counts as yes.
     pub fn truth(&self, h: &Holds) -> Result<bool, String> {
         Ok(match Now::plain(h, self.clone())? {

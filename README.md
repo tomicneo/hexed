@@ -38,7 +38,7 @@
 
 - **Source, disassembly, bytes and variables side by side**, for 64-bit and 32-bit programs. Start `hexed game.exe` in your project folder, like `devenv /debugexe`, and it finds the sources and the PDB.
 - **Every part of an instruction can be clicked.** In `mov rcx, [rsp+modHandle]` the name goes to what the variable holds, the brackets to where it lies.
-- **Breakpoints** on code, data, whole ranges, exceptions, modules, threads and printed text, with conditions such as `player->health < 5`. They can also just log.
+- **Breakpoints** on code, data, whole ranges, exceptions, modules, threads and printed text, with conditions such as `player->health < 5`. They can also just log. While you type a condition, hexed says whether it is true right now.
 - **Go back in time.** `Ctrl+F11` records a function so you can step through it in both directions. `W` answers where a value came from.
 - **Learn while it runs** marks the code that has run, so a second round shows only what is new.
 - **Unpacking.** *Run to new code* stops where a packed program has unpacked itself, and *Open this module as a file* saves the result.
@@ -100,7 +100,7 @@ Download the zip from the [latest release](https://github.com/tomicneo/hexed/rel
 | `Ctrl+M` | Show the classes |
 | `Ctrl+Shift+M`, or `O` in the bytes and the code | Open what is at the cursor as a class, which is kept with the file |
 | `Ctrl+L`, `Ctrl+Shift+E` | Show the assistant, let it explain what is at the cursor |
-| `=` | Work out an expression, in a file or a stopped program: `[rcx+18] == 64` |
+| `=` | Work out an expression, in a file or a stopped program: `rcx+22`, or `[rcx+18] == 64`, which is true or false |
 | `F1` | List all keys |
 
 ## Good to know
