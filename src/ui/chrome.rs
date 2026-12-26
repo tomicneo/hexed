@@ -356,7 +356,7 @@ pub fn status(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings: &mut Settings, p
         let r = Rect::from_min_size(pos2(right_end - g.size().x - 42.0, rect.top() + 4.0), vec2(g.size().x + 34.0, rect.height() - 7.0));
         let (resp, t) = hit(ui, r, Id::unique("insight"), "Show insights");
         ui.painter().rect(r, 6.0, fade(HOVER(), t * shown), Stroke::new(1.0, fade(mix(LINE_STRONG(), A0(), t), shown)), StrokeKind::Inside);
-        ui.painter().text(pos2(r.left() + 9.0, y), Align2::LEFT_CENTER, ph::SPARKLE, icon(12.0), fade(LINK(), shown));
+        ui.painter().text(pos2(r.left() + 9.0, y), Align2::LEFT_CENTER, ph::LIGHTBULB, icon(12.0), fade(LINK(), shown));
         ui.painter().galley_with_override_text_color(pos2(r.left() + 26.0, y - g.size().y / 2.0), g, fade(mix(DIM(), TEXT(), t), shown));
         if resp.on_hover_text(&i.detail).clicked() {
             actions.push(Action::Reveal(View::Insights));

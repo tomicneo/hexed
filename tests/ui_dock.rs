@@ -252,6 +252,49 @@ fn palette_goes_to_a_virtual_address() {
     assert!(!h.state().palette.open);
 }
 
+/// The listing draws only the end of an address, so a number may be that, an offset or the address itself.
+#[test]
+fn a_number_is_offered_in_every_way_it_can_be_read() {
+    let mut h = exe();
+    let e = entry(&h);
+    let va = doc(&h).image.as_ref().unwrap().offset_to_va(e).unwrap();
+    let ask = |h: &mut H, text: &str| {
+        h.state_mut().palette.show_mode(Mode::Goto);
+        settle(h, 10);
+        typed(h, text);
+        settle(h, 20);
+    };
+    // Enter does what it always did, which here is to take it for an offset.
+    let end = format!("{:X}", va & 0xFFFFFFF);
+    ask(&mut h, &end);
+    let chosen = |h: &H, label: &str| h.query_by(|n| n.toggled() == Some(egui::accesskit::Toggled::True) && n.label().is_some_and(|l| l == label)).is_some();
+    assert!(chosen(&h, &format!("Offset {end}")));
+    h.get_by_label(&format!("Address {va:X}"));
+    shot(&mut h, "goto-readings");
+    press(&mut h, Key::Enter);
+    assert_eq!(doc(&h).view.cursor, va & 0xFFFFFFF);
+    // The arrow keys choose, and so does the mouse.
+    ask(&mut h, &end);
+    for _ in 0..3 {
+        if chosen(&h, &format!("Address {va:X}")) {
+            break;
+        }
+        press(&mut h, Key::ArrowDown);
+        settle(&mut h, 5);
+    }
+    press(&mut h, Key::Enter);
+    assert_eq!(doc(&h).view.cursor, e);
+    assert!(!h.state().palette.open);
+    go(&mut h, 0..1, true);
+    ask(&mut h, &end);
+    h.get_by_label(&format!("Address {va:X}")).click();
+    settle(&mut h, 10);
+    assert_eq!(doc(&h).view.cursor, e);
+    // What can only be one thing is drawn as before.
+    ask(&mut h, &format!("{va:X}"));
+    h.get_by_label(&format!("Go to {e:X}"));
+}
+
 #[test]
 fn palette_runs_the_chosen_command_and_never_edits() {
     let mut h = app_with(Buffer::from_vec((0..64).collect()));
@@ -1309,7 +1352,7 @@ mod stops {
         h.run_steps(20);
         save(&mut h, "part-menu");
         h.state_mut().actions.clear();
-        h.get_by_label("Stop when it changes").click();
+        h.get_by_label("Stop when it is written").click();
         h.run_steps(5);
         let set = h.state().actions.iter().any(|a| matches!(a, Action::Stop { places, .. } if places[..] == [(Place::Address(KEPT), Trigger::Write(8))]));
         assert!(set, "{:?}", h.state().actions);

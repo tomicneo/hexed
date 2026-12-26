@@ -199,11 +199,11 @@ fn chips(ui: &mut Ui, doc: &Doc, look: &Look, numbers: bool, actions: &mut Vec<A
     let r = shape_ui::place(doc, &l, n.size(&l));
     links(ui, 26.0, |ui| {
         if let Some(a) = shape_ui::watch(look, &l, n.size(&l))
-            && link(ui, "Who writes it", true).on_hover_text("Stop at the instruction that changes it next").clicked()
+            && link(ui, "Stop when it is written", true).on_hover_text("Stop at the instruction that writes it next").clicked()
         {
             actions.push(a);
         }
-        if link(ui, "Keep it", false).on_hover_text("Show its value at every stop").clicked() {
+        if link(ui, "Watch it", false).on_hover_text("Show its value at every stop").clicked() {
             actions.push(Action::Keep(shape_ui::expression(look, &l, n.size(&l))));
         }
         if let Some(r) = r
@@ -253,18 +253,18 @@ fn values(ui: &mut Ui, doc: &mut Doc, look: &Look, n: &Narrow, current: Option<u
         }
         menu(&resp, |ui| {
             ui.set_width(230.0);
-            if menu_item(ui, ph::PENCIL_SIMPLE, "Who writes it", "")
+            if menu_item(ui, ph::PENCIL_SIMPLE_LINE, "Stop when it is written", "")
                 && let Some(a) = shape_ui::watch(look, &l, size)
             {
                 actions.push(a);
             }
             if let Some(r) = &place
-                && menu_item(ui, ph::BRACKETS_CURLY, "Make a type from its use", "")
+                && menu_item(ui, ph::SHAPES, "Make a type from its use", "")
             {
                 actions.push(Action::Select(r.clone()));
                 actions.push(Action::Run(Cmd::TypeFromUse));
             }
-            if menu_item(ui, ph::PUSH_PIN, "Keep this value", "") {
+            if menu_item(ui, ph::BINOCULARS, "Watch this value", "") {
                 actions.push(Action::Keep(shape_ui::expression(look, &l, size)));
             }
             if menu_item(ui, ph::HASH, "Copy address", "") {
@@ -303,7 +303,7 @@ fn object(ui: &mut Ui, doc: &mut Doc, look: &Look, actions: &mut Vec<Action>) {
     activity(ui, busy.then_some(None));
     let Some(mut o) = doc.narrow.object.take() else {
         if !busy {
-            empty(ui, ph::BRACKETS_CURLY, "Nothing here is used as a structure", "Put the cursor on an instruction that reaches an object, on the start of a function that gets one, or on the object itself.");
+            empty(ui, ph::SHAPES, "Nothing here is used as a structure", "Put the cursor on an instruction that reaches an object, on the start of a function that gets one, or on the object itself.");
         }
         return;
     };
@@ -528,10 +528,10 @@ fn references(ui: &mut Ui, doc: &mut Doc, look: &Look, actions: &mut Vec<Action>
     if let Some(p) = path {
         links(ui, 26.0, |ui| {
             let bits = look.on(doc).bits();
-            if link(ui, "Keep it", true).on_hover_text(format!("Show {p} at every stop")).clicked() {
+            if link(ui, "Watch it", true).on_hover_text(format!("Show {p} at every stop")).clicked() {
                 actions.push(Action::Keep(p.clone()));
             }
-            if link(ui, "Watch it", true).on_hover_text(format!("Stop when {p} is written")).clicked() {
+            if link(ui, "Stop when it is written", true).on_hover_text(format!("Stop when {p} is written")).clicked() {
                 actions.push(shape_ui::watch_path(p, bits));
             }
         });

@@ -48,6 +48,7 @@
 
 - **See an object field by field, while the program runs.** `Ctrl+M` opens the classes. What changes glows, and `=` types another value.
 - **Work out what it is as you look.** One key makes a number, a fraction, a pointer or a text of unknown bytes, and `N` names them. Beside those that are still unknown stands what they may be: a pointer and what it leads to, a text, a number.
+- **Open what something points to.** The menu of a register, a value on the stack, a variable or a part of an instruction opens the object there as a class.
 - **Pointers unfold in place.** Press `P` twice, and what one leads to gets a class of its own.
 - **Who writes this?** `W` lists the code that writes a field, and how often, while the program runs on.
 - **It is all C.** The classes are the types that you can also write by hand. They are kept with the file, and the bytes and the pseudocode use them too. Copy or export them as C, C++, Rust or C#.
@@ -93,10 +94,10 @@ Download the zip from the [latest release](https://github.com/tomicneo/hexed/rel
 | `F12` | Show the definition of a type, or the source line of the code |
 | `F5`, `F9`, `F10`, `F11` | Run, set a breakpoint, step over, step into |
 | `Alt+F10` | Look one stop back |
-| `Ctrl+M` | Go to the classes |
+| `Ctrl+M` | Show the classes |
 | `Ctrl+Shift+M`, or `O` in the bytes and the code | Open what is at the cursor as a class, which is kept with the file |
-| `Ctrl+L`, `Ctrl+Shift+E` | Open the assistant, let it explain what is at the cursor |
-| `=` | Ask a question about a file or a stopped program: `[rcx+18] == 64` |
+| `Ctrl+L`, `Ctrl+Shift+E` | Show the assistant, let it explain what is at the cursor |
+| `=` | Evaluate an expression, in a file or a stopped program: `[rcx+18] == 64` |
 | `F1` | List all keys |
 
 ## Good to know

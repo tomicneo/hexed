@@ -307,7 +307,7 @@ impl World for Horizon {
         match h {
             Here::Tab => {
                 let home = pos2(r.left() + 6.0, r.center().y);
-                // Once round the name whenever the tab changes.
+                // Once round the name whenever the tab changes, to rest below it. Before the name it would read as not saved.
                 let now = p.ctx().input(|i| i.time);
                 // The picker has one too.
                 let of = ("tab", p.layer_id());
@@ -317,7 +317,7 @@ impl World for Horizon {
                 }
                 put(p.ctx(), of, (r.left(), began));
                 let t = if anim::reduced() { 1.0 } else { ((now - began) as f32 / (0.6 * anim::amount())).clamp(0.0, 1.0) };
-                let turn = PI + TAU * easing::cubic_out(t);
+                let turn = FRAC_PI_2 + TAU * easing::cubic_out(t);
                 if t < 1.0 {
                     p.ctx().request_repaint();
                 }

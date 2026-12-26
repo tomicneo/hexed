@@ -21,7 +21,7 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
         ui.set_width(160.0);
         ui.spacing_mut().item_spacing.y = 0.0;
         for (name, source) in PRESETS {
-            if menu_item(ui, ph::BRACKETS_CURLY, name, "") {
+            if menu_item(ui, ph::SHAPES, name, "") {
                 doc.template.source = (*source).into();
             }
         }
@@ -64,7 +64,7 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
     let nodes = std::mem::take(&mut doc.template.nodes);
     let stale = !doc.template.error.is_empty();
     if nodes.is_empty() && !stale {
-        empty(ui, ph::BRACKETS_CURLY, "Nothing to show yet", "Write a field such as “u32 size;” or start from a preset.");
+        empty(ui, ph::SHAPES, "Nothing to show yet", "Write a field such as “u32 size;” or start from a preset.");
     }
     if stale {
         ui.multiply_opacity(0.45);

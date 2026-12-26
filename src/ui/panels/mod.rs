@@ -38,7 +38,7 @@ impl Panel {
         ["Structure", "Symbols", "Strings", "Search", "Bookmarks and patches", "Types", "Statistics", "Insights"][self as usize]
     }
     pub fn icon(self) -> &'static str {
-        [ph::TREE_STRUCTURE, ph::FUNCTION, ph::QUOTES, ph::MAGNIFYING_GLASS, ph::BOOKMARK_SIMPLE, ph::BRACKETS_CURLY, ph::CHART_BAR, ph::SPARKLE][self as usize]
+        [ph::TREE_STRUCTURE, ph::FUNCTION, ph::QUOTES, ph::MAGNIFYING_GLASS, ph::BOOKMARK_SIMPLE, ph::SHAPES, ph::CHART_BAR, ph::SPARKLE][self as usize]
     }
 }
 

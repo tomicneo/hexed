@@ -629,10 +629,10 @@ mod values {
         // The last one is chosen, so that F9 watches it.
         assert_eq!(doc(&h).selected(), at(&h, chosen)..at(&h, chosen) + 4);
         shot(&mut h, "values-one");
-        click(&mut h, "Who writes it");
+        click(&mut h, "Stop when it is written");
         let stop = last(&h).iter().rev().find_map(|a| if let Action::Stop { places, then } = a { Some((places.clone(), then.clone())) } else { None }).unwrap();
         assert_eq!(stop, (vec![(Place::Address(chosen), Trigger::Write(4))], Then::Stop));
-        click(&mut h, "Keep it");
+        click(&mut h, "Watch it");
         assert!(last(&h).iter().any(|a| matches!(a, Action::Keep(t) if *t == format!("dword [{chosen:X}]"))));
         // None left is said as in any search, and typing starts over.
         click(&mut h, "changed");

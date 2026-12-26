@@ -54,7 +54,7 @@ fn about(doc: &Doc, at: u64) -> Vec<Line> {
     }
     if let Some(p) = doc.points.iter().find(|p| (p.at..p.at + p.watch.unwrap_or(1)).contains(&at)) {
         let kind = match (p.watch, p.conditional) {
-            (Some(_), _) => "Watched for access",
+            (Some(_), _) => "Breakpoint on these bytes",
             _ if p.logs => "Breakpoint that only logs",
             (None, true) => "Breakpoint with a condition",
             (None, false) => "Breakpoint",

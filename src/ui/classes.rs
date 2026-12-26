@@ -5,8 +5,18 @@
 use super::{
     app::App,
     commands::{Cmd, NEEDS},
-    doc::Action,
-    panes,
+    debug::names,
+    doc::{Action, Doc},
+    look::Look,
+    panes, session,
+    widgets::{menu_item, ph},
+};
+use crate::{
+    core::ask::Value,
+    re::{
+        flow,
+        types::{Kind, Type},
+    },
 };
 use eframe::egui::{Context, Rect, Ui};
 use std::path::Path;
@@ -145,6 +155,96 @@ pub fn possible(app: &App, cmd: Cmd) -> Result<(), &'static str> {
         Cmd::WhoWrites | Cmd::WhoUses | Cmd::WorkOutFields if app.classes.pane.focus.is_none() => Err("Choose a field in Classes first"),
         _ => Ok(()),
     }
+}
+
+/// What another view wants to see in the pane.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Go {
+    /// An object of the program, whichever file is in front.
+    Program { at: String, ty: String },
+    /// What begins at this offset of the active file.
+    Here(u64, String),
+    /// An object of this class.
+    Of(String),
+}
+
+/// Show it, and give the pane the keyboard.
+pub(super) fn go(app: &mut App, ctx: &Context, to: Go) {
+    match to {
+        Go::Program { at, ty } => {
+            // Beside a file that has nothing to do with the program, the pane is about that file.
+            let memory = app.debug.memory_doc.filter(|id| subject(app) != Some(*id));
+            if let Some(i) = memory.and_then(|id| app.docs.iter().position(|d| d.id == id)) {
+                app.act(ctx, Action::Activate(i));
+            }
+            commit::act(app, ctx, Act::Open { at, ty });
+        }
+        Go::Here(start, ty) => match app.doc().and_then(|d| objects::address(app, d, start)) {
+            Some(at) => commit::act(app, ctx, Act::Open { at, ty }),
+            None => return app.say(ctx, "There is no address here", true),
+        },
+        Go::Of(name) => {
+            let Some(doc) = subject(app) else { return };
+            // A module that is open beside its program may have types that the program's own file has not.
+            if commit::read(app, doc).is_none_or(|y| !y.names().any(|n| n == name)) {
+                return app.say(ctx, format!("Classes is about the program now, whose types have no {name}"), true);
+            }
+            let open = home(app, doc).and_then(|h| app.project_at(&h)).map_or(vec![], |p| p.objects.clone());
+            let n = commit::nth(app, doc).unwrap_or(0);
+            match (0..open.len()).map(|i| &open[(n + i) % open.len()]).find(|o| o.ty == name).cloned() {
+                Some(o) => commit::act(app, ctx, Act::Open { at: o.at, ty: o.ty }),
+                // Where one is nobody has said yet, so that is what to type next.
+                None => app.classes.pane.rows.wants = Some(rows::Wants::Place(name)),
+            }
+        }
+    }
+    go_to(app);
+}
+
+/// An address of the program that something on screen holds.
+#[derive(Default)]
+pub(super) struct To<'a> {
+    pub va: u64,
+    /// Where in memory it was read.
+    pub stored: Option<u64>,
+    /// An expression that comes to it.
+    pub way: &'a str,
+    /// The class that it is said to lead to, if anybody says so.
+    pub ty: String,
+}
+
+/// The entry for it in a menu. Code is no object, so there it is left out.
+pub(super) fn offer(ui: &mut Ui, look: &Look, doc: Option<&Doc>, to: To, actions: &mut Vec<Action>) {
+    if look.now.and_then(|v| names::region_at(v, to.va)).is_some_and(|r| !r.exec) && menu_item(ui, ph::CUBE, "Open what it points to as a class", "") {
+        let ty = if to.ty.is_empty() { doc.and_then(|d| said(look, d, to.va)).unwrap_or_default() } else { to.ty.clone() };
+        actions.push(Action::Classes(Go::Program { at: again(look, doc, &to), ty }));
+    }
+}
+
+/// How to write the address so that it is found again in the next run. A bare one on the heap is only good for this one.
+fn again(look: &Look, doc: Option<&Doc>, to: &To) -> String {
+    let global = || {
+        let at = to.stored?;
+        let m = look.now?.module_at(at)?;
+        Some(format!("[\"{}\"+0x{:X}]", m.name, at - m.base))
+    };
+    let lasts = |way: &String| {
+        let Some(asking) = doc.map(|d| session::Asking::new(d, look)) else { return false };
+        asking.lasting(way).is_ok_and(|(_, ask)| session::lasts(&asking, &ask) && matches!(asking.value(&ask), Ok(Value::Number { v, .. }) if v == to.va as u128))
+    };
+    // The last one is the way to the value that was asked about, which may be this one.
+    let ways = [Some(to.way.to_string()).filter(|w| !w.is_empty()), global(), flow::path(&look.past.chain.0)];
+    ways.into_iter().flatten().find(lasts).unwrap_or_else(|| format!("0x{:X}", to.va))
+}
+
+/// The class of what begins at an address, if that is known.
+fn said(look: &Look, doc: &Doc, va: u64) -> Option<String> {
+    let at = match &doc.live {
+        Some(l) => l.layout.offset(va),
+        None => doc.image.as_ref()?.va_to_offset(va.wrapping_sub(look.on(doc).slide)),
+    }?;
+    let Type::Named(n) = &doc.know.marks.innermost(at).filter(|m| m.range.start == at)?.ty else { return None };
+    matches!(doc.know.types.get(n)?.kind, Kind::Struct(_) | Kind::Union(_)).then(|| n.to_string())
 }
 
 /// Show the pane, and give it the keyboard.

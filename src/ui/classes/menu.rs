@@ -72,7 +72,7 @@ pub fn row(resp: &Response, row: &Row, s: &mut Pane, types: &Types, hint: Option
             if before.is_some_and(|b| b != t.4) {
                 if before == Some(Group::Type) {
                     // All of them would make it higher than many windows are.
-                    submenu(ui, ph::BRACKETS_CURLY, "Say what it is", |ui| {
+                    submenu(ui, ph::SHAPES, "Say what it is", |ui| {
                         ui.set_width(240.0);
                         ui.spacing_mut().item_spacing.y = 0.0;
                         kinds.iter().for_each(|t| one(ui, t, s));
@@ -108,7 +108,7 @@ fn called(what: Do, label: &'static str, row: &Row, s: &Pane, types: &Types, arm
         Do::Take if many => "Take all hints",
         Do::Hex if !loose => "Unknown again, by its bytes",
         Do::Hex if !many => "Show fewer bytes in a row",
-        Do::Stop if armed => "No longer stop when it changes",
+        Do::Stop if armed => "No longer stop when it is written",
         Do::Name if row.locked == Some(CALL) => "Name the function",
         Do::Name if row.name.is_empty() || loose => label,
         Do::Name => "Rename it",
@@ -170,7 +170,7 @@ pub fn class(ui: &mut Ui, class: &str, s: &mut Pane, actions: &mut Vec<Action>) 
         ask(Do::Size);
     }
     gap(ui);
-    if item(ui, ph::MAGIC_WAND, "Work out its fields", "", none.or(s.focus.is_none().then_some("Choose a field in Classes first"))) {
+    if item(ui, ph::SHAPES, "Work out its fields", "", none.or(s.focus.is_none().then_some("Choose a field in Classes first"))) {
         actions.push(Action::Run(Cmd::WorkOutFields));
     }
     if item(ui, ph::MAGNIFYING_GLASS, "Find objects like it", "", None) {

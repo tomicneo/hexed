@@ -982,8 +982,8 @@ fn shown(h: &H) -> (usize, usize) {
     (p.tab.values().copied().next().unwrap_or(0), kept(h).objects.len())
 }
 
-/// A class of the list leads to its object if one is open, to the next one with every click. Only one that is
-/// open nowhere is laid over what is shown, and the class in the head always is.
+/// A class of the list leads to its object if one is open, to the next one with every click, and else to the field
+/// for where one is. Only its menu and the class in the head change what is shown.
 #[test]
 fn the_list_leads_to_an_object_that_is_open() {
     let source = format!("{PLAYER}\nstruct Other {{\n    int a;\n}};");
@@ -1003,14 +1003,93 @@ fn the_list_leads_to_an_object_that_is_open() {
     shot(&mut h, "classes-pane-list");
     click(&mut h, "Class Other");
     settle(&mut h, 10);
-    assert_eq!((shown(&h), &*kept(&h).objects[1].ty), ((1, 3), "Other"));
+    assert_eq!(kept(&h), before, "nothing is changed");
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(Id::unique("classes-address")));
+    says(&h, "Class: Other");
+    shot(&mut h, "classes-pane-list-place");
+    typed(&mut h, "rcx+200");
+    press(&mut h, Key::Enter);
+    settle(&mut h, 10);
+    assert_eq!((shown(&h), &*kept(&h).objects[3].ty), ((3, 4), "Other"));
+    click(&mut h, "Close Other");
+    settle(&mut h, 10);
+    click(&mut h, "Class Player");
+    settle(&mut h, 10);
+    let at = shown(&h).0;
+    let r = h.get_by_label("Class Other").rect();
+    click_at(&mut h, r.center(), PointerButton::Secondary);
+    settle(&mut h, 10);
+    shot(&mut h, "classes-pane-list-menu");
+    click(&mut h, "Show this object as one");
+    settle(&mut h, 10);
+    assert_eq!((shown(&h), &*kept(&h).objects[at].ty), ((at, 3), "Other"));
     // In the head it is what this object is.
     click(&mut h, "Class: Other");
     settle(&mut h, 10);
     let r = h.query_all_by(|n| n.label().is_some_and(|l| l == "Class Item")).map(|n| n.rect()).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap();
     click_at(&mut h, r.center(), PointerButton::Primary);
     settle(&mut h, 10);
-    assert_eq!((shown(&h), &*kept(&h).objects[1].ty), ((1, 3), "Item"));
+    assert_eq!((shown(&h), &*kept(&h).objects[at].ty), ((at, 3), "Item"));
+}
+
+/// Types and Classes are about the same declarations, and what is seen elsewhere can be opened here.
+#[test]
+fn other_views_lead_here() {
+    let (mut h, _) = pane(PLAYER, &[]);
+    let ctx = h.ctx.clone();
+    h.state_mut().act(&ctx, Action::Reveal(View::Types));
+    settle(&mut h, 20);
+    click(&mut h, "Your types");
+    settle(&mut h, 20);
+    h.get_by_label("The same types are in Classes, where they can be drawn over memory");
+    shot(&mut h, "classes-pane-from-types");
+    // Nobody has said where one is, so that comes next.
+    click(&mut h, "Open Player in Classes");
+    settle(&mut h, 10);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(Id::unique("classes-address")));
+    typed(&mut h, "rcx");
+    press(&mut h, Key::Enter);
+    settle(&mut h, 10);
+    let one = kept(&h);
+    assert_eq!((one.objects.len(), &*one.objects[0].ty), (1, "Player"));
+    // By now there is one to show.
+    click(&mut h, "Open Item in Classes");
+    settle(&mut h, 10);
+    click(&mut h, "Open Player in Classes");
+    settle(&mut h, 10);
+    assert_eq!(kept(&h), one);
+    says(&h, "health 100");
+    // The card of what is at the cursor.
+    let at = doc(&h).live.as_ref().unwrap().layout.offset(HEAP + 0x2000).unwrap();
+    h.state_mut().act(&ctx, Action::SetType(at, "Player".into(), String::new()));
+    h.state_mut().act(&ctx, Action::Goto(at + 4));
+    click(&mut h, "At cursor");
+    settle(&mut h, 30);
+    shot(&mut h, "classes-pane-from-cursor");
+    click(&mut h, "Open in Classes");
+    settle(&mut h, 10);
+    let two = kept(&h);
+    assert_eq!((two.objects.len(), &*two.objects[1].at, &*two.objects[1].ty), (2, &*format!("0x{:X}", HEAP + 0x2000), "Player"));
+}
+
+/// A value that is found through the program's own memory opens by the way to it, which holds in the next run.
+#[test]
+fn a_watched_value_opens_by_its_way() {
+    let (mut h, _) = pane(PLAYER, &[]);
+    let ctx = h.ctx.clone();
+    h.state_mut().act(&ctx, Action::Keep("[game.exe+3010]".into()));
+    for (view, row, wanted) in [(View::Variables, "[game.exe+3010]", "[game.exe+3010]".to_string()), (View::Registers, "rcx 21B60A40100", format!("0x{:X}", HEAP + 0x100))] {
+        h.state_mut().act(&ctx, Action::Reveal(view));
+        settle(&mut h, 30);
+        let all: Vec<_> = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with(row))).map(|n| n.rect()).collect();
+        assert!(!all.is_empty(), "{row}");
+        click_at(&mut h, all[0].center(), PointerButton::Secondary);
+        settle(&mut h, 10);
+        shot(&mut h, "classes-pane-from-value");
+        click(&mut h, "Open what it points to as a class");
+        settle(&mut h, 10);
+        assert_eq!(kept(&h).objects.last().unwrap().at, wanted);
+    }
 }
 
 /// Several objects of one class are told apart by where they are, or by a name of their own.

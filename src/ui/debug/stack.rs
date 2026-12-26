@@ -10,9 +10,10 @@ use crate::{
     dbg::{Breakpoint, Command, Frame, View},
     re::{flow::Want, image::Arch},
     ui::{
-        anim,
+        anim, classes,
         commands::{Cmd, keys_for, shortcut_for},
         doc::Action,
+        look::Look,
         panes,
         theme::{self, *},
         themes::Under,
@@ -93,7 +94,7 @@ pub(super) fn slot(va: u64) -> Id {
     panes::id(("debug-slot", va))
 }
 
-pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, frame: usize, s: &mut State, on: bool, actions: &mut Vec<Action>) {
+pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, look: &Look, s: &mut State, on: bool, actions: &mut Vec<Action>) {
     let v = eyes.view;
     let ctx = ui.ctx().clone();
     let ptr = v.arch.ptr_size() as u64;
@@ -101,7 +102,7 @@ pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, frame: usize, s: &mut S
         quiet(ui, rect, "No stack here", "The stack pointer does not point into readable memory");
         return;
     };
-    let frame = frame.min(v.frames.len().saturating_sub(1));
+    let frame = look.moment.map_or(0, |m| m.frame).min(v.frames.len().saturating_sub(1));
     // Slots line up with the stack pointer even when it is misaligned.
     let phase = sp % ptr;
     let row_of = |va: u64| ((va - phase) / ptr) as f64;
@@ -347,6 +348,7 @@ pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, frame: usize, s: &mut S
             if item(ui, ph::ARROW_BEND_DOWN_RIGHT, "Go where it points", "", (!known).then_some("This value is not an address in the program")) {
                 actions.push(Action::GotoAddress(value));
             }
+            classes::offer(ui, look, eyes.doc, classes::To { va: value, stored: Some(va), ..Default::default() }, actions);
             if item(ui, ph::CROSSHAIR_SIMPLE, "Go to this slot", "", None) {
                 actions.push(Action::GotoAddress(va));
             }
@@ -364,7 +366,7 @@ pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, frame: usize, s: &mut S
             }
             rename |= slot.home.is_some() && item(ui, ph::TEXT_T, "Name this variable", &keys_for(Cmd::Rename), None);
             let d = va.wrapping_sub(sp) as i64;
-            if d >= 0 && item(ui, ph::PUSH_PIN, "Keep this value", "", None) {
+            if d >= 0 && item(ui, ph::BINOCULARS, "Watch this value", "", None) {
                 // What has a name in its function keeps it.
                 let name = slot.named.as_ref().filter(|n| !n.0.is_empty()).map_or(String::new(), |n| format!(" as {}", n.0));
                 actions.push(Action::Keep(format!("[{}+{d:X}]{name}", if ptr == 8 { "rsp" } else { "esp" })));

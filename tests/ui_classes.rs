@@ -1418,7 +1418,7 @@ fn what_needs_the_debugger_says_so_in_the_pane() {
     let dot = at(&h, "18", "dot").center();
     click_at(&mut h, dot, PointerButton::Primary);
     heard(&mut h, "the dot");
-    for label in ["Who writes this", "Who uses this", "Stop when it changes"] {
+    for label in ["Who writes this", "Who uses this", "Stop when it is written"] {
         menu(&mut h, "18");
         settle(&mut h, 10);
         if label == "Who writes this" {

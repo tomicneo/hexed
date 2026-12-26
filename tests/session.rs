@@ -805,18 +805,18 @@ fn one_key_stops_at_anything() {
     f.act(Action::Goto(data));
     f.act(Action::SetType(data, "DWORD".into(), "level".into()));
     f.run(Cmd::ToggleBreakpoint);
-    assert_eq!((f.points(), &*f.says()), (vec![(here(rva), Trigger::Write(4))], "Watching 4 bytes at level for writes"));
+    assert_eq!((f.points(), &*f.says()), (vec![(here(rva), Trigger::Write(4))], "Stops when 4 bytes at level are written"));
     assert_eq!(f.doc().points.iter().map(|p| (p.at, p.watch)).collect::<Vec<_>>(), [(data, Some(4))]);
     f.shot("session-watch");
     // Any byte of it will do to take it back.
     f.act(Action::Goto(data + 3));
     f.run(Cmd::ToggleBreakpoint);
-    assert_eq!((f.points(), &*f.says()), (vec![], "Not watched any more"));
+    assert_eq!((f.points(), &*f.says()), (vec![], "No longer stops at these bytes"));
     let (text, rva) = f.section(".rdata");
     f.select(text + 0x800..text + 0x808);
     f.run(Cmd::ToggleBreakpoint);
     assert_eq!(f.points(), [(here(rva + 0x800), Trigger::ReadWrite(8))]);
-    assert!(f.says().starts_with("Watching 8 bytes at ") && f.says().ends_with(" for reads"), "{}", f.says());
+    assert!(f.says().starts_with("Stops when 8 bytes at ") && f.says().ends_with(" are used"), "{}", f.says());
     f.run(Cmd::ToggleBreakpoint);
 
     // A slot of the import table is the function it leads to.
@@ -937,7 +937,7 @@ fn a_question_is_answered_while_it_is_typed() {
     f.h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
     f.h.run_steps(6);
     f.typed("[rsp]");
-    assert!(f.has("Go there") && f.has("Stop when it changes") && f.has("Stop here when it holds"));
+    assert!(f.has("Go there") && f.has("Stop when it is written") && f.has("Stop here when it holds"));
     f.shot("session-ask");
     f.press(Key::Enter);
     f.settle();
@@ -945,7 +945,7 @@ fn a_question_is_answered_while_it_is_typed() {
 
     f.act(Action::Ask("[rsp]".into()));
     f.h.state_mut().program.sent.clear();
-    f.h.get_by_label("Stop when it changes").click();
+    f.h.get_by_label("Stop when it is written").click();
     f.settle();
     let sent = std::mem::take(&mut f.h.state_mut().program.sent);
     assert!(matches!(&sent[..], [Command::AddBreakpoint(b)] if b.place == Place::Address(STACK + 0x1000) && b.trigger == Trigger::Write(8)), "only the registers of now lead there: {sent:?}");
@@ -954,7 +954,7 @@ fn a_question_is_answered_while_it_is_typed() {
     for (text, parts) in [("dword [[whoami.exe+8]+8]", vec![("[whoami.exe+8]+8", 4)]), ("word [[whoami.exe+0]+8]", vec![("[whoami.exe+0]+8", 1), ("([whoami.exe+0]+8) + 1", 1)])] {
         f.act(Action::Ask(text.into()));
         f.h.state_mut().program.sent.clear();
-        f.h.get_by_label("Stop when it changes").click();
+        f.h.get_by_label("Stop when it is written").click();
         f.settle();
         let sent = std::mem::take(&mut f.h.state_mut().program.sent);
         let set: Vec<_> = sent.iter().map(|c| if let Command::AddBreakpoint(b) = c { (b.place.clone(), b.trigger) } else { panic!("{c:?}") }).collect();
@@ -1314,7 +1314,7 @@ fn the_menu_stops_at_data_too() {
     f.h.get_by_label("Breakpoint").click();
     f.settle();
     f.shot("session-menu");
-    f.h.get_by_label("Stop when these bytes are written").click();
+    f.h.get_by_label("Stop when it is written").click();
     f.settle();
     assert!(matches!(&f.points()[..], [(Place::Module(_, a), Trigger::Write(_))] if *a == here - data + rva), "{:?}", f.points());
 }

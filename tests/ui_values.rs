@@ -95,7 +95,7 @@ impl Window {
     /// The rows of Variables from top to bottom, and where they are.
     fn places(&self) -> Vec<(String, Rect)> {
         let head = self.h.query_all_by_label("Here").map(|n| n.rect()).find(|r| r.width() > 100.0);
-        let Some(head) = head.or_else(|| self.h.query_by_label("Keep a value").map(|n| Rect::from_min_max(pos2(0.0, 0.0), n.rect().max + vec2(16.0, 0.0)))) else { return vec![] };
+        let Some(head) = head.or_else(|| self.h.query_by_label("Watch a value").map(|n| Rect::from_min_max(pos2(0.0, 0.0), n.rect().max + vec2(16.0, 0.0)))) else { return vec![] };
         let near = |r: Rect| (r.width() - head.width()).abs() < 1.0 && (r.left() - head.left()).abs() < 1.0 && r.height() < 24.0;
         let mut all: Vec<(String, Rect)> = self.h.query_all_by(|_| true).filter_map(|n| Some((n.accesskit_node().label().or(n.accesskit_node().value())?, n.rect()))).filter(|(_, r)| near(*r)).collect();
         all.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
@@ -337,7 +337,7 @@ fn a_value_leads_on() {
     }
     w.h.run_steps(20);
     w.shot("menu");
-    w.h.get_by_label("Keep an eye on it").click();
+    w.h.get_by_label("Watch this value").click();
     w.settle();
     // All of its bytes are selected, and the same menu leads there.
     let menu = |w: &mut Window, item: &str| {
@@ -580,12 +580,12 @@ fn a_log_in_the_words_of_the_program() {
 #[test]
 fn an_eye_on_values_in_either_words() {
     let mut w = Window::at(&BUILT[0], "src/main.cpp", "assigned", TALL);
-    w.h.get_by_label("Keep a value").click();
+    w.h.get_by_label("Watch a value").click();
     w.settle();
     w.write("world.players[1].health * 10 as tenfold");
     w.key(NONE, Key::Enter);
     assert_eq!(w.value("tenfold"), "20", "{:#?}", w.values());
-    w.h.get_by_label("Keep a value").click();
+    w.h.get_by_label("Watch a value").click();
     w.settle();
     // The other words.
     w.key(NONE, Key::Tab);

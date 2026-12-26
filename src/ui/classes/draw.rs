@@ -30,7 +30,7 @@ use crate::{
     ui::{
         anim,
         app::App,
-        commands::NEEDS,
+        commands::{Cmd, NEEDS, keys_for},
         debug::{
             describe,
             names::Eyes,
@@ -354,13 +354,24 @@ fn content(app: &App, ui: &mut Ui, rect: Rect, s: &mut Pane, st: &mut State, act
         let list = rect.with_max_x(rect.left() + LIST);
         ui.painter().vline(list.right() + 0.5, list.y_range(), Stroke::new(1.0, LINE()));
         let mut u = child(ui, list.shrink2(vec2(6.0, 6.0)), list, "classes-list");
-        if let Some(name) = choose(&mut u, &f, st, "classes-list-filter", true) {
-            // An object of it that is open is what one looks for here. Another click goes on to the next one.
-            let mut open = (1..=project.objects.len()).map(|i| (n + i) % project.objects.len()).filter(|i| project.objects[*i].ty == name);
-            match open.next().filter(|_| st.typing.as_ref().is_none_or(|t| t.new.is_none())) {
-                Some(i) => bring(&f, s, st, i),
-                None => chosen(&ctx, &f, st, name, actions),
+        match choose(&mut u, &f, st, "classes-list-filter", true) {
+            Some(Pick::Go(name)) => {
+                // An object of it that is open is what one looks for here. Another click goes on to the next one.
+                let mut open = (1..=project.objects.len()).map(|i| (n + i) % project.objects.len()).filter(|i| project.objects[*i].ty == name);
+                let new = st.typing.as_ref().is_some_and(|t| t.new.is_some());
+                match open.next().filter(|_| !new) {
+                    Some(i) => bring(&f, s, st, i),
+                    None => {
+                        // None is open, so where one is comes next. What is shown stays what it is.
+                        if !new {
+                            st.typing = Some(Typing::new(&ctx, Some(String::new()), String::new()));
+                        }
+                        chosen(&ctx, &f, st, name, actions);
+                    }
+                }
             }
+            Some(Pick::Change(name)) => chosen(&ctx, &f, st, name, actions),
+            None => {}
         }
         rect.min.x = list.right() + 1.0;
     }
@@ -585,10 +596,10 @@ fn nothing(ui: &mut Ui, rect: Rect, f: &Seen, s: &mut Pane, st: &mut State, acti
     let new = st.typing.get_or_insert_with(|| Typing { new: Some(String::new()), text: String::new(), error: None, since: None });
     let ty = new.new.get_or_insert_default().clone();
     let (error, c) = (new.error.as_ref().map(|e| e.text.clone()), rect.center());
-    let (title, body) = if ty.is_empty() { ("No class yet".to_string(), "Type an address, or choose Open as a class in the bytes") } else { (ty, "Type the address of one") };
+    let (title, body) = if ty.is_empty() { (if f.yours.names().next().is_none() { "No class yet" } else { "Nothing is open" }.to_string(), format!("Classes are your C types laid over memory. Press {} on an address, or type one here", keys_for(Cmd::ClassHere))) } else { (ty, "Type the address of one".to_string()) };
     // The field stands below the words, and both of them in the middle.
-    quiet(ui, rect.translate(vec2(0.0, -20.0)), &title, body);
-    let high = ui.painter().layout(body.into(), aside(12.0), FAINT(), rect.width() - 2.0 * PAD).size().y;
+    quiet(ui, rect.translate(vec2(0.0, -20.0)), &title, &body);
+    let high = ui.painter().layout(body, aside(12.0), FAINT(), rect.width() - 2.0 * PAD).size().y;
     let r = Rect::from_min_size(pos2(c.x - 140f32.min(rect.width() / 2.0 - PAD), c.y - 5.0 + high), vec2(280f32.min(rect.width() - 2.0 * PAD), 26.0));
     if s.entered {
         ui.memory_mut(|m| m.request_focus(address_id()));
@@ -629,9 +640,17 @@ fn another(ui: &mut Ui, rect: Rect, f: &Seen, s: &mut Pane, st: &mut State, acti
 
 // ---------------------------------------------------------------- The list of classes
 
-/// Every class of the user, and with a filter those of others. Returns the one that was chosen. `goes`: it leads
-/// to an object of the class, if one is open.
-fn choose(ui: &mut Ui, f: &Seen, st: &mut State, id: &str, goes: bool) -> Option<String> {
+/// What was chosen among the classes.
+enum Pick {
+    /// To see an object of it.
+    Go(String),
+    /// The object that is typed or shown is to be one.
+    Change(String),
+}
+
+/// Every class of the user, and with a filter those of others. `goes`: a click only leads somewhere, and what the
+/// shown object is changes from the menu of a row.
+fn choose(ui: &mut Ui, f: &Seen, st: &mut State, id: &str, goes: bool) -> Option<Pick> {
     let id = panes::id(id);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
     let resp = input(ui, r, id, &mut st.search, "Find a class", ph::MAGNIFYING_GLASS, false, None);
@@ -684,10 +703,18 @@ fn choose(ui: &mut Ui, f: &Seen, st: &mut State, id: &str, goes: bool) -> Option
                 _ if new => "\nClick to open one of these",
                 n if goes && n > (shown == Some(name)) as usize => "\nClick to go to its object",
                 _ if shown.is_none() || shown == Some(name) => "",
+                _ if goes => "\nClick to type where one is",
                 _ => "\nClick to show this object as one",
             };
+            if goes && !new && shown.is_some_and(|s| s != name) {
+                row_menu(&resp, |ui| {
+                    if item(ui, ph::SHAPES, "Show this object as one", "", None) {
+                        out = Some(Pick::Change(name.to_string()));
+                    }
+                });
+            }
             if resp.on_hover_text(format!("{name}, {}{does}", plural(size as u64, "byte", "bytes"))).clicked() {
-                out = Some(name.to_string());
+                out = Some(if goes { Pick::Go(name.to_string()) } else { Pick::Change(name.to_string()) });
             }
         }
     });
@@ -738,7 +765,7 @@ fn picker(ui: &mut Ui, left: Pos2, ty: &str, tip: &str, f: &Seen, st: &mut State
             }
         })
     });
-    if let Some(name) = name {
+    if let Some(Pick::Go(name) | Pick::Change(name)) = name {
         chosen(&ctx, f, st, name, actions);
     }
     r.right()
@@ -1843,10 +1870,10 @@ fn one(ui: &mut Ui, r: Rect, all: &Rows, p: &Plan, row: &Row, s: &mut Pane, st: 
     if stops {
         let dot = Rect::from_min_size(r.min, vec2(GUTTER, ROW));
         let d = ui.interact(dot, id.with("dot"), Sense::CLICK);
-        d.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, armed, format!("Stop when {name} changes")));
+        d.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, armed, format!("Stop when {name} is written")));
         let color = if armed { STOP() } else { fade(STOP(), 0.4 * anim::hover(&ctx, d.id, d.hovered())) };
         ui.painter().circle_filled(pos2(r.left() + 8.5, y), 3.0, color);
-        if d.on_hover_text(if armed { "Do not stop when it changes" } else { "Stop when it changes" }).clicked() {
+        if d.on_hover_text(if armed { "No longer stop when it is written" } else { "Stop when it is written" }).clicked() {
             focus(s, st, &row.key);
             ui.memory_mut(|m| m.request_focus(id));
             ask(&ctx, s, [Do::Stop]);

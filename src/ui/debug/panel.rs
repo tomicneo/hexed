@@ -205,7 +205,7 @@ fn content(ui: &mut Ui, rect: Rect, tab: Tab, eyes: &Eyes, look: &Look, own: &mu
     let list = |empty: bool| if empty { eyes.view } else { now };
     match tab {
         Tab::Registers => registers::show(ui, rect, eyes, look, s, own.kept, dim, on, actions),
-        Tab::Stack => stack::show(ui, rect, eyes, look.moment.map_or(0, |m| m.frame), s, on, actions),
+        Tab::Stack => stack::show(ui, rect, eyes, look, s, on, actions),
         Tab::Calls => lists::calls(ui, rect, eyes, look.moment.map_or(0, |m| m.frame), s, on, actions),
         Tab::Breakpoints if now.looks => lists::waiting(ui, rect, now, own.waiting),
         Tab::Breakpoints => lists::breakpoints(ui, rect, now, eyes, s, picked(doc), actions),

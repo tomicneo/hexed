@@ -211,7 +211,7 @@ pub fn strip(ui: &mut Ui, rect: Rect, doc: &Doc, actions: &mut Vec<Action>) -> R
     if button(ui, ph::SQUARE_SPLIT_HORIZONTAL, "Show the other end beside this").on_hover_text("Show the other end beside this").clicked() {
         actions.push(Action::Panes(panes::Do::Leads));
     }
-    if button(ui, ph::PUSH_PIN, "Keep this trail").on_hover_text("Keep it: read again at every stop, also after a restart").clicked() {
+    if button(ui, ph::BINOCULARS, "Watch this trail").on_hover_text("Watch this trail: it is read again at every stop, also after a restart").clicked() {
         actions.push(Action::Trail(Hop::Keep));
     }
     let copy = button(ui, ph::COPY, "Copy this trail");

@@ -105,7 +105,7 @@ pub fn run(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
                 return true;
             }
             if there.iter().any(|(_, b)| !b.trigger.runs()) {
-                app.say(ctx, "Not watched any more", false);
+                app.say(ctx, "No longer stops at these bytes", false);
             }
             for (id, b) in there {
                 match id {
@@ -303,7 +303,7 @@ pub(super) fn watch(write: bool, va: u64, len: u64) -> Trigger {
 }
 
 fn watching(len: u64, name: &str, write: bool) -> String {
-    format!("Watching {} at {name} for {}", plural(len, "byte", "bytes"), if write { "writes" } else { "reads" })
+    format!("Stops when {} at {name} {} {}", plural(len, "byte", "bytes"), if len == 1 { "is" } else { "are" }, if write { "written" } else { "used" })
 }
 
 /// Aligned pieces of a watched range that debug registers take, which are at most four.

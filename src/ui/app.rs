@@ -889,7 +889,7 @@ impl App {
             Dialog::ConfirmReload { .. } if answer == Answer::Discard => self.reload(ctx),
             Dialog::ConfirmTouch { points, .. } if answer == Answer::Save => {
                 session::set_all(self, points);
-                self.say(ctx, "Watching every access to the pages of these bytes", false);
+                self.say(ctx, "Stops at every access to the pages of these bytes", false);
             }
             _ => {}
         }
@@ -925,6 +925,7 @@ impl App {
             Action::CompareWith(i) => self.start_compare(i),
             Action::Debug(c) => self.send(c),
             Action::Class(a) => classes::act(self, ctx, a),
+            Action::Classes(to) => classes::go(self, ctx, to),
             Action::Look(_) | Action::WhereFrom(_) | Action::Input(_) => moment::act(self, ctx, action),
             Action::GotoSpot(..) | Action::Stop { .. } | Action::SetPoint(..) | Action::SetProto(..) | Action::SetSlot { .. } | Action::SetVar { .. } | Action::SetHolds { .. } | Action::KeepNote(..) => session::act(self, ctx, action),
             Action::PickCall(_) | Action::Keep(_) => debug::act(self, ctx, action),

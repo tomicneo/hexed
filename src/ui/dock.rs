@@ -1040,7 +1040,7 @@ fn draw_arrow(ui: &Ui, a: &Arrow, left: f32, gutter: f32, y_of: impl Fn(isize) -
 
 /// How many digits of an address are drawn: what the module around the listing needs, so that the text
 /// begins at the same place wherever in it one is. The card and copies have all of them.
-fn digits(doc: &Doc, ev: &Evidence) -> usize {
+pub(super) fn digits(doc: &Doc, ev: &Evidence) -> usize {
     let need = |n: u64| format!("{:X}", n.max(1) - 1).len();
     let Some((image, va)) = doc.image.as_ref().and_then(|i| Some((i, i.offset_to_va(doc.disasm.anchor)?))) else { return need(doc.len()).max(5) };
     if let Some(m) = image.modules.iter().find(|m| m.range.contains(&va)) {
@@ -1416,7 +1416,7 @@ impl<'a> Rows<'a> {
                 actions.push(Action::Goto(off));
             }
             zoom::steady(ui.ctx(), || l.context_menu(|ui| match found {
-                Some(f) => parts::menu(ui, look, p, f, &go, actions, |ui, actions| insn_menu(ui, &menu, actions)),
+                Some(f) => parts::menu(ui, look, doc, p, f, &go, actions, |ui, actions| insn_menu(ui, &menu, actions)),
                 None => insn_menu(ui, &menu, actions),
             }));
         }
@@ -1747,7 +1747,7 @@ fn insn_menu(ui: &mut Ui, m: &Menu, actions: &mut Vec<Action>) {
     }
     item(ui, Cmd::AddNote, "Add note…", actions);
     if let Some(k) = m.keep
-        && menu_item(ui, ph::PUSH_PIN, "Keep as note", "")
+        && menu_item(ui, ph::CHECK, "Keep as note", "")
     {
         actions.push(Action::KeepNote(i.va, k.clone()));
     }

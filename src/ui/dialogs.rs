@@ -185,15 +185,15 @@ pub fn show(ctx: &Context, dialog: &mut Option<Dialog>, doc: Option<&mut Doc>, s
             Dialog::ConfirmDownload { pdb, server } => download(ui, pdb, server, doc),
             Dialog::ConfirmTouch { len, narrow: true, .. } => confirm(
                 ui,
-                &format!("{} bytes are too many to watch", commas(*len as u64)),
+                &format!("{} bytes are too many to stop at", commas(*len as u64)),
                 "Debug registers watch at most 32 bytes at a time, and only as many as are free. More works in 64-bit programs only.",
                 &[("Close", Outcome::Close)],
             ),
             Dialog::ConfirmTouch { len, .. } => confirm(
                 ui,
-                &format!("Watch {} bytes?", commas(*len as u64)),
+                &format!("Stop at {} bytes?", commas(*len as u64)),
                 "That is more than debug registers can watch, so the pages these bytes are on are protected instead. Calls into Windows that use this page may fail.",
-                &[("Cancel", Outcome::Close), ("Watch them", Outcome::Answer(Answer::Save))],
+                &[("Cancel", Outcome::Close), ("Stop at them", Outcome::Answer(Answer::Save))],
             ),
         }
     });

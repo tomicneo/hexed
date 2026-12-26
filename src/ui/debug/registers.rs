@@ -9,7 +9,7 @@ use crate::{
     dbg::{Command, Group, Register, View},
     re::flow::Want,
     ui::{
-        anim,
+        anim, classes,
         doc::Action,
         look::{Look, Phase},
         panes,
@@ -86,7 +86,7 @@ pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, look: &Look, s: &mut St
         let slot = |ui: &mut Ui| ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover()).0;
         if let Some(ip) = regs.iter().find(is_ip) {
             let r = slot(ui);
-            register(ui, r, ip, eyes, s, on, actions);
+            register(ui, r, ip, eyes, look, s, on, actions);
         }
         let rows = general.len().div_ceil(cols);
         for i in 0..rows {
@@ -94,7 +94,7 @@ pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, look: &Look, s: &mut St
             for c in 0..cols {
                 if let Some(reg) = general.get(c * rows + i) {
                     let w = (r.width() / cols as f32).floor();
-                    register(ui, Rect::from_min_size(pos2(r.left() + w * c as f32, r.top()), vec2(w, ROW)), reg, eyes, s, on, actions);
+                    register(ui, Rect::from_min_size(pos2(r.left() + w * c as f32, r.top()), vec2(w, ROW)), reg, eyes, look, s, on, actions);
                 }
             }
         }
@@ -138,8 +138,8 @@ pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, look: &Look, s: &mut St
             let resp = ui.interact(b, panes::id("debug-keep"), Sense::click());
             ui.painter().text(b.center(), Align2::CENTER_CENTER, ph::PLUS, icon(11.0), mix(FAINT(), TEXT(), anim::hover(ui.ctx(), resp.id, resp.hovered() || resp.has_focus())));
             ring(ui, b, &resp);
-            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Keep a value"));
-            if resp.on_hover_text("Keep a value here, such as [game.exe+12340]").clicked() {
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Watch a value"));
+            if resp.on_hover_text("Watch a value here, such as [game.exe+12340]").clicked() {
                 kept::add(ui, s, kept);
             }
         }
@@ -154,7 +154,7 @@ pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, look: &Look, s: &mut St
                 let r = slot(ui);
                 let w = (r.width() / cols as f32).floor();
                 for (c, reg) in line.iter().enumerate() {
-                    register(ui, Rect::from_min_size(pos2(r.left() + w * c as f32, r.top()), vec2(w, ROW)), reg, eyes, s, on, actions);
+                    register(ui, Rect::from_min_size(pos2(r.left() + w * c as f32, r.top()), vec2(w, ROW)), reg, eyes, look, s, on, actions);
                 }
             }
             ui.add_space(6.0);
@@ -176,7 +176,8 @@ fn number(name: &str) -> Option<u8> {
     ALL.iter().position(|n| *n == name || name.len() == 3 && name[1..] == **n).map(|i| i as u8)
 }
 
-fn register(ui: &mut Ui, rect: Rect, r: &Register, eyes: &Eyes, s: &mut State, on: bool, actions: &mut Vec<Action>) {
+#[expect(clippy::too_many_arguments)]
+fn register(ui: &mut Ui, rect: Rect, r: &Register, eyes: &Eyes, look: &Look, s: &mut State, on: bool, actions: &mut Vec<Action>) {
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -278,6 +279,7 @@ fn register(ui: &mut Ui, rect: Rect, r: &Register, eyes: &Eyes, s: &mut State, o
         if item(ui, ph::ARROW_BEND_DOWN_RIGHT, "Go where it points", "", (!known).then_some("This value is not an address in the program")) {
             actions.push(Action::GotoAddress(value));
         }
+        classes::offer(ui, look, eyes.doc, classes::To { va: value, ..Default::default() }, actions);
         if let Some(p) = known.then(|| eyes.pointer(value)).flatten()
             && item(ui, ph::ARROW_ELBOW_DOWN_RIGHT, "Follow the pointer stored there", "", names::region_at(eyes.view, p).is_none().then_some("What is stored there is not an address"))
         {
@@ -294,7 +296,7 @@ fn register(ui: &mut Ui, rect: Rect, r: &Register, eyes: &Eyes, s: &mut State, o
         if item(ui, ph::NUMBER_ZERO, "Set to zero", "", running) {
             actions.push(Action::Debug(Command::SetRegister(r.name.into(), 0)));
         }
-        if known && item(ui, ph::PUSH_PIN, "Keep the value it points to", "", None) {
+        if known && item(ui, ph::BINOCULARS, "Watch the value it points to", "", None) {
             actions.push(Action::Keep(format!("[{}]", r.name)));
         }
         if item(ui, ph::COPY, "Copy value", "", None) {

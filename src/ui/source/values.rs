@@ -773,7 +773,7 @@ pub(super) fn show(ui: &mut Ui, tip: &mut Tip) -> Option<Action> {
                 out = out.take().or(line(ui, &[(&format!("at {at:X}"), FAINT(), Some(Action::GotoAddress(at)))]));
             }
             if let Some(say) = &c.keep
-                && icon_button(ui, ph::PLUS, "Keep it among the variables", 18.0).clicked()
+                && icon_button(ui, ph::BINOCULARS, "Watch this value", 18.0).clicked()
             {
                 out = Some(Action::Keep(super::say::stored(say, true)));
             }

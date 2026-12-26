@@ -4,6 +4,7 @@
 //! uses it again.
 use super::{
     card::Fixed,
+    classes,
     doc::{Action, Doc},
     look::{Look, Phase},
     remark::{self, State},
@@ -234,7 +235,8 @@ pub(super) fn enter(look: &Look, doc: &mut Doc) -> Option<u64> {
 }
 
 /// What can be done with a part, above what can be done with its instruction.
-pub(super) fn menu(ui: &mut Ui, look: &Look, part: &Part, f: &Found, go: &dyn Fn(u64) -> Action, actions: &mut Vec<Action>, instruction: impl FnOnce(&mut Ui, &mut Vec<Action>)) {
+#[expect(clippy::too_many_arguments)]
+pub(super) fn menu(ui: &mut Ui, look: &Look, doc: &Doc, part: &Part, f: &Found, go: &dyn Fn(u64) -> Action, actions: &mut Vec<Action>, instruction: impl FnOnce(&mut Ui, &mut Vec<Action>)) {
     ui.set_width(270.0);
     let o = &f.operand;
     let name = if matches!(part.kind, Kind::Register(_)) { &part.name } else { o.name.as_ref().unwrap_or(&part.name) };
@@ -243,6 +245,9 @@ pub(super) fn menu(ui: &mut Ui, look: &Look, part: &Part, f: &Found, go: &dyn Fn
         && menu_item(ui, ph::ARROW_ELBOW_DOWN_RIGHT, &format!("Go to what {name} holds"), "")
     {
         actions.push(go(to));
+    }
+    if let Some(va) = f.holds {
+        classes::offer(ui, look, Some(doc), classes::To { va, stored: o.address.filter(|_| !matches!(part.kind, Kind::Register(_))), ..Default::default() }, actions);
     }
     if let Some(at) = o.address
         && menu_item(ui, ph::CROSSHAIR, &format!("Go to where {name} is"), "")
@@ -260,7 +265,7 @@ pub(super) fn menu(ui: &mut Ui, look: &Look, part: &Part, f: &Found, go: &dyn Fn
         actions.push(Action::WhereFrom(want));
     }
     if let (Some(at), Some(view), Phase::Stopped) = (o.address.filter(|_| f.now && o.size > 0), look.now, look.phase)
-        && menu_item(ui, ph::PENCIL_SIMPLE_LINE, "Stop when it changes", "")
+        && menu_item(ui, ph::PENCIL_SIMPLE_LINE, "Stop when it is written", "")
     {
         actions.push(Action::Stop { places: vec![(view.place(at), session::watch(true, at, o.size as u64))], then: Then::Stop });
     }

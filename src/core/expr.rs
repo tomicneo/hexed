@@ -11,7 +11,8 @@ pub struct Context<'a> {
     pub addresses: bool,
 }
 
-fn number(s: &str) -> Option<u64> {
+/// A number by itself: hex, or decimal behind a `#`.
+pub fn number(s: &str) -> Option<u64> {
     let s = s.replace(['_', '`'], "");
     if let Some(d) = s.strip_prefix('#') {
         return d.parse().ok();

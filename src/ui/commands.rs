@@ -2,7 +2,7 @@
 //!
 //! A command with an owner other than the app itself is carried out by that file's `run`.
 use super::{debug, look::Look, panels::Panel, widgets::ph};
-use crate::{core::export::Format, dbg::moment::When};
+use crate::{core::export::Format, dbg::{View, moment::When}};
 use eframe::egui::{Key, KeyboardShortcut, Modifiers};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -226,7 +226,8 @@ impl Def {
             RunToCursor => &["run to selection"],
             ToggleBreakpoint => &["breakpoint", "bp", "bpx", "int3"],
             Condition => &["conditional breakpoint"],
-            BreakOnWrite | BreakOnUse => &["break", "watch", "memory breakpoint", "hardware breakpoint", "data breakpoint"],
+            BreakOnWrite => &["stop when it changes", "stop when these bytes are written", "changes", "who writes it", "break", "watch", "memory breakpoint", "hardware breakpoint", "data breakpoint"],
+            BreakOnUse => &["stop when these bytes are used", "break", "watch", "memory breakpoint", "hardware breakpoint", "data breakpoint"],
             LogHere => &["tracepoint", "logpoint", "trace"],
             Record => &["trace"],
             LookBack | LookAhead => &["time travel", "history"],
@@ -234,9 +235,10 @@ impl Def {
             RunOut => &["run to user code", "just my code"],
             RunToNew => &["unpack", "oep"],
             ModuleAsFile => &["dump", "unpack"],
-            Hold => &["freeze"],
-            KeepValue | Ask => &["watch", "evaluate"],
-            Learn => &["coverage", "trace"],
+            Hold => &["freeze", "hold this thread", "let this thread run again", "unfreeze"],
+            KeepValue => &["keep this value", "keep an eye on it", "evaluate"],
+            Ask => &["ask", "question", "calculate", "watch"],
+            Learn => &["coverage", "trace", "learn while it runs", "stop learning"],
             ShowNext => &["go to origin", "show next statement"],
             Rewrite => &["assemble", "patch"],
             AddNote => &["comment"],
@@ -244,8 +246,12 @@ impl Def {
             Goto => &["jump to"],
             Graph => &["flow chart", "control flow", "blocks", "boxes", "ida"],
             Xrefs => &["xrefs", "cross references"],
-            Assistant | AssistantSetup | Explain => &["ai", "chat", "claude", "gpt", "llm"],
-            Classes | ClassHere | NewClass | ImportClasses | ExportClasses | WorkOutFields => &["reclass", "struct"],
+            Assistant => &["go to the assistant", "ask", "ai", "chat", "claude", "gpt", "llm"],
+            Explain => &["explain this", "ask", "ai", "chat", "claude", "gpt", "llm"],
+            AssistantSetup => &["ai", "chat", "claude", "gpt", "llm"],
+            InterpretAs => &["interpret as type"],
+            Classes => &["go to classes", "reclass", "struct"],
+            ClassHere | NewClass | ImportClasses | ExportClasses | WorkOutFields => &["reclass", "struct"],
             WhoWrites | WhoUses => &["what writes", "what accesses", "reclass"],
             _ => &[],
         }
@@ -305,6 +311,15 @@ pub fn possible(cmd: Cmd, look: &Look, attached: bool) -> Result<(), &'static st
     }
 }
 
+/// What a switch is called now, which is what it does next.
+pub fn switch(cmd: Cmd, learns: bool, now: Option<&View>) -> Option<&'static str> {
+    match cmd {
+        Cmd::Learn if learns => Some("Stop learning"),
+        Cmd::Hold if now.is_some_and(|v| v.threads.iter().any(|t| t.id == v.thread && t.held)) => Some("Let this thread run again"),
+        _ => None,
+    }
+}
+
 /// Letters that are not hex digits, usable where typing means nothing else. What it says in the
 /// list of shortcuts, the keys, and the command.
 const SINGLE: &[(&str, &str, Cmd)] = &[
@@ -313,7 +328,7 @@ const SINGLE: &[(&str, &str, Cmd)] = &[
     ("Add bookmark", "nm", Cmd::Bookmark),
     ("Transform", "t", Cmd::Transform),
     ("Find", "/", Cmd::Find),
-    ("Ask", "=", Cmd::Ask),
+    ("Evaluate", "=", Cmd::Ask),
     ("Where this came from", "w", Cmd::WhereFrom),
     ("Record this function", "r", Cmd::Record),
     ("Count from here", ".", Cmd::CountFromHere),
@@ -430,7 +445,7 @@ pub fn all() -> Vec<Def> {
     add(Xrefs, "Find references to here", ph::GIT_BRANCH, Some((cs, Key::X)));
     add(Bookmark, "Add bookmark", ph::BOOKMARK_SIMPLE, Some((CTRL, Key::D)));
     add(Rename, "Rename address…", ph::PENCIL_SIMPLE, Some((NONE, Key::F2)));
-    add(InterpretAs, "Interpret as type…", ph::BRACKETS_CURLY, Some((CTRL, Key::K)));
+    add(InterpretAs, "Read as a type…", ph::SHAPES, Some((CTRL, Key::K)));
     add(AddNote, "Add note…", ph::NOTE_PENCIL, Some((NONE, Key::F4)));
     add(LoadSymbols, "Load symbols from a PDB…", ph::FILE_PLUS, None);
     add(DownloadSymbols, "Download symbols", ph::DOWNLOAD_SIMPLE, None);
@@ -448,12 +463,12 @@ pub fn all() -> Vec<Def> {
     add(ShowNext, "Debug: show next instruction", ph::CROSSHAIR_SIMPLE, None);
     add(ToggleDebugPanel, "Toggle debugger panel", ph::SQUARE_SPLIT_VERTICAL, Some((CTRL, Key::J)));
     add(FocusDebugPanel, "Go to debugger panel", ph::SQUARE_SPLIT_VERTICAL, Some((cs, Key::J)));
-    add(Ask, "Ask…", ph::QUESTION, Some((cs, Key::A)));
+    add(Ask, "Evaluate…", ph::EQUALS, Some((cs, Key::A)));
     add(LogHere, "Log here and go on…", ph::SCROLL, Some((SHIFT, Key::F9)));
     add(Condition, "Breakpoint condition…", ph::FUNNEL_SIMPLE, Some((CTRL, Key::F9)));
-    add(LookBack, "Debug: look back", ph::ARROW_LEFT, Some((ALT, Key::F10)));
-    add(LookAhead, "Debug: look ahead", ph::ARROW_RIGHT, Some((ALT, Key::F11)));
-    add(Record, "Debug: record this function", ph::RECORD, Some((CTRL, Key::F11)));
+    add(LookBack, "Debug: look back", ph::REWIND, Some((ALT, Key::F10)));
+    add(LookAhead, "Debug: look ahead", ph::FAST_FORWARD, Some((ALT, Key::F11)));
+    add(Record, "Debug: record this function", ph::FILM_STRIP, Some((CTRL, Key::F11)));
     add(RunUntil, "Debug: run until…", ph::HOURGLASS, None);
     add(WhereFrom, "Where this came from", ph::ARROW_BEND_UP_LEFT, None);
     add(ThisIsInput, "This is the input", ph::DROP, None);
@@ -463,32 +478,32 @@ pub fn all() -> Vec<Def> {
     add(FlipBranch, "Debug: take the other way", ph::SHUFFLE, None);
     add(Skip, "Debug: skip this instruction", ph::SKIP_FORWARD, None);
     add(Hold, "Hold this thread", ph::HAND_PALM, None);
-    add(KeepValue, "Keep this value", ph::PUSH_PIN, None);
+    add(KeepValue, "Watch this value", ph::BINOCULARS, None);
     add(Learn, "Learn while it runs", ph::GRADUATION_CAP, None);
     add(NewRound, "New round…", ph::ARROWS_CLOCKWISE, None);
     add(Forget, "Forget what was seen", ph::ERASER, None);
     add(Rewrite, "Rewrite instruction…", ph::PENCIL_LINE, Some((SHIFT, Key::F2)));
-    add(TypeFromUse, "Make a type from how this is used", ph::BRACKETS_CURLY, None);
+    add(TypeFromUse, "Make a type from how this is used", ph::SHAPES, None);
     add(CompareModule, "Compare this module with its file", ph::GIT_DIFF, None);
     add(ModuleAsFile, "Open this module as a file", ph::FILE_PLUS, None);
-    add(BreakOnWrite, "Stop when these bytes are written", ph::PENCIL_SIMPLE_LINE, None);
-    add(BreakOnUse, "Stop when these bytes are used", ph::EYE, None);
+    add(BreakOnWrite, "Stop when it is written", ph::PENCIL_SIMPLE_LINE, None);
+    add(BreakOnUse, "Stop when it is used", ph::EYE, None);
     add(StopAtAll, "Stop at all of these", ph::RECORD, None);
     add(LogAll, "Log all of these", ph::SCROLL, None);
-    add(Explain, "Explain this", ph::SPARKLE, Some((cs, Key::E)));
+    add(Explain, "Explain with the assistant", ph::SPARKLE, Some((cs, Key::E)));
     add(WhyStopped, "Explain why it stopped", ph::SPARKLE, None);
-    add(Assistant, "Go to the assistant", ph::SPARKLE, Some((CTRL, Key::L)));
+    add(Assistant, "Show assistant", ph::SPARKLE, Some((CTRL, Key::L)));
     add(AssistantSetup, "Set up the assistant…", ph::SHIELD_CHECK, None);
     add(AllowOnce, "Allow what the assistant asks", ph::CHECK, Some((cs, Key::Y)));
     add(Deny, "Deny what the assistant asks", ph::PROHIBIT, Some((cs, Key::N)));
-    add(Classes, "Go to classes", ph::CUBE, Some((CTRL, Key::M)));
+    add(Classes, "Show classes", ph::CUBE, Some((CTRL, Key::M)));
     add(ClassHere, "Open as a class", ph::CUBE, Some((cs, Key::M)));
     add(NewClass, "New class", ph::PLUS, None);
     add(ImportClasses, "Import classes from ReClass…", ph::DOWNLOAD_SIMPLE, None);
     add(ExportClasses, "Export classes…", ph::EXPORT, None);
     add(WhoWrites, "Find out who writes this field", ph::PENCIL_SIMPLE_LINE, None);
     add(WhoUses, "Find out who uses this field", ph::EYE, None);
-    add(WorkOutFields, "Work out its fields", ph::BRACKETS_CURLY, None);
+    add(WorkOutFields, "Work out its fields", ph::SHAPES, None);
     add(CodeInMiddle, "Put code in the middle", ph::CODE, None);
     add(Definition, "Show definition", ph::BOOK_OPEN_TEXT, Some((NONE, Key::F12)));
     add(Pseudocode, "Show pseudocode", ph::BRACKETS_CURLY, Some((CTRL, Key::F5)));
@@ -513,7 +528,7 @@ pub fn all() -> Vec<Def> {
         add(Show(p), &format!("Show {}", p.label().to_lowercase()), p.icon(), Some((CTRL, key)));
     }
     add(ToggleLeft, "Toggle side panel", ph::SIDEBAR_SIMPLE, Some((CTRL, Key::B)));
-    add(ToggleRight, "Toggle inspector", ph::SQUARE_SPLIT_HORIZONTAL, Some((CTRL, Key::I)));
+    add(ToggleRight, "Toggle inspector and code", ph::SQUARE_SPLIT_HORIZONTAL, Some((CTRL, Key::I)));
     add(ToggleToolbar, "Toggle toolbar", ph::ROWS, None);
     add(ToggleInsert, "Toggle insert mode", ph::CURSOR_TEXT, Some((NONE, Key::Insert)));
     add(ToggleEndian, "Toggle endianness", ph::ARROWS_DOWN_UP, Some((CTRL, Key::E)));
@@ -560,6 +575,18 @@ mod tests {
     }
 
     /// `App::shortcuts` comes first, so a command would take the key away from the panes.
+    /// Whoever types what a command was called before still finds it.
+    #[test]
+    fn old_names_lead_to_the_new_ones() {
+        for (old, cmd) in [
+            ("interpret as type", Cmd::InterpretAs), ("ask", Cmd::Ask), ("keep this value", Cmd::KeepValue), ("keep an eye", Cmd::KeepValue), ("stop when these bytes are written", Cmd::BreakOnWrite),
+            ("stop when these bytes are used", Cmd::BreakOnUse), ("explain this", Cmd::Explain), ("go to the assistant", Cmd::Assistant), ("go to classes", Cmd::Classes), ("learn while", Cmd::Learn), ("hold this", Cmd::Hold),
+        ] {
+            let d = all().into_iter().find(|d| d.cmd == cmd).unwrap();
+            assert!(d.also().iter().any(|a| a.starts_with(old)), "{old}");
+        }
+    }
+
     #[test]
     fn none_is_taken_from_the_panes() {
         let same = |k: KeyboardShortcut| (k.logical_key, k.modifiers.command || k.modifiers.ctrl, k.modifiers.shift, k.modifiers.alt);

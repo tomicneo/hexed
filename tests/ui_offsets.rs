@@ -309,7 +309,7 @@ fn a_kept_trail_is_read_again_at_another_base() {
     let c = trail::text(doc(&h), Hop::CopyC).unwrap();
     assert_eq!(c, format!("uint8_t *kernel32 = (uint8_t *)GetModuleHandleA(\"KERNEL32.dll\");\nuint8_t *Name = kernel32 + *(uint32_t *)(kernel32 + 0x{:X});\n", exports + 12));
     // What is on the way is kept and copied from the strip too.
-    click(&mut h, "Keep this trail");
+    click(&mut h, "Watch this trail");
     assert!(last(&h).iter().any(|a| matches!(a, Action::Trail(Hop::Keep))));
     click(&mut h, "Copy this trail");
     click(&mut h, "Copy as C");

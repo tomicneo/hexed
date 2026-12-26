@@ -434,10 +434,10 @@ pub(super) fn breakpoints(ui: &mut Ui, rect: Rect, v: &View, eyes: &Eyes, s: &mu
         }
         let watch = picked.as_ref().map_or(Err(none), |r| watchable(r, &v.breakpoints));
         let size = watch.unwrap_or(1);
-        if item(ui, ph::PENCIL_SIMPLE_LINE, "Stop when these bytes are written", "", gate(watch.map(|_| ()))) {
+        if item(ui, ph::PENCIL_SIMPLE_LINE, "Stop when it is written", "", gate(watch.map(|_| ()))) {
             add(Trigger::Write(size));
         }
-        if item(ui, ph::EYE, "Stop when these bytes are used", "", gate(watch.map(|_| ()))) {
+        if item(ui, ph::EYE, "Stop when it is used", "", gate(watch.map(|_| ()))) {
             add(Trigger::ReadWrite(size));
         }
         gap(ui);

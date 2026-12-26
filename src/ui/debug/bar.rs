@@ -24,7 +24,7 @@ use crate::{
         widgets::*,
     },
 };
-use eframe::egui::{Color32, Context, CursorIcon, Id, Popup, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use eframe::egui::{Align2, Color32, Context, CursorIcon, Id, Popup, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use std::ops::Range;
 
 const BUTTON: f32 = 28.0;
@@ -199,7 +199,7 @@ pub(super) fn bar(ui: &mut Ui, rect: Rect, look: &Look, own: &mut Controls, eyes
         }
     }
     let more = tool(ui, slot(0.0), ph::DOTS_THREE, "More", None, Ok(()), DIM());
-    more_menu(&more, own, &v, exception.map(|e| e.0), story, attached, when, actions);
+    more_menu(&more, own, &v, exception.map(|e| e.0), story, look.learn.on, attached, when, actions);
     let left = x + 10.0;
 
     // ---- From the right: the panel's switch, then what can be done about the stop ----
@@ -242,7 +242,7 @@ pub(super) fn bar(ui: &mut Ui, rect: Rect, look: &Look, own: &mut Controls, eyes
     let x = left + 14.0;
     if past.is_some() {
         right = text_button(ui, right, y, "Now", "Back to now", "Show the program as it is", || actions.push(Action::Look(When::Now))) - 6.0;
-        for (glyph, name, cmd) in [(ph::ARROW_RIGHT, "Look ahead", Cmd::LookAhead), (ph::ARROW_LEFT, "Look back", Cmd::LookBack)] {
+        for (glyph, name, cmd) in [(ph::FAST_FORWARD, "Look ahead", Cmd::LookAhead), (ph::REWIND, "Look back", Cmd::LookBack)] {
             let r = Rect::from_min_size(pos2(right - BUTTON, y - BUTTON / 2.0), vec2(BUTTON, BUTTON));
             if tool(ui, r, glyph, name, Some(cmd), Ok(()), DIM()).clicked() {
                 actions.push(Action::Run(cmd));
@@ -384,6 +384,24 @@ pub(super) fn bar(ui: &mut Ui, rect: Rect, look: &Look, own: &mut Controls, eyes
         }
         end += gap + needs;
     }
+    // Learning puts marks into the code, also in the next run, so it says that it is on. Everything else comes first.
+    if look.learn.on && v.alive() && !cut {
+        let g = galley(ui, "Learning", small.clone(), DIM(), f32::INFINITY);
+        let r = Rect::from_min_max(pos2(right - g.size().x - 30.0, y - 11.0), pos2(right, y + 11.0));
+        if r.left() > end + 4.0 {
+            let resp = ui.interact(r, Id::unique("debug-learning"), Sense::click());
+            let t = anim::hover(&ctx, resp.id, resp.hovered() || resp.has_focus());
+            ui.painter().rect_filled(r, 5.0, fade(HOVER(), t));
+            let color = mix(DIM(), TEXT(), t);
+            ui.painter().text(pos2(r.left() + 6.0, y), Align2::LEFT_CENTER, ph::GRADUATION_CAP, icon(13.0), color);
+            ui.painter().galley_with_override_text_color(pos2(r.left() + 24.0, y - g.size().y / 2.0), g, color);
+            ring(ui, r, &resp);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Learning"));
+            if resp.on_hover_text("Notes what runs. Programs that check their own bytes notice. Click to stop learning").clicked() {
+                actions.push(Action::Run(Cmd::Learn));
+            }
+        }
+    }
     let all = if origin.is_empty() { told.clone() } else { format!("{told}{}{}", if told.is_empty() { "" } else { "\n" }, phrase::plain(origin)) };
     status.widget_info(|| WidgetInfo::labeled(Role::Status, true, &all));
     if cut {
@@ -517,7 +535,7 @@ fn text_button(ui: &mut Ui, right: f32, y: f32, label: &str, name: &str, tip: &s
 }
 
 #[expect(clippy::too_many_arguments)]
-fn more_menu(resp: &Response, own: &mut Controls, v: &View, exception: Option<u32>, story: Option<&Story>, attached: bool, when: When, actions: &mut Vec<Action>) {
+fn more_menu(resp: &Response, own: &mut Controls, v: &View, exception: Option<u32>, story: Option<&Story>, learns: bool, attached: bool, when: When, actions: &mut Vec<Action>) {
     let menu = || Popup::menu(resp).show(|ui| {
         ui.set_width(270.0);
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -541,7 +559,7 @@ fn more_menu(resp: &Response, own: &mut Controls, v: &View, exception: Option<u3
         let all = commands::all();
         let mut offer = |ui: &mut Ui, cmds: &[Cmd]| {
             for d in cmds.iter().filter_map(|c| all.iter().find(|d| d.cmd == *c)) {
-                let name = capital(d.name.trim_start_matches("Debug: "));
+                let name = commands::switch(d.cmd, learns, Some(v)).map_or_else(|| capital(d.name.trim_start_matches("Debug: ")), Into::into);
                 if item(ui, d.icon, &name, &d.keys(), allowed(d.cmd, v, attached, when).err()) {
                     actions.push(Action::Run(d.cmd));
                 }
@@ -551,8 +569,9 @@ fn more_menu(resp: &Response, own: &mut Controls, v: &View, exception: Option<u3
         gap(ui);
         offer(ui, &[Cmd::Record, Cmd::LookBack, Cmd::LookAhead, Cmd::ShowNext]);
         gap(ui);
-        submenu(ui, ph::DOTS_THREE, "More", |ui| offer(ui, &[Cmd::Learn, Cmd::NewRound, Cmd::Hold, Cmd::ModuleAsFile]));
-        offer(ui, &[Cmd::DebugDetach]);
+        offer(ui, &[Cmd::Learn, Cmd::NewRound, Cmd::Hold]);
+        gap(ui);
+        offer(ui, &[Cmd::ModuleAsFile, Cmd::DebugDetach]);
         if let Some(Origin::Launch(l)) = own.state.origin.clone()
             && item(ui, ph::SLIDERS_HORIZONTAL, "Change how it starts…", "", None)
         {

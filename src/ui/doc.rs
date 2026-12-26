@@ -48,6 +48,8 @@ pub enum Action {
     Panes(panes::Do),
     /// Bring a view up and give it the keyboard.
     Reveal(panes::View),
+    /// Something of another view that is to be seen in Classes.
+    Classes(super::classes::Go),
     /// Use a layout saved under this name, or remove it.
     Layout(String),
     Unsave(String),

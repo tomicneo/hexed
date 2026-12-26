@@ -56,8 +56,13 @@ pub(super) fn here(app: &App, doc: &Doc, at: u64) -> Option<(String, String)> {
     let mark = doc.know.marks.innermost(at).filter(|m| matches!(&m.ty, Type::Named(n) if doc.know.types.get(n).is_some_and(|d| matches!(d.kind, Kind::Struct(_) | Kind::Union(_)))));
     let start = mark.map_or(at, |m| m.range.start);
     let ty = mark.map_or(String::new(), |m| if let Type::Named(n) = &m.ty { n.to_string() } else { String::new() });
+    Some((address(app, doc, start)?, ty))
+}
+
+/// How the pane writes the address of an offset in a document.
+pub(super) fn address(app: &App, doc: &Doc, at: u64) -> Option<String> {
     let slide = if subject(app) == Some(doc.id) { 0 } else { app.debug.look().on(doc).slide };
-    Some((format!("0x{:X}", doc.va(start)?.wrapping_add(slide)), ty))
+    Some(format!("0x{:X}", doc.va(at)?.wrapping_add(slide)))
 }
 
 /// What the classes of a document are looked at with. Those of a file are about its own bytes, whatever

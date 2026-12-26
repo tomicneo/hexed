@@ -348,7 +348,7 @@ fn a_trail_and_the_heading() {
     assert_eq!(doc(&h).view.cursor, table.start);
     scroll(&mut h, table.start + 0x100);
     let head = h.get_by_label("Back to the start of Function table").rect();
-    let strip = h.get_by_label("Keep this trail").rect();
+    let strip = h.get_by_label("Watch this trail").rect();
     assert!(!head.intersects(strip), "{head:?} {strip:?}");
     shot(&mut h, "bounds-trail");
 }

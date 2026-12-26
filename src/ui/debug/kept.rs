@@ -23,6 +23,7 @@ use crate::{
     },
     ui::{
         app::App,
+        classes,
         commands::{Cmd, keys_for, shortcut_for},
         doc::{Action, Doc},
         look::{Look, Phase},
@@ -361,7 +362,7 @@ pub(super) fn show(ui: &mut Ui, eyes: &Eyes, look: &Look, s: &mut Panel, st: &mu
     if n > FEW {
         let r = slot(ui);
         let text = if open { "Show fewer".into() } else { format!("{} more", n - FEW) };
-        let resp = cell(ui, r, panes::id("debug-kept-more"), false, if open { "Show fewer kept values".into() } else { format!("{text} kept values") });
+        let resp = cell(ui, r, panes::id("debug-kept-more"), false, if open { "Show fewer watched values".into() } else { format!("{text} watched values") });
         text_at(ui, pos2(r.left() + PAD, r.center().y), &text, theme::ui(11.5), mix(FAINT(), TEXT(), resp.hovered() as u8 as f32 * 0.6), r.width());
         if resp.clicked() {
             st.all = !open;
@@ -491,8 +492,8 @@ pub(super) fn row(ui: &mut Ui, r: Rect, id: Id, column: f32, i: usize, eyes: &Ey
     let no = match (place, armed) {
         _ if !on => Some("The program is not running any more"),
         (_, Some(_)) => None,
-        (None, _) if line.own => Some("Only something of 1, 2, 4 or 8 bytes in memory can be watched"),
-        (None, _) => Some("Only a value in memory can be watched, such as [game.exe+12340]"),
+        (None, _) if line.own => Some("Only writes to 1, 2, 4 or 8 bytes in memory can stop the program"),
+        (None, _) => Some("Only writes to memory can stop the program, such as to [game.exe+12340]"),
         _ => free_register(&eyes.view.breakpoints).err(),
     };
     // It is found again by its path after every restart, and follows it.
@@ -516,12 +517,15 @@ pub(super) fn row(ui: &mut Ui, r: Rect, id: Id, column: f32, i: usize, eyes: &Ey
         if item(ui, ph::ARROW_BEND_DOWN_RIGHT, "Go where it points", "", points.is_none().then_some("This value is not an address in the program")) {
             actions.extend(points.map(Action::GotoAddress));
         }
+        if let Some(va) = points {
+            classes::offer(ui, look, eyes.doc, classes::To { va, stored: *address, way: split(text).0, ..Default::default() }, actions);
+        }
         if let Some(at) = address
             && item(ui, ph::CROSSHAIR_SIMPLE, "Go to where it is stored", "", None)
         {
             actions.push(Action::GotoAddress(*at));
         }
-        if item(ui, ph::RECORD, if armed.is_some() { "Do not stop when it changes" } else { "Stop when it changes" }, &keys_for(Cmd::ToggleBreakpoint), no) {
+        if item(ui, ph::RECORD, if armed.is_some() { "No longer stop when it is written" } else { "Stop when it is written" }, &keys_for(Cmd::ToggleBreakpoint), no) {
             actions.extend(flip);
         }
         if item(ui, ph::COPY, "Copy value", "", None) {
@@ -531,7 +535,7 @@ pub(super) fn row(ui: &mut Ui, r: Rect, id: Id, column: f32, i: usize, eyes: &Ey
             actions.push(Action::CopyText(split(&shown(text).0).0.into(), "Expression copied"));
         }
         change |= item(ui, ph::PENCIL_SIMPLE, "Change or name it", "Enter", None);
-        remove |= item(ui, ph::TRASH, "Keep it no longer", "Delete", None);
+        remove |= item(ui, ph::TRASH, "Watch it no longer", "Delete", None);
     });
     if change {
         self::change(ui, s, st, i);

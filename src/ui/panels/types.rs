@@ -5,10 +5,11 @@ use crate::{
     re::{
         links::Table,
         template::{Node, PRESETS},
-        types::{Kind, Mark, Origin, Prim, Type, Types, read},
+        types::{Def, Kind, Mark, Origin, Prim, Type, Types, read},
     },
     ui::{
         anim,
+        classes::Go,
         commands::{Cmd, keys_for},
         doc::{Action, Doc},
         look::Look,
@@ -128,7 +129,7 @@ struct Here {
 
 fn cursor(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
     if doc.is_empty() {
-        empty(ui, ph::BRACKETS_CURLY, "No bytes to read", "This file is empty.");
+        empty(ui, ph::SHAPES, "No bytes to read", "This file is empty.");
         return;
     }
     let key = panes::id(("types-here", doc.id));
@@ -187,7 +188,7 @@ fn values(doc: &Doc, s: &mut Here, mark: &Mark) -> Arc<Tree> {
 }
 
 fn interpret(ui: &mut Ui, accent: bool, actions: &mut Vec<Action>) {
-    if link(ui, "Interpret as…", accent).on_hover_text(format!("Pick any type for these bytes  {}", keys_for(Cmd::InterpretAs))).clicked() {
+    if link(ui, "Read as a type…", accent).on_hover_text(format!("Pick any type for these bytes  {}", keys_for(Cmd::InterpretAs))).clicked() {
         actions.push(Action::Run(Cmd::InterpretAs));
     }
 }
@@ -220,6 +221,10 @@ fn known(ui: &mut Ui, doc: &mut Doc, s: &mut Here, around: &[&Mark], level: usiz
         resp.on_hover_text(&about);
     }
 
+    let class = match &m.ty {
+        Type::Named(n) if doc.va(m.range.start).is_some() && doc.know.types.get(n).is_some_and(is_class) => Some(n.to_string()),
+        _ => None,
+    };
     links(ui, |ui| {
         interpret(ui, false, actions);
         if matches!(m.origin, Origin::Guess | Origin::Derived | Origin::Seen) && link(ui, "Keep", true).on_hover_text("Make this yours, so it stays whatever else is found").clicked() {
@@ -228,6 +233,14 @@ fn known(ui: &mut Ui, doc: &mut Doc, s: &mut Here, around: &[&Mark], level: usiz
         let (label, tip) = if m.origin == Origin::User { ("Remove", "Go back to what hexed finds here") } else { ("Not this", "Stop reading these bytes this way") };
         if link(ui, label, false).on_hover_text(tip).clicked() {
             actions.push(Action::ClearType(m.range.start));
+        }
+        // The words have no room for another one.
+        if let Some(class) = class {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icon_button(ui, ph::CUBE, "Open in Classes", 24.0).clicked() {
+                    actions.push(Action::Classes(Go::Here(m.range.start, class)));
+                }
+            });
         }
     });
     ui.add_space(4.0);
@@ -239,6 +252,11 @@ fn known(ui: &mut Ui, doc: &mut Doc, s: &mut Here, around: &[&Mark], level: usiz
     let t = values(doc, s, m);
     let id = panes::id(("types-tree", doc.id, m.range.start));
     tree(ui, doc, id, &t.nodes, Some(&t.mark), true, actions);
+}
+
+/// Whether Classes can lay it over memory.
+fn is_class(t: &Def) -> bool {
+    matches!(t.kind, Kind::Struct(_) | Kind::Union(_))
 }
 
 fn links(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
@@ -877,8 +895,8 @@ struct Draft {
     /// neither comes from somebody else.
     seen: Option<String>,
     sent: Option<String>,
-    /// Name and size of the types that were read last without a mistake.
-    list: Arc<Vec<(Arc<str>, u32)>>,
+    /// Name and size of the types that were read last without a mistake, and whether they are classes.
+    list: Arc<Vec<(Arc<str>, u32, bool)>>,
     list_for: Option<u64>,
 }
 
@@ -897,11 +915,13 @@ pub(crate) fn yours(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
     let error = if doc.describing() { String::new() } else { doc.know.error.clone() };
     let (line, message) = template::located(&error);
 
+    note(ui, "The same types are in Classes, where they can be drawn over memory", FAINT());
+    ui.add_space(4.0);
     let id = panes::id(("types-source", doc.id));
     let mut changed = template::editor(ui, id, &mut d.text, "Your types", EXAMPLE, line, !error.is_empty()).changed();
     if error.is_empty() && d.list_for != Some(doc.revision) {
         let own = doc.know.types.libs.iter().find(|l| l.name == "Yours");
-        d.list = Arc::new(own.map(|l| l.defs.iter().map(|t| (t.name.clone(), t.size)).collect()).unwrap_or_default());
+        d.list = Arc::new(own.map(|l| l.defs.iter().map(|t| (t.name.clone(), t.size, is_class(t))).collect()).unwrap_or_default());
         d.list_for = Some(doc.revision);
     }
 
@@ -932,10 +952,11 @@ pub(crate) fn yours(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
         }
         let at = doc.selected().start;
         super::common::list(ui, "own", 28.0, list.len(), None, |ui, i| {
-            let (name, size) = &list[i];
+            let (name, size, class) = &list[i];
             let (rect, resp) = named_row(ui, 28.0, false, &format!("Use {name}"));
             let y = rect.center().y;
-            let edge = text_right(ui, pos2(rect.right() - PAD, y), &plural(*size as u64, "byte", "bytes"), theme::ui(11.0), FAINT());
+            let side = Rect::from_center_size(pos2(rect.right() - PAD - 8.0, y), vec2(24.0, 24.0));
+            let edge = text_right(ui, pos2(side.left() - 2.0, y), &plural(*size as u64, "byte", "bytes"), theme::ui(11.0), FAINT());
             text_at(ui, pos2(rect.left() + PAD, y), name, mono(12.0), TEXT(), edge - rect.left() - PAD - 8.0);
             if *size > 0 {
                 span(&resp, at..(at + *size as u64).min(doc.len()), &mut doc.view);
@@ -945,6 +966,9 @@ pub(crate) fn yours(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
                 turn(ui.ctx(), View::Cursor);
             }
             resp.on_hover_text(format!("Read the bytes at {at:X} as {name}"));
+            if *class && icon_button(&mut ui.new_child(UiBuilder::new().max_rect(side)), ph::CUBE, &format!("Open {name} in Classes"), 24.0).clicked() {
+                actions.push(Action::Classes(Go::Of(name.to_string())));
+            }
         });
     }
     // At once, so that nobody who changes a class works on an older text. They are read after a pause.

@@ -425,7 +425,7 @@ fn what_lowers_the_health() {
         }
         w.key(NONE, Key::F9);
         w.settle();
-        w.says("Watching 4 bytes at ");
+        w.says("Stops when 4 bytes at ");
         w.until("it is watched", |w| w.view().breakpoints.iter().any(|b| b.address.is_some()));
         // The stop names the writer.
         let bar = w.stops(|w| w.press(ARROW));
@@ -783,7 +783,7 @@ fn a_watch_follows_its_path() {
         w.runs();
         w.stops(|w| w.click("Pause"));
         let path = format!("[{}+{:X}]+18", f.name, f.exports["me"]);
-        w.click("Keep a value");
+        w.click("Watch a value");
         w.typed(&format!("dword [{path}] as health"));
         w.key(NONE, Key::Enter);
         w.settle();
@@ -830,7 +830,7 @@ fn a_watch_waits_for_its_path() {
         w.play(BEGIN);
         w.stops(|w| w.click("Pause"));
         let path = format!("[[{}+{:X}]+8]", f.name, f.exports["world"]);
-        w.click("Keep a value");
+        w.click("Watch a value");
         w.typed(&format!("dword [{path}]"));
         w.key(NONE, Key::Enter);
         w.settle();

@@ -27,6 +27,7 @@ use crate::{
     re::{
         eval::Naming,
         image::{Image, SymbolKind},
+        links,
         sym::Source,
         types::{Kind, Mark, Type, Types, parse, read},
     },
@@ -528,7 +529,12 @@ impl Palette {
             return;
         }
         if self.mode == Mode::Goto {
-            if key(Key::Enter) > 0 && let Some(Ok(off)) = doc.map(|d| evaluate(d, look, &self.query)) {
+            let all = doc.map(|d| readings(d, look, &self.query)).unwrap_or_default();
+            if !all.is_empty() {
+                let step = key(Key::ArrowDown) as isize - key(Key::ArrowUp) as isize;
+                self.selected = (self.selected.min(all.len() - 1) as isize + step).rem_euclid(all.len() as isize) as usize;
+            }
+            if key(Key::Enter) > 0 && let Some(off) = all.get(self.selected).map(|r| r.at).or_else(|| evaluate(doc?, look, &self.query).ok()) {
                 actions.push(Action::Goto(off));
                 self.close(ctx);
             }
@@ -719,11 +725,11 @@ impl Palette {
             Mode::Commands => (ph::MAGNIFYING_GLASS, "Run a command"),
             Mode::Themes => (ph::PALETTE, "Choose a theme"),
             Mode::Goto => (ph::ARROW_BEND_DOWN_RIGHT, "Address, symbol or expression"),
-            Mode::Types => (ph::BRACKETS_CURLY, "Type name, such as UNICODE_STRING"),
+            Mode::Types => (ph::SHAPES, "Type name, such as UNICODE_STRING"),
             Mode::Symbols => (ph::AT, "Symbol or section name"),
             Mode::Files => (ph::FILE_MAGNIFYING_GLASS, "Source file, such as main.cpp:42"),
-            Mode::Ask if self.own => (ph::QUESTION, "Variables, such as player->health > 5"),
-            Mode::Ask => (ph::QUESTION, "Registers, names, [memory] and what to do with them"),
+            Mode::Ask if self.own => (ph::EQUALS, "Variables, such as player->health > 5"),
+            Mode::Ask => (ph::EQUALS, "Registers, names, [memory] and what to do with them"),
             Mode::Prompt => match self.prompt {
                 Some(Prompt::Log(..)) if self.own => (ph::SCROLL, "What to log, such as pass {i}"),
                 Some(Prompt::Condition(..)) if self.own => (ph::FUNNEL_SIMPLE, "Stop only when this holds, such as i == 12"),
@@ -788,15 +794,17 @@ impl Palette {
         let text: &str = match self.mode {
             Mode::Themes => "Enter keeps it, Escape goes back to the one before",
             _ if doc.is_none() => "Open a file to see every command",
-            Mode::Commands if doc.is_some_and(|d| !source::files(d).is_empty()) => "Type : for an address, @ for a symbol, # for a type, / for a source file, = for a question",
-            Mode::Commands => "Type : for an address, @ for a symbol, # for a type or = for a question",
+            Mode::Commands if doc.is_some_and(|d| !source::files(d).is_empty()) => "Type : for an address, @ for a symbol, # for a type, / for a source file, = to evaluate",
+            Mode::Commands => "Type : for an address, @ for a symbol, # for a type or = to evaluate",
             Mode::Prompt => match self.prompt {
                 Some(Prompt::Condition(..)) => "Enter keeps the condition. Empty stops every time",
                 Some(Prompt::Log(..)) => "Enter logs here and goes on. Empty logs the arguments",
                 _ => "Enter skips the call",
             },
+            Mode::Ask if self.query.trim().is_empty() => "Evaluate an expression. Backspace returns to commands",
             Mode::Ask if self.hits.is_empty() => "Backspace returns to commands",
             Mode::Ask => "Enter does what is selected",
+            Mode::Goto if doc.is_some_and(|d| readings(d, look, &self.query).len() > 1) => "Enter goes there. The arrow keys choose another reading",
             Mode::Goto | Mode::Symbols if !self.query.is_empty() => "Enter goes there",
             Mode::Goto | Mode::Symbols | Mode::Files => "Backspace returns to commands",
             Mode::Types => &chosen().map_or("Backspace returns to commands".into(), |o| match &o.ty {
@@ -1014,6 +1022,38 @@ impl Palette {
         None
     }
 
+    /// The places that a number can mean, each in a row to choose.
+    fn read_as(&mut self, ui: &mut Ui, all: &[Reading], actions: &mut Vec<Action>) -> Option<usize> {
+        let height = anim::smooth(ui.ctx(), Id::unique("palette-height"), all.len() as f32 * ROW, 34.0);
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let mut p = ui.new_child(UiBuilder::new().max_rect(area));
+        p.shrink_clip_rect(area);
+        let line = |y: f32| Rect::from_min_size(pos2(area.left() + 8.0, area.top() + y), vec2(area.width() - 16.0, ROW));
+        self.selected = self.selected.min(all.len() - 1);
+        let y = anim::glide(p.ctx(), Id::unique("palette-marker"), self.selected as f32 * ROW, 40.0);
+        world().here(p.painter(), Here::Item, line(y), 1.0);
+        let moved = p.input(|i| i.pointer.is_moving());
+        for (i, r) in all.iter().enumerate() {
+            let rect = line(i as f32 * ROW);
+            let resp = p.interact(rect, Id::unique(("palette-reading", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.hovered() && moved {
+                self.selected = i;
+            }
+            let on = i == self.selected;
+            let (x, y) = (rect.left() + 12.0, rect.center().y);
+            let end = text_at(&p, pos2(x, y), &r.what, theme::ui(12.5), DIM(), 170.0);
+            let end = text_at(&p, pos2(end + 8.0, y), &format!("{:X}", r.number), mono(14.0), if on { TEXT() } else { mix(DIM(), TEXT(), 0.55) }, 170.0);
+            let g = galley(&p, &r.place, mono(12.0), FAINT(), rect.right() - end - 32.0);
+            p.painter().galley(pos2(rect.right() - 12.0 - g.size().x, y - g.size().y / 2.0), g, FAINT());
+            resp.widget_info(|| WidgetInfo::selected(Role::ListBoxOption, true, on, format!("{} {:X}", r.what, r.number)));
+            if resp.clicked() {
+                actions.push(Action::Goto(r.at));
+                self.open = false;
+            }
+        }
+        None
+    }
+
     fn goto(&mut self, ui: &mut Ui, doc: Option<&Doc>, look: &Look, actions: &mut Vec<Action>) -> Option<usize> {
         let doc = doc?;
         if self.query.trim().is_empty() {
@@ -1032,6 +1072,10 @@ impl Palette {
             ];
             self.examples(ui, &all, 112.0);
             return None;
+        }
+        let all = readings(doc, look, &self.query);
+        if !all.is_empty() {
+            return self.read_as(ui, &all, actions);
         }
         let result = evaluate(doc, look, &self.query);
         let height = anim::smooth(ui.ctx(), Id::unique("palette-height"), 96.0, 34.0);
@@ -1071,6 +1115,63 @@ impl Palette {
     }
 }
 
+/// One of several places that a number can mean in "Go to".
+struct Reading {
+    /// `Offset`, `Address`, or `In game.exe`.
+    what: String,
+    number: u64,
+    /// Position in the document.
+    at: u64,
+    /// Section and nearest name.
+    place: String,
+}
+
+/// What a number by itself can mean, if that is more than one place with bytes. First what `evaluate` makes of it,
+/// so that Enter does what it always did. The listing draws only the end of an address, so a number may also be that.
+fn readings(doc: &Doc, look: &Look, query: &str) -> Vec<Reading> {
+    let q = query.trim();
+    let Some(n) = expr::number(q).filter(|_| !q.starts_with(['#', '+', '-'])) else { return vec![] };
+    let (img, asking) = (doc.image.as_deref(), Asking::new(doc, look));
+    // Letters can be a name as well, which then counts.
+    let named = img.and_then(|i| i.resolve(q)).is_some() || asking.read(q).ok().and_then(|a| asking.value(&a).ok()).is_some_and(|v| !matches!(v, Value::Number { v, .. } if v == n as u128));
+    let Some(img) = img.filter(|_| !named) else { return vec![] };
+    let live = doc.live.is_some();
+    let mut all: Vec<Reading> = vec![];
+    let mut add = |what: String, number: u64, at: Option<u64>| {
+        let Some(at) = at.filter(|&o| o < doc.len() && !all.iter().any(|r| r.at == o)) else { return };
+        let near = img.offset_to_va(at).and_then(|va| img.locate(va));
+        let place = img.section_at(at).map(|s| s.name.clone()).into_iter().chain(near).collect::<Vec<_>>().join(", ");
+        all.push(Reading { what, number, at, place });
+    };
+    let first = evaluate(doc, look, q).ok();
+    let address = |va: u64| offset_of(doc, &asking, va);
+    add(if first == Some(n) { "Offset" } else { "Address" }.into(), n, first);
+    if !live {
+        add("Address".into(), n, address(n.wrapping_add(asking.ev.slide)));
+    }
+    // The module that one is in, or on the stack and the heap the one whose code is shown.
+    let within = [doc.view.cursor, doc.code()].into_iter().filter_map(|o| doc.va(o));
+    let module = if live {
+        within.clone().find_map(|va| asking.ev.modules.iter().find(|m| va.checked_sub(m.base).is_some_and(|d| d < m.size))).map(|m| (format!("In {}", m.name), m.base..m.base.saturating_add(m.size)))
+    } else {
+        let start = links::module::base(&doc.env(), doc.view.cursor).or_else(|| links::module::base(&doc.env(), doc.code())).unwrap_or(img.base);
+        img.span().map(|s| ("Address".into(), start..s.end))
+    };
+    if let Some((what, range)) = module {
+        let slide = asking.ev.slide;
+        let mut one = |va: u64| if range.contains(&va) { add(what.clone(), va, address(va.wrapping_add(slide))) };
+        one(range.start.wrapping_add(n));
+        // As the listing draws it: only the last digits, with those before them left out.
+        let shown = super::dock::digits(doc, &asking.ev).max(format!("{n:X}").len()) as u32 * 4;
+        if shown < 64 {
+            let end = (range.start >> shown << shown) | n;
+            one(if end < range.start { end.wrapping_add(1 << shown) } else { end });
+        }
+    }
+    all.truncate(3);
+    if all.len() < 2 && first.is_some() { vec![] } else { all }
+}
+
 /// A line in the list of commands.
 struct Entry {
     name: String,
@@ -1105,7 +1206,7 @@ fn available(doc: Option<&Doc>, layouts: &[String], look: &Look, attached: bool)
         _ => program || !commands::needs_program(cmd),
     };
     let table = commands::all().into_iter().filter(|d| (d.global || doc.is_some()) && makes_sense(d.cmd));
-    let mut v: Vec<Entry> = table.map(|d| Entry { keys: d.keys(), also: d.also(), state: commands::possible(d.cmd, look, attached), ..Entry::new(d.name, d.icon, Action::Run(d.cmd)) }).collect();
+    let mut v: Vec<Entry> = table.map(|d| Entry { keys: d.keys(), also: d.also(), state: commands::possible(d.cmd, look, attached), ..Entry::new(commands::switch(d.cmd, look.learn.on, look.now.map(|v| &**v)).map_or(d.name, Into::into), d.icon, Action::Run(d.cmd)) }).collect();
     if look.looks() {
         // The same key only stops looking here, and there is nothing else to let go of.
         v.retain(|e| !matches!(e.act, Action::Run(Cmd::DebugDetach)));
@@ -1119,7 +1220,9 @@ fn available(doc: Option<&Doc>, layouts: &[String], look: &Look, attached: bool)
         return v;
     }
     v.extend(Do::ALL.map(|d| Entry { keys: d.keys().as_ref().map(commands::keys).unwrap_or_default(), also: d.also(), ..Entry::new(d.label(), d.icon(), Action::Panes(d)) }));
-    let views = View::ALL.into_iter().filter(|v| !panes::SIDE.contains(v) && if v.kind() == panes::Kind::Debug { program } else { doc.is_some() });
+    // Those with a command of their own are in the table.
+    let twice = [View::Pseudo, View::Classes, View::Assistant];
+    let views = View::ALL.into_iter().filter(|v| !panes::SIDE.contains(v) && !twice.contains(v) && if v.kind() == panes::Kind::Debug { program } else { doc.is_some() });
     v.extend(views.map(|v| Entry::new(format!("Show {}", v.label().to_lowercase()), v.icon(), Action::Reveal(v))));
     v.extend(doc.map_or(&[][..], trail::landmarks).iter().map(|(name, at)| Entry::new(name, ph::ARROW_ELBOW_DOWN_RIGHT, Action::Goto(*at))));
     v.extend(doc.map(files).unwrap_or_default());
@@ -1127,8 +1230,8 @@ fn available(doc: Option<&Doc>, layouts: &[String], look: &Look, attached: bool)
     v.extend(layouts.iter().map(|n| Entry::new(format!("Remove layout: {n}"), ph::TRASH, Action::Unsave(n.clone()))));
     if let Some(m) = look.moment.filter(|_| look.phase == super::look::Phase::Stopped) {
         let past = m.when != When::Now;
-        let back = past.then(|| Entry { keys: "Esc".into(), ..Entry::new("Back to now", ph::ARROW_LEFT, Action::Look(When::Now)) });
-        let chips = doc.map(|d| offers::now(&look.on(d), look.story)).unwrap_or_default().into_iter().map(|c| Entry::new(c.label, ph::SPARKLE, c.act));
+        let back = past.then(|| Entry { keys: "Esc".into(), ..Entry::new("Back to now", ph::FAST_FORWARD, Action::Look(When::Now)) });
+        let chips = doc.map(|d| offers::now(&look.on(d), look.story)).unwrap_or_default().into_iter().map(|c| Entry::new(c.label, ph::LIGHTBULB, c.act));
         v.extend(back.into_iter().chain(chips).take(4).map(|e| Entry { here: true, ..e }));
     }
     v
@@ -1169,7 +1272,7 @@ fn own_deeds(doc: &Doc, look: &Look, typed: &str) -> Vec<Entry> {
         v.extend(a.leads.map(|va| Entry::new("Go where it points", ph::ARROW_BEND_DOWN_RIGHT, Action::GotoAddress(va))));
         v.extend(a.at.map(|(va, _)| Entry::new("Go to its bytes", ph::CROSSHAIR_SIMPLE, Action::GotoAddress(va))));
     }
-    v.push(Entry::new("Keep an eye on it", ph::PUSH_PIN, Action::Keep(stored.clone())));
+    v.push(Entry::new("Watch this value", ph::BINOCULARS, Action::Keep(stored.clone())));
     let truth = at.as_ref().is_none_or(|a| a.holds.is_ok());
     // Nothing stops a program that is only looked at.
     let stops = |p: &Place| !look.now.is_some_and(|v| v.only_looks_at(p));
@@ -1185,7 +1288,7 @@ fn own_deeds(doc: &Doc, look: &Look, typed: &str) -> Vec<Entry> {
     if let Some((va, size)) = at.and_then(|a| a.at)
         && let Some(view) = look.now.filter(|v| v.debugged())
     {
-        v.push(Entry::new("Stop when it changes", ph::PENCIL_SIMPLE_LINE, Action::Stop { places: vec![(view.place(va), session::watch(true, va, size))], then: Then::Stop }));
+        v.push(Entry::new("Stop when it is written", ph::PENCIL_SIMPLE_LINE, Action::Stop { places: vec![(view.place(va), session::watch(true, va, size))], then: Then::Stop }));
     }
     v
 }
@@ -1205,7 +1308,7 @@ fn own_answer(ui: &mut Ui, doc: &Doc, look: &Look, typed: &str) {
     let wrong = || Asking::new(doc, look).place().and_then(|at| source::say::wrong(doc, at, typed, false));
     let spoken = match look.moment.and_then(|m| source::say::answer(doc, m, typed)) {
         Some(Ok(a)) => {
-            text_at(ui, pos2(x, area.top() + 25.0), a.text.as_deref().unwrap_or("Has no short form, keep it to look into it"), if a.text.is_some() { mono(18.0) } else { theme::ui(13.5) }, if a.text.is_some() { TEXT() } else { DIM() }, room);
+            text_at(ui, pos2(x, area.top() + 25.0), a.text.as_deref().unwrap_or("Has no short form, watch it to look into it"), if a.text.is_some() { mono(18.0) } else { theme::ui(13.5) }, if a.text.is_some() { TEXT() } else { DIM() }, room);
             if !a.ty.is_empty() {
                 cell(x, "Type", &a.ty, 230.0);
             }
@@ -1236,7 +1339,7 @@ fn deeds(doc: &Doc, look: &Look, typed: &str, ask: &Ask) -> Vec<Entry> {
     {
         v.push(Entry::new("Go there", ph::ARROW_BEND_DOWN_RIGHT, Action::GotoAddress(va)));
     }
-    v.push(Entry::new("Keep this value", ph::PUSH_PIN, Action::Keep(typed.clone())));
+    v.push(Entry::new("Watch this value", ph::BINOCULARS, Action::Keep(typed.clone())));
     let bare = session::bare(&typed).to_string();
     // Nothing stops a program that is only looked at.
     let stops = |p: &Place| !look.now.is_some_and(|v| v.only_looks_at(p));
@@ -1249,7 +1352,7 @@ fn deeds(doc: &Doc, look: &Look, typed: &str, ask: &Ask) -> Vec<Entry> {
         v.push(Entry::new("Run until it holds", ph::HOURGLASS, Action::Debug(Command::RunUntil(ask.clone()))));
     }
     if let Some(places) = session::changes(&asking, ask, look).filter(|all| all.iter().all(|p| stops(&p.0))) {
-        v.push(Entry::new("Stop when it changes", ph::PENCIL_SIMPLE_LINE, Action::Stop { places, then: Then::Stop }));
+        v.push(Entry::new("Stop when it is written", ph::PENCIL_SIMPLE_LINE, Action::Stop { places, then: Then::Stop }));
     }
     v
 }
@@ -1474,7 +1577,7 @@ fn symbol_row(ui: &Ui, rect: Rect, doc: Option<&Doc>, idx: usize, marks: &[usize
 fn type_row(ui: &Ui, rect: Rect, doc: &Doc, o: &Offer, marks: &[usize], on: bool) -> String {
     let (a, b) = (rect.top() + 15.0, rect.top() + 32.0);
     let (l, r) = (rect.left() + 12.0, rect.right() - 12.0);
-    ui.painter().text(pos2(l, a), Align2::LEFT_CENTER, if o.guess.is_some() { ph::SPARKLE } else { ph::BRACKETS_CURLY }, theme::icon(15.0), if on { LINK() } else { FAINT() });
+    ui.painter().text(pos2(l, a), Align2::LEFT_CENTER, if o.guess.is_some() { ph::LIGHTBULB } else { ph::SHAPES }, theme::icon(15.0), if on { LINK() } else { FAINT() });
     let mut bytes = plural(o.size, "byte", "bytes");
     if o.at != doc.selected().start {
         bytes += &format!(" at {:X}", o.at);

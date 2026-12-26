@@ -20,7 +20,7 @@ use hexed::{
     },
     ui::{
         App,
-        classes::{Act, For},
+        classes::{Act, For, Go},
         commands::{self, Cmd},
         debug::{self, Debugger, Origin, Space, StandIn, Start, Tab},
         doc::{Action, Doc},
@@ -585,7 +585,7 @@ fn watching_the_selection() {
     click(&mut h, "Add a breakpoint");
     steps(&mut h, 20);
     shot(&mut h, "watch-menu");
-    click(&mut h, "Stop when these bytes are written");
+    click(&mut h, "Stop when it is written");
     match &sent(&mut h)[..] {
         [Command::AddBreakpoint(b)] => {
             assert_eq!(b.trigger, Trigger::Write(4));
@@ -943,7 +943,7 @@ fn kept_values_stand_below_the_flags() {
     assert!(h.query_by_label("key \"KEY-7F3A-19C2-EE40-B8D1-004\"").is_some());
     assert!(h.query_by_label_contains("[[rbx+80]+100]").is_none(), "three, and the rest is asked for");
     shot(&mut h, "kept");
-    click(&mut h, "2 more kept values");
+    click(&mut h, "2 more watched values");
     assert!(h.query_by_label(&format!("[[rbx+80]+100] {:X}", t + 0x1200)).is_some());
     assert!(h.query_by_label_contains("[123456] The memory at 123456 cannot be read").is_some());
     steps(&mut h, 20);
@@ -963,7 +963,7 @@ fn kept_values_stand_below_the_flags() {
     click(&mut h, "key \"KEY-7F3A-19C2-EE40-B8D1-004\"");
     h.state_mut().actions.clear();
     press(&mut h, Key::F9);
-    assert!(matches!(&h.state().actions[..], [Action::Error(e)] if e.contains("Only a value in memory")), "{:?}", h.state().actions);
+    assert!(matches!(&h.state().actions[..], [Action::Error(e)] if e.contains("Only writes to memory")), "{:?}", h.state().actions);
 
     // Typed over in place, and taken away.
     h.state_mut().actions.clear();
@@ -975,7 +975,7 @@ fn kept_values_stand_below_the_flags() {
     typed(&mut h, "text(rbx) as serial");
     press(&mut h, Key::Enter);
     assert!(matches!(&h.state().actions[..], [Action::Keep(k)] if k == "text(rbx) as serial"), "{:?}", h.state().actions);
-    click(&mut h, "Keep a value");
+    click(&mut h, "Watch a value");
     h.state_mut().actions.clear();
     typed(&mut h, "[rcx]");
     steps(&mut h, 3);
@@ -1655,6 +1655,71 @@ fn learning_goes_with_the_program() {
     assert_eq!(told(&mut h), [(false, 1)]);
 }
 
+/// It is remembered with the file and puts marks into the code, so the bar says that it is on, and what is offered
+/// is to stop it.
+#[test]
+fn the_bar_says_that_it_learns() {
+    let mut h = debugging([1440.0, 900.0]);
+    assert!(h.query_by_label("Learning").is_none());
+    let menu = |h: &mut Harness<'static, App>, entry: &str| {
+        h.get_by_label("More").click();
+        steps(h, 20);
+        h.get_by_label_contains(entry);
+    };
+    menu(&mut h, "Learn while it runs");
+    press(&mut h, Key::Escape);
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, Cmd::Learn);
+    steps(&mut h, 20);
+    h.get_by_label("Learning");
+    menu(&mut h, "Stop learning");
+    shot(&mut h, "learning-menu");
+    press(&mut h, Key::Escape);
+    steps(&mut h, 20);
+    // The words of both find it.
+    for word in ["stop learning", "learn while"] {
+        h.state_mut().run(&ctx, Cmd::Palette);
+        steps(&mut h, 10);
+        typed(&mut h, word);
+        steps(&mut h, 10);
+        h.get_by_label_contains("Stop learning");
+        press(&mut h, Key::Escape);
+        steps(&mut h, 10);
+    }
+    // It is the first to go where there is no room.
+    h.set_size(vec2(620.0, 700.0));
+    steps(&mut h, 20);
+    shot(&mut h, "learning-narrow");
+    h.set_size(vec2(1440.0, 900.0));
+    steps(&mut h, 20);
+    h.get_by_label("Learning").click();
+    steps(&mut h, 10);
+    assert!(!h.state().debug.learn.on && h.query_by_label("Learning").is_none());
+}
+
+/// How one finds an object: something points to it. Code is none, and an address that stands at a place of the
+/// program is written so that it holds in the next run.
+#[test]
+fn what_something_points_to_opens_as_a_class() {
+    const OPEN: &str = "Open what it points to as a class";
+    let opened = |h: &mut S| std::mem::take(&mut h.state_mut().actions).into_iter().find_map(|a| if let Action::Classes(Go::Program { at, ty }) = a { Some((at, ty)) } else { None });
+    let mut h = stopped();
+    for row in [format!("rbx {HEAP:X}"), format!("Stack {:X} {:X}", SP + 8, HEAP + 0x40)] {
+        secondary(&mut h, &row);
+        shot(&mut h, "points-to-menu");
+        h.get_by_label(OPEN).click();
+        steps(&mut h, 10);
+        let (at, ty) = opened(&mut h).unwrap();
+        assert!(row.ends_with(at.trim_start_matches("0x")) && ty.is_empty(), "{at} {ty}");
+    }
+    for row in [format!("r9 {:X}", text(&image()) + 0x1480), "rax 48".into()] {
+        secondary(&mut h, &row);
+        assert!(h.query_by_label(OPEN).is_none(), "{row}");
+        press(&mut h, Key::Escape);
+        steps(&mut h, 10);
+    }
+}
+
 /// Commands whose feature is not there yet still have a way to their owner, which has to be safe.
 #[test]
 fn every_command_and_action_is_safe_to_run() {
@@ -1712,6 +1777,11 @@ fn every_command_and_action_is_safe_to_run() {
             Action::Class(Act::Duplicate("Nobody".into())),
             Action::Class(Act::Undo),
             Action::Class(Act::Redo),
+            Action::Classes(Go::Program { at: "rcx".into(), ty: "Nobody".into() }),
+            Action::Classes(Go::Here(0, String::new())),
+            Action::Classes(Go::Here(u64::MAX, "Nobody".into())),
+            Action::Classes(Go::Of("Boss".into())),
+            Action::Classes(Go::Of("Nobody".into())),
         ]
     };
     let mut nothing = app([1000.0, 700.0]);

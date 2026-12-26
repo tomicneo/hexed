@@ -11,7 +11,7 @@ use crate::{
         types::{Kind, Prim, Type, Types, read},
     },
     ui::{
-        anim,
+        anim, classes,
         commands::{Cmd, keys_for, shortcut_for},
         doc::{Action, Doc},
         look::{Look, Phase},
@@ -270,7 +270,7 @@ fn without(name: &str, ty: Option<&Type>, why: impl Into<String>, kept: Option<u
     Row::Value(Held { line, ty: ty.map(read::name).unwrap_or_default(), number: String::new(), why: Some(why.into()), register: None, changed: false, kept })
 }
 
-const KEPT: &str = "Kept";
+const KEPT: &str = "Watched";
 const LOST: &str = "Not known as it was then";
 
 /// Whether a value of this type can be typed over, by the rules of Types.
@@ -337,9 +337,9 @@ pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, look: &Look, s: &mut Pa
                     let resp = ui.interact(b, id, Sense::click());
                     ui.painter().text(b.center(), Align2::CENTER_CENTER, ph::PLUS, icon(11.0), mix(FAINT(), TEXT(), anim::hover(ui.ctx(), resp.id, resp.hovered() || resp.has_focus())));
                     ring(ui, b, &resp);
-                    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Keep a value"));
+                    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Watch a value"));
                     let enter = takes(ui, id, Key::Enter);
-                    if resp.on_hover_text("Keep an eye on something, such as player->health").clicked() || enter {
+                    if resp.on_hover_text("Watch something, such as player->health").clicked() || enter {
                         kept::add(ui, s, kept);
                     }
                 } else {
@@ -359,7 +359,7 @@ pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, look: &Look, s: &mut Pa
             Some(Row::Value(h)) if h.kept.is_some() && h.kept == typing => kept::field(ui, r, h.kept.unwrap(), id, eyes, s, kept, actions),
             Some(Row::Value(h)) => {
                 let at = Place { r, id, column, under: st.under.contains(&i), glow: if h.changed && m.when == When::Now { glow } else { 0.0 } };
-                value(ui, at, h, &mut st.edit, eyes, doc, m, on, &mut todo, actions);
+                value(ui, at, h, &mut st.edit, eyes, look, doc, m, on, &mut todo, actions);
             }
         }
     });
@@ -397,7 +397,7 @@ struct Place {
 }
 
 #[expect(clippy::too_many_arguments)]
-fn value(ui: &mut Ui, at: Place, h: &Held, editing: &mut Option<(String, String)>, eyes: &Eyes, doc: &Doc, m: &Moment, on: bool, todo: &mut Todo, actions: &mut Vec<Action>) {
+fn value(ui: &mut Ui, at: Place, h: &Held, editing: &mut Option<(String, String)>, eyes: &Eyes, look: &Look, doc: &Doc, m: &Moment, on: bool, todo: &mut Todo, actions: &mut Vec<Action>) {
     let Place { r, id, column, under, glow } = at;
     let (l, types) = (&h.line, &doc.know.types);
     let y = r.center().y;
@@ -520,7 +520,7 @@ fn value(ui: &mut Ui, at: Place, h: &Held, editing: &mut Option<(String, String)
     let no = match (&place, armed) {
         _ if !alive => Some("The program is not running any more"),
         (_, Some(_)) => None,
-        (None, _) => Some("Only something in memory can be watched"),
+        (None, _) => Some("Only writes to memory can stop the program"),
         _ if matches!(watch, Some(Trigger::Write(_))) => free_register(&eyes.view.breakpoints).err(),
         _ => None,
     };
@@ -546,21 +546,25 @@ fn value(ui: &mut Ui, at: Place, h: &Held, editing: &mut Option<(String, String)
         {
             actions.push(Action::GotoAddress(va));
         }
+        if let Some(va) = points {
+            let ty = if let Type::Pointer(t) = types.strip(&l.thing.ty) && let Type::Named(n) = &**t { n.to_string() } else { String::new() };
+            classes::offer(ui, look, Some(doc), classes::To { va, stored: l.thing.at, way: "", ty }, actions);
+        }
         if let Some(shape) = values::shape(&l.thing.ty)
-            && item(ui, ph::BRACKETS_CURLY, "Show its type", "", None)
+            && item(ui, ph::SHAPES, "Show its type", "", None)
         {
             actions.push(Action::Definition(source::Of::Type(shape)));
         }
-        watched |= item(ui, ph::RECORD, if armed.is_some() { "Do not stop when it changes" } else { "Stop when it changes" }, &keys_for(Cmd::ToggleBreakpoint), no);
+        watched |= item(ui, ph::RECORD, if armed.is_some() { "No longer stop when it is written" } else { "Stop when it is written" }, &keys_for(Cmd::ToggleBreakpoint), no);
         match (h.kept, &l.say) {
             (Some(k), _) => {
-                if item(ui, ph::TEXT_AA, "Change or name what is kept", "", None) {
+                if item(ui, ph::TEXT_AA, "Change or name what is watched", "", None) {
                     todo.change = Some(k);
                 }
-                remove |= item(ui, ph::TRASH, "Keep it no longer", "Delete", None);
+                remove |= item(ui, ph::TRASH, "Watch it no longer", "Delete", None);
             }
             (None, Some(way)) => {
-                if item(ui, ph::PUSH_PIN, "Keep an eye on it", "", None) {
+                if item(ui, ph::BINOCULARS, "Watch this value", "", None) {
                     actions.push(Action::Keep(say::stored(way, true)));
                 }
             }

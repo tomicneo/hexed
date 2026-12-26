@@ -606,7 +606,7 @@ fn symbol(ui: &mut Ui, doc: &mut Doc, look: &Look, img: &Image, y: &Symbol, (her
         (Source::User, _) => ph::PENCIL_SIMPLE,
         (_, SymbolKind::Import) => ph::ARROW_DOWN_LEFT,
         (_, SymbolKind::Export) => ph::ARROW_UP_RIGHT,
-        (Source::Derived, _) => ph::SPARKLE,
+        (Source::Derived, _) => ph::LIGHTBULB,
         (Source::Seen, _) => ph::EYE,
         _ => ph::CIRCLE,
     };
@@ -638,7 +638,7 @@ fn symbol(ui: &mut Ui, doc: &mut Doc, look: &Look, img: &Image, y: &Symbol, (her
         if y.source == Source::User && menu_item(ui, ph::ARROW_COUNTER_CLOCKWISE, "Restore automatic name", "") {
             actions.push(Action::Rename(y.va, String::new()));
         }
-        if y.source == Source::Seen && menu_item(ui, ph::PUSH_PIN, "Keep this name", "") {
+        if y.source == Source::Seen && menu_item(ui, ph::CHECK, "Keep this name", "") {
             actions.push(Action::Rename(y.va, y.name.clone()));
         }
         if matches!(y.source, Source::Derived | Source::Seen) && menu_item(ui, ph::X, "Remove this name", "") {

@@ -199,7 +199,7 @@ impl App {
             &[(DebugAttach, ph::PLUGS_CONNECTED, "Attach to a running program"), (ToggleBreakpoint, ph::RECORD, "Toggle breakpoint")],
             &[(Save, ph::FLOPPY_DISK, "Save"), (Undo, ph::ARROW_COUNTER_CLOCKWISE, "Undo"), (Redo, ph::ARROW_CLOCKWISE, "Redo")],
             &around,
-            &[(Xrefs, ph::GIT_BRANCH, "Find references to here"), (InterpretAs, ph::SHAPES, "Read as a type"), (Bookmark, ph::BOOKMARK_SIMPLE, "Bookmark"), (Compare, ph::GIT_DIFF, "Compare with another file")],
+            &[(Xrefs, ph::GIT_BRANCH, "Find references to here"), (InterpretAs, ph::SHAPES, "Read as a type…"), (Bookmark, ph::BOOKMARK_SIMPLE, "Bookmark"), (Compare, ph::GIT_DIFF, "Compare with another file")],
         ];
         for (n, group) in groups.into_iter().enumerate() {
             // Those that find no room are in the palette, as everything is.

@@ -89,7 +89,7 @@ pub enum Do {
     PreviousSibling,
     WhoWrites,
     WhoUses,
-    /// Stop when it changes, or no longer.
+    /// Stop when it is written, or no longer.
     Stop,
     /// The same when it is only read.
     StopOnUse,
@@ -182,7 +182,7 @@ pub const TABLE: &[(Do, &str, &str, Keys, Group)] = &[
     (Do::Comment, "Comment", ph::CHAT_TEXT, Keys::Of(Cmd::AddNote), Group::Value),
     (Do::Comment, "", "", Keys::Letter(';'), Group::Value),
     (Do::Take, "Take the hint", ph::LIGHTBULB, Keys::Letter('a'), Group::Type),
-    (Do::Type, "Say what it is", ph::BRACKETS_CURLY, Keys::Letter('t'), Group::Type),
+    (Do::Type, "Say what it is", ph::SHAPES, Keys::Letter('t'), Group::Type),
     (Do::Type, "", "", Keys::Of(Cmd::InterpretAs), Group::Type),
     (Do::Int, "Number", ph::HASH, Keys::Letter('i'), Group::Type),
     (Do::Unsigned, "Number without a sign", ph::HASH, Keys::Letter('u'), Group::Type),
@@ -205,7 +205,7 @@ pub const TABLE: &[(Do, &str, &str, Keys, Group)] = &[
     (Do::WhoWrites, "", "", Keys::Of(Cmd::WhoWrites), Group::Watch),
     (Do::WhoUses, "Who uses this", ph::EYE, Keys::Letter('W'), Group::Watch),
     (Do::WhoUses, "", "", Keys::Of(Cmd::WhoUses), Group::Watch),
-    (Do::Stop, "Stop when it changes", ph::STOP_CIRCLE, Keys::Of(Cmd::ToggleBreakpoint), Group::Watch),
+    (Do::Stop, "Stop when it is written", ph::STOP_CIRCLE, Keys::Of(Cmd::ToggleBreakpoint), Group::Watch),
     (Do::Stop, "", "", Keys::Of(Cmd::BreakOnWrite), Group::Watch),
     (Do::StopOnUse, "", "", Keys::Of(Cmd::BreakOnUse), Group::Watch),
     (Do::OnlyChanged, "", "", Keys::Letter('c'), Group::Watch),

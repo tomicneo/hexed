@@ -419,7 +419,7 @@ fn f9_on_a_string_stops_when_it_is_read() {
     press(&mut h, Key::F9);
     // Too long for debug registers, so it says what that means.
     assert_eq!(stops(&h), []);
-    click(&mut h, "Watch them");
+    click(&mut h, "Stop at them");
     settle(&mut h, 20);
     let place = Place::Module(module(&h).name.to_lowercase(), at - module(&h).base);
     let stop = (place, Trigger::Touch { write: false, len: hit.len as u32 }, Then::Stop);
