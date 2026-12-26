@@ -7,7 +7,7 @@ use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape, Vec2
 use egui_kittest::{Harness, Node, kittest::{NodeT, Queryable}};
 use hexed::{
     core::buffer::Buffer,
-    dbg::{Command as Do, Launch, Learn, Place, Status, View},
+    dbg::{Command as Do, Launch, Learn, Place, Reason, Status, View},
     ui::{App, doc::Doc},
 };
 use std::{sync::{Arc, LazyLock}, time::{Duration, Instant}};
@@ -102,6 +102,20 @@ impl Window {
         let stop = self.h.state().debug.view().map_or(0, |v| v.stop);
         act(self);
         self.until("the next stop", |w| w.h.state().debug.view().is_some_and(|v| v.stop > stop || !v.alive() && stop > 0));
+        self.settle();
+        self.bar()
+    }
+
+    /// F5, until the program really stands still again. It stops in between where a line is entered in several
+    /// places, once at each and once behind them, and goes on by itself: none of that is what the key leads to.
+    #[track_caller]
+    fn goes_on(&mut self) -> String {
+        let stop = self.view().stop;
+        self.h.key_press(Key::F5);
+        self.until("the next stop", |w| {
+            let v = w.view();
+            !v.alive() || v.stop > stop && !matches!(v.status, Status::Stopped(Reason::Step)) && !w.h.state().source.resuming()
+        });
         self.settle();
         self.bar()
     }
@@ -1152,10 +1166,10 @@ fn a_program_with_its_source() {
         w.key(NONE, Key::F9);
         w.settle();
         for _ in 0..2 {
-            assert!(w.stops(|w| w.key(NONE, Key::F5)).starts_with("Stopped at breakpoint"));
+            assert!(w.goes_on().starts_with("Stopped at breakpoint"));
             at(&mut w, "doors");
         }
-        w.stops(|w| w.key(NONE, Key::F5));
+        w.goes_on();
         assert!(!w.view().alive(), "both calls have gone by: {}", w.bar());
     }
 }

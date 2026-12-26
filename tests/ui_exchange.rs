@@ -238,8 +238,9 @@ fn what_was_imported_is_in_front() {
         let file = made(class, true, &format!(r#"<classes><class uuid="a" name="{class}" address="&lt;game.exe&gt;+3010"><node type="Int32Node" name="x"/></class></classes>"#));
         drop_in(&mut h, &file.0);
         until(&mut h, "what is in it", |h| shown(h, "1 class"));
+        // Worked out aside, so it can come later than the counts.
+        until(&mut h, "what becomes of the one that is open", |h| shown(h, &format!("\"game.exe\"+0x3010 is open as {was} and becomes {class}")));
         settle(&mut h, 20);
-        assert!(shown(&h, &format!("\"game.exe\"+0x3010 is open as {was} and becomes {class}")));
         shot(&mut h, &format!("exchange-becomes-{class}"));
         press(&mut h, Key::Enter);
         until(&mut h, "it closes", |h| !open(h));

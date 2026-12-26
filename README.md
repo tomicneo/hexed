@@ -52,6 +52,8 @@
 - **It is all C.** The classes are the types that you can also write by hand. They are kept with the file, and the bytes and the pseudocode use them too. Copy or export them as C, C++, Rust or C#.
 - **Look without debugging.** *Look at it* in the list of programs reads the memory of one that runs, and it does not notice a debugger, since there is none.
 
+![A player object field by field, with the functions of its table and the player it runs after unfolded in place](assets/readme/classes.png)
+
 ### An assistant that asks first
 
 - **It explains and debugs with you.** `Ctrl+Shift+E` explains what is at the cursor. It reads code, sets breakpoints, runs, steps and changes memory and registers, all in the window you are looking at.
