@@ -685,6 +685,29 @@ fn detach_before_a_trap_is_told() {
     });
 }
 
+/// Whoever wrote something can tell that it is not there yet from that it did not work.
+#[test]
+fn a_write_is_on_its_way_until_it_is_carried_out() {
+    both(|f| {
+        let r = Run::new(f, "steps", vec![Breakpoint::at(f.at("sequence"))]);
+        let at = address(&r.first(), &f.at("total"));
+        assert!(!r.session.writing());
+        let (go_on, wait) = mpsc::channel::<()>();
+        let _ = r.session.commands.send(Message::With(Box::new(move |_| { let _ = wait.recv_timeout(Duration::from_secs(20)); })));
+        r.session.send(Command::Write(at, vec![9]));
+        r.session.send(Command::Write(0, vec![9]));
+        assert!(r.session.writing(), "{}: it cannot be done yet", f.name);
+        go_on.send(()).unwrap();
+        let began = Instant::now();
+        while r.session.writing() {
+            assert!(began.elapsed() < Duration::from_secs(20), "{}: nobody says that it is done", f.name);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut b = [0];
+        assert_eq!((r.session.memory().read(at, &mut b), b), (1, [9]), "{}", f.name);
+    });
+}
+
 /// A thread that Windows is still preparing seems to stand where threads begin, and that a breakpoint
 /// is there for another one is nothing it has met. A trap flag would find its way into the registers
 /// that it begins with.

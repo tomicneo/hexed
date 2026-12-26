@@ -568,6 +568,7 @@ impl Engine {
             Command::Hold(id, on) => self.hold(id, on),
             Command::Write(va, data) => {
                 let n = self.shared.remote.write(va, &data);
+                self.shared.written();
                 self.changed |= n > 0;
                 if n < data.len() {
                     self.remark(format!("The memory at {:X} cannot be written", va + n as u64));

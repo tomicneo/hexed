@@ -1433,4 +1433,3 @@ pub(super) fn context_menu(resp: &egui::Response, doc: &mut Doc, runs: bool, act
         m.show(ui, 270.0, actions);
     }));
 }
-

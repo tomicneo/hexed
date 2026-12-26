@@ -252,6 +252,7 @@ impl Watcher {
             b.text += e.text();
             b.entries.push(e);
         }
+        self.shared.written();
         self.shared.change(|_| {});
     }
 

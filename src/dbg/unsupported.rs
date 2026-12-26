@@ -28,6 +28,9 @@ impl Session {
         None
     }
     pub fn send(&self, _command: Command) {}
+    pub fn writing(&self) -> bool {
+        false
+    }
     pub fn memory(&self) -> SharedMemory {
         Arc::new(())
     }

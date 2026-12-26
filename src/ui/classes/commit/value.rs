@@ -235,8 +235,10 @@ pub(super) fn tend(app: &mut App, ctx: &Context) {
         if there(memory, w.va, w.is.len()).as_deref() == Some(&w.is) {
             continue;
         }
-        if now - w.at < THERE {
-            ctx.request_repaint_after_secs((THERE - (now - w.at)) as f32);
+        // The one that carries it out may be busy for longer than that.
+        let on_its_way = app.debug.session.as_ref().is_some_and(|s| s.writing());
+        if on_its_way || now - w.at < THERE {
+            ctx.request_repaint_after_secs((THERE - (now - w.at)).max(0.05) as f32);
             app.classes.history.written.push(w);
             continue;
         }

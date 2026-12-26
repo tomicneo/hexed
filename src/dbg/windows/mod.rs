@@ -15,7 +15,7 @@
 //! `watch` stands apart from all of this: it looks at a program without debugging it.
 use super::*;
 use std::{
-    sync::{Mutex, mpsc},
+    sync::{Mutex, atomic::{AtomicUsize, Ordering}, mpsc},
 };
 
 mod carry;
@@ -58,6 +58,8 @@ struct Shared {
     batch: Mutex<Batch>,
     /// The last one made.
     recording: Mutex<Option<Arc<recording::Recording>>>,
+    /// How many writes were sent and are not carried out yet.
+    writes: AtomicUsize,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -115,7 +117,7 @@ impl Session {
 
     /// A thread for `work`, which begins with this view.
     fn spawn(view: View, wake: Box<dyn Fn() + Send + Sync>, work: impl FnOnce(Arc<Shared>, mpsc::Receiver<Message>) + Send + 'static) -> Self {
-        let shared = Arc::new(Shared { view: Mutex::new(Arc::new(view)), remote: Default::default(), batch: Default::default(), recording: Default::default(), wake });
+        let shared = Arc::new(Shared { view: Mutex::new(Arc::new(view)), remote: Default::default(), batch: Default::default(), recording: Default::default(), writes: Default::default(), wake });
         let (commands, inbox) = mpsc::channel();
         let (alive, ended) = mpsc::channel();
         let theirs = shared.clone();
@@ -159,7 +161,15 @@ impl Session {
     /// Never waits. Stepping commands sent while a step is still under way are done in turn, others
     /// that need a stopped program are ignored while it runs.
     pub fn send(&self, command: Command) {
+        if let Command::Write(..) = command {
+            self.shared.writes.fetch_add(1, Ordering::SeqCst);
+        }
         let _ = self.commands.send(Message::Do(command));
+    }
+
+    /// Whether something that was sent is still to be written, so that nobody can tell yet what became of it.
+    pub fn writing(&self) -> bool {
+        self.shared.writes.load(Ordering::SeqCst) > 0
     }
 
     /// End it, once it has carried out what it was sent before. Returns the last state.
@@ -186,6 +196,11 @@ impl Drop for Session {
 }
 
 impl Shared {
+    /// One of the writes that were sent is carried out, or refused.
+    fn written(&self) {
+        self.writes.fetch_sub(1, Ordering::SeqCst);
+    }
+
     fn batch(&self) -> std::sync::MutexGuard<'_, Batch> {
         self.batch.lock().unwrap_or_else(|e| e.into_inner())
     }
