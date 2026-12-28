@@ -1520,6 +1520,9 @@ fn whatever_is_held_ends_with_its_window() {
     t.demo.run(&ctx, Do::SaveAs);
     t.step(20);
     t.close(a);
+    // The first click elsewhere is for the question.
+    let at = t.on(0, t.drawn(View::Bytes).center());
+    t.click(0, at);
     t.works();
     // While it is asked in one window, the keys of the others are free.
     let a = two(&mut t);

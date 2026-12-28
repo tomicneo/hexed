@@ -2,6 +2,7 @@
 use super::{
     Of,
     boxes::Boxed,
+    find,
     follow::{Goal, Page, Shape, Sheet, Shown, Stop},
     known::{self, Around, Scene},
     names::Words,
@@ -22,6 +23,7 @@ use crate::{
         doc::{Action, Doc},
         moment,
         panels::types,
+        panes::View as Pane,
     },
 };
 use eframe::egui::{Context, Event, Key, Modifiers, Ui};
@@ -167,6 +169,22 @@ impl Now {
         }))
     }
 
+    /// The function that a step into this line passes by, if none that it calls has a text. What the compiler calls
+    /// for itself is not meant.
+    fn without(&self) -> Option<String> {
+        if self.level > 0 {
+            return None;
+        }
+        let m = &self.all[self.of];
+        let lines = &m.pdb.lines;
+        let to = lines.calls(&lines.statement(self.rva, self.level, true));
+        let has = |rva: u32| lines.ready(rva).and_then(|f| lines.at(f)).and_then(|at| at.levels.last().map(|l| m.pdb.file(l.file).text().is_some())).unwrap_or(false);
+        if to.iter().any(|t| has(*t)) {
+            return None;
+        }
+        to.iter().filter_map(|t| lines.function(*t)).map(|f| f.0).find(|n| !n.starts_with('_') && !n.contains("::_"))
+    }
+
     fn run(self, app: &mut App, level: usize, into: Option<Enter>) -> bool {
         let ranges = self.live(self.all[self.of].pdb.lines.statement(self.rva, level, into.is_some()));
         if ranges.is_empty() {
@@ -211,7 +229,8 @@ pub(super) fn step_to(app: &mut App, to: u64) {
     }
 }
 
-pub(super) fn step(app: &mut App, into: bool) {
+pub(super) fn step(app: &mut App, ctx: &Context, into: bool) {
+    let without = Now::new(app).filter(|_| into).and_then(|now| now.without());
     let done = Now::new(app).is_some_and(|now| {
         // The program is there already: one only goes from the line of the call to that of the function.
         if into && now.level > 0 {
@@ -224,6 +243,8 @@ pub(super) fn step(app: &mut App, into: bool) {
     });
     if !done {
         app.send(if into { Command::StepInto } else { Command::StepOver });
+    } else if let Some(name) = without {
+        app.say(ctx, format!("There is no source for {name}, so this steps over it. In the disassembly F11 goes into it"), false);
     }
 }
 
@@ -338,19 +359,30 @@ pub(super) fn go_on_here(app: &mut App, ctx: &Context, s: &Sheet, line: u32) -> 
     true
 }
 
-/// Show the code of a line in the listing, while grid and keyboard stay.
+/// The user is at this code now: the listing shows it and commands are about it, while grid and keyboard stay.
 pub(super) fn point(doc: &mut Doc, place: &mut Option<u64>, va: u64) {
     if let Some(at) = doc.image.as_ref().and_then(|i| i.va_to_offset(va)) {
-        doc.disasm.light.hold(doc.view.cursor, at);
+        doc.point(at);
         *place = Some(doc.newest().0);
     }
+}
+
+/// Where the code of a line begins, or that of the next line that has any.
+pub(super) fn entry(s: &Sheet, line: u32) -> Option<u64> {
+    entries(s, line).first().copied().filter(|_| s.away.is_none())
 }
 
 // ---------------------------------------------------------------- Commands
 
 pub(super) fn does(app: &mut App, ctx: &Context, s: &mut Shown, cmd: Cmd) -> bool {
     match cmd {
-        Cmd::Back | Cmd::Forward => return s.revisit(cmd == Cmd::Forward),
+        Cmd::Back | Cmd::Forward => {
+            let now = ctx.input(|i| i.time);
+            if let Some(d) = app.doc_mut() {
+                s.revisit(cmd == Cmd::Forward, d, now);
+            }
+            return true;
+        }
         Cmd::StepOut => return step_out(app),
         Cmd::DebugRun => return go_on(app),
         _ => {}
@@ -371,6 +403,14 @@ pub(super) fn does(app: &mut App, ctx: &Context, s: &mut Shown, cmd: Cmd) -> boo
             define(app, ctx, s, &text, cmd == Cmd::Follow);
             return true;
         }
+        Cmd::Find => {
+            find::open(&mut s.find, &s.eye, &text);
+            return true;
+        }
+        Cmd::FindNext | Cmd::FindPrev if s.find.is_some() => {
+            find::go_on(app, ctx, &s.find, &mut s.eye, &text, cmd == Cmd::FindNext);
+            return true;
+        }
         _ => {}
     }
     match s.page.clone() {
@@ -387,14 +427,43 @@ pub(super) fn does(app: &mut App, ctx: &Context, s: &mut Shown, cmd: Cmd) -> boo
                     app.say(ctx, "Virtual address copied", false);
                 }
                 // About an instruction, so that has to be the one at the cursor.
-                Cmd::LogHere | Cmd::Condition | Cmd::Bookmark | Cmd::Explain => {
-                    let to = entries(&sheet, line).first().copied();
-                    let now = ctx.input(|i| i.time);
-                    if let Some((d, at)) = app.doc_mut().and_then(|d| Some((to.and_then(|va| d.image.as_ref()?.va_to_offset(va))?, d))).map(|(at, d)| (d, at)) {
-                        d.jump(at..at + 1, false, now);
-                        s.place = Some(d.newest().0);
+                Cmd::LogHere | Cmd::Condition | Cmd::Bookmark | Cmd::Explain | Cmd::AddNote => {
+                    if let Some((d, va)) = app.doc_mut().zip(entry(&sheet, line)) {
+                        point(d, &mut s.place, va);
                     }
                     return false;
+                }
+                // The function at the caret, or else the line itself.
+                Cmd::FollowInTab | Cmd::FollowBeside => {
+                    let to = meant_there(app, &sheet, &text, s.eye.caret).or_else(|| entry(&sheet, line));
+                    match app.doc().and_then(|d| d.image.as_ref()?.va_to_offset(to?)) {
+                        Some(at) => app.open_tab(at, cmd == Cmd::FollowBeside),
+                        None => app.say(ctx, "There is no code here to open", true),
+                    }
+                }
+                Cmd::Rename => match meant_there(app, &sheet, &text, s.eye.caret) {
+                    Some(va) => app.act(ctx, Action::AskName(va)),
+                    None if name_at(&text, s.eye.caret).is_some() => app.say(ctx, "What the source calls it stays. Put the caret on a function to give that another name here", false),
+                    None => {
+                        if let Some((d, va)) = app.doc_mut().zip(entry(&sheet, line)) {
+                            point(d, &mut s.place, va);
+                        }
+                        return false;
+                    }
+                },
+                Cmd::Xrefs => {
+                    let of = meant_there(app, &sheet, &text, s.eye.caret).or_else(|| global_there(app, &sheet, &text, s.eye.caret));
+                    match (of, name_at(&text, s.eye.caret)) {
+                        (Some(va), _) => app.act(ctx, Action::FindRefs(va)),
+                        // Of what lives in this function only, all places are in this text.
+                        (None, Some(name)) => s.find = Some(find::Find { text: last(&name).into(), focus: false }),
+                        (None, None) => {
+                            if let Some((d, va)) = app.doc_mut().zip(entry(&sheet, line)) {
+                                point(d, &mut s.place, va);
+                            }
+                            return false;
+                        }
+                    }
                 }
                 _ => return false,
             }
@@ -485,7 +554,8 @@ fn sibling(app: &mut App, ctx: &Context, s: &mut Shown, shape: &Shape, next: boo
 fn define(app: &mut App, ctx: &Context, s: &mut Shown, text: &Text, follow: bool) {
     let Some(d) = app.doc() else { return };
     if let Some(goal) = included(app, s, text) {
-        return s.go(goal);
+        s.go(goal);
+        return;
     }
     let (line, col) = s.eye.caret;
     let word = text.name(line, col).or_else(|| text.name(line, col.saturating_sub(1)));
@@ -519,11 +589,25 @@ fn define(app: &mut App, ctx: &Context, s: &mut Shown, text: &Text, follow: bool
                 to = meant(&d.know.types, &around, name).map(|t| (t.name.to_string(), None));
             }
             if to.is_none()
-                && let Some(va) = function(d, name)
+                && let Some(va) = function(d, sheet, line, name)
             {
-                s.go(Goal::Of(Of::Insn(va)));
-                if let Some(d) = app.doc_mut() {
-                    point(d, &mut s.place, va);
+                let at = d.image.as_ref().and_then(|i| i.va_to_offset(va));
+                // Where there is no text for it, this one stays and the listing shows the function.
+                let known = super::has_text(d, va);
+                let what = last(name).to_string();
+                let left = known && s.go(Goal::Of(Of::Insn(va)));
+                if let Some((d, at)) = app.doc_mut().zip(at) {
+                    d.read_at(at);
+                    s.along(d, left);
+                }
+                if !known {
+                    match app.doc().and_then(|d| super::wanted(d, va)) {
+                        Some(file) => super::missing(app, ctx, &file),
+                        None => app.say(ctx, format!("There is no source for {what}, so this is its code"), false),
+                    }
+                    if !app.panes.is_open(Pane::Pseudo) || app.panes.is_open(Pane::Disassembly) {
+                        app.act(ctx, Action::Reveal(Pane::Disassembly));
+                    }
                 }
                 return;
             }
@@ -535,14 +619,16 @@ fn define(app: &mut App, ctx: &Context, s: &mut Shown, text: &Text, follow: bool
         let what = word.map_or("this".into(), |w| w.1);
         return app.say(ctx, format!("No definition is known for {what}"), false);
     };
-    if let Some(at) = at.filter(|_| follow) {
-        app.act(ctx, Action::Goto(at));
-        s.place = app.doc().map(|d| d.newest().0);
-    }
-    s.go(Goal::Of(match at {
+    let left = s.go(Goal::Of(match at {
         Some(at) => Of::Field { ty, path: String::new(), at },
         None => Of::Type(ty),
     }));
+    if let Some(at) = at.filter(|_| follow) {
+        app.act(ctx, Action::Goto(at));
+        if let Some(d) = app.doc() {
+            s.along(d, left);
+        }
+    }
 }
 
 /// The name of the function that a line of a text belongs to, or nothing.
@@ -554,10 +640,54 @@ fn function_at(s: &Sheet, line: u32) -> Option<Code> {
     codes(s, line)?.1.into_iter().next()
 }
 
-fn function(d: &Doc, name: &str) -> Option<u64> {
+/// The part of a name that says which one it is: `area` of `it->shape.area`.
+fn last(name: &str) -> &str {
+    name.rsplit([':', '.', '>']).next().unwrap_or(name)
+}
+
+fn name_at(text: &Text, (line, col): (u32, u32)) -> Option<String> {
+    text.name(line, col).or_else(|| text.name(line, col.checked_sub(1)?)).map(|n| n.1)
+}
+
+/// The function that the name at the caret means.
+fn meant_there(app: &App, s: &Sheet, text: &Text, caret: (u32, u32)) -> Option<u64> {
+    function(app.doc()?, s, caret.0, &name_at(text, caret)?)
+}
+
+/// The same for a variable that has its place in the program.
+fn global_there(app: &App, s: &Sheet, text: &Text, caret: (u32, u32)) -> Option<u64> {
+    let d = app.doc()?;
+    let at = card(app, d, s, caret.0, &name_at(text, caret)?, None)?.at?;
+    d.image.as_ref()?.section_of(at).map(|_| at)
+}
+
+/// The function that a name means on a line. Many classes have one of the same name, so what the code of the line
+/// calls says it first, then the class whose function the line is in, and only then any function that is called so.
+fn function(d: &Doc, s: &Sheet, line: u32, name: &str) -> Option<u64> {
     let image = d.image.as_ref()?;
-    let ends = |s: &str| s == name || s.strip_suffix(name).is_some_and(|s| s.ends_with("::"));
-    image.symbols.iter().find(|s| ends(&s.name) && image.section_of(s.va).is_some_and(|s| s.exec)).map(|s| s.va)
+    let (word, through) = (last(name), name.contains(['.', '>']));
+    // Without what it is called on, which is a variable and no part of the name.
+    let whole = if through { word } else { name };
+    let ends = |s: &str| s == whole || s.strip_suffix(whole).is_some_and(|s| s.ends_with("::"));
+    let known = |s: &&crate::re::image::Symbol| image.section_of(s.va).is_some_and(|s| s.exec);
+    if let Some((_, all)) = codes(s, line).filter(|c| c.0 == line && s.away.is_none()) {
+        let ranges: Vec<Range<u32>> = all.into_iter().flat_map(|c| c.ranges).collect();
+        let lines = &s.pdb.lines;
+        if let Some(rva) = lines.calls(&ranges).into_iter().find(|rva| lines.function(*rva).is_some_and(|(n, r)| r.start == *rva && ends(&n))) {
+            return Some(s.base + rva as u64);
+        }
+    }
+    let around = around(s, line);
+    if let Some((class, _)) = around.rsplit_once("::").filter(|_| !through || name.starts_with("this")) {
+        let own = format!("{class}::{word}");
+        if let Some(y) = image.symbols.iter().filter(known).find(|y| y.name == own) {
+            return Some(y.va);
+        }
+    }
+    let mut all = image.symbols.iter().filter(known).filter(|y| ends(&y.name));
+    let first = all.next()?;
+    // Of several nobody can say which one is meant by what it is called on.
+    (!through || all.all(|y| y.va == first.va)).then_some(first.va)
 }
 
 /// What a name in a line of code holds, in the call that is shown. `own` is the function of that line,

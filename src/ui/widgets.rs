@@ -281,6 +281,12 @@ pub fn field(ui: &mut Ui, id: Id, text: &mut String, hint: &str, icon: &str, mon
 }
 
 /// Pressing Enter in a field drops focus; this is how that is detected.
+/// Whether somebody wants to go where a row leads. The middle button counts as well: whoever carries it out opens the
+/// place in a tab then.
+pub fn goes(r: &Response) -> bool {
+    r.clicked() || r.middle_clicked()
+}
+
 pub fn submitted(ui: &Ui, r: &Response) -> bool {
     r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
 }

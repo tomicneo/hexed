@@ -74,8 +74,10 @@ pub enum Action {
     PullOut(usize),
     /// Move the cursor there, recording history.
     Goto(u64),
-    /// Open a pane beside the one that asks, which stays at this position and has its own way back.
+    /// Open a pane as the tab after the one that asks, which stays at this position and has its own way back.
     InTab(u64),
+    /// Go there in such a pane, for whatever goes somewhere. `true`: where both can be seen.
+    Apart(Box<Action>, bool),
     /// Select a range and bring it into view.
     Select(Range<u64>),
     CopyText(String, &'static str),
@@ -418,10 +420,19 @@ enum Last {
     Chosen,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Both {
     pub grid: u64,
     pub code: u64,
+    /// The user was in the code, and not in the grid.
+    pub chosen: bool,
+}
+
+/// It is the same place whichever of the two was used last.
+impl PartialEq for Both {
+    fn eq(&self, o: &Self) -> bool {
+        (self.grid, self.code) == (o.grid, o.code)
+    }
 }
 
 impl Spotlight {
@@ -455,7 +466,7 @@ impl Spotlight {
         (self.at, self.held) = (to(self.at), self.held.map(&to));
         self.selected = to(self.selected.start)..to(self.selected.start) + len;
         for b in self.back.iter_mut().chain(&mut self.forward) {
-            *b = Both { grid: to(b.grid), code: to(b.code) };
+            *b = Both { grid: to(b.grid), code: to(b.code), ..*b };
         }
     }
     /// The user turned to the grid.
@@ -728,7 +739,7 @@ impl Doc {
     pub(super) fn both(&mut self) -> Both {
         let (cursor, selected, along) = (self.view.cursor, self.selected(), self.along());
         self.disasm.light.attend(cursor, selected, along);
-        Both { grid: cursor, code: self.disasm.light.at }
+        Both { grid: cursor, code: self.disasm.light.at, chosen: self.disasm.light.last == Last::Chosen }
     }
 
     /// Go to a place. Data moves only the grid. Code moves the listing, and the grid as well unless
@@ -766,6 +777,19 @@ impl Doc {
         self.remember(was);
     }
 
+    /// A text that stands beside the listing is read here now. The listing and what commands are about go along,
+    /// while the grid and the keyboard stay.
+    pub fn point(&mut self, at: u64) {
+        self.disasm.light.choose(self.view.cursor, at);
+    }
+
+    /// The same for somebody who went there, with a way back.
+    pub fn read_at(&mut self, at: u64) {
+        let was = self.both();
+        self.point(at);
+        self.remember(was);
+    }
+
     /// Where both positions were before a jump, if it led anywhere else.
     fn remember(&mut self, was: Both) {
         if self.both() != was {
@@ -787,7 +811,7 @@ impl Doc {
                 self.view.revisit(b.grid, len, now);
             }
             self.disasm.light.hold(b.grid, b.code);
-            self.disasm.light.leave();
+            self.disasm.light.last = if b.chosen { Last::Chosen } else { Last::Grid };
         } else if b.code != here.code {
             self.disasm.light.choose(b.grid, b.code);
         }
@@ -1417,12 +1441,12 @@ mod tests {
         d.disasm.light.drawn = true;
         for at in [0x100, 0x20, 0x200] {
             d.jump(at..at + 1, false, 0.0);
-            assert_eq!(d.both(), Both { grid: at, code: at });
+            assert_eq!(d.both(), Both { grid: at, code: at, chosen: false });
         }
         let data = Section { name: ".data".into(), size: 0x300, va: 0x1000, vsize: 0x300, ..Default::default() };
         d.image = Some(Arc::new(Image::live(Arch::X64, 0x1000, None, vec![data], vec![])));
         d.jump(0x80..0x81, false, 0.0);
-        assert_eq!(d.both(), Both { grid: 0x80, code: 0x80 });
+        assert_eq!(d.both(), Both { grid: 0x80, code: 0x80, chosen: false });
     }
 
     #[test]

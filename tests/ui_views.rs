@@ -1521,7 +1521,8 @@ fn pinned_panes_say_what_they_are_pinned_to() {
     does(&mut h, Do::Close);
     // Tabs behind say it as well where there is room.
     let width = |h: &H, i: usize| h.ctx.read_response(Id::unique(("pane-tab", pins[i].id))).expect("a tab").rect.width();
-    assert!(width(&h, 0) <= 30.0, "no room: its icon");
+    // Without much room it is only a part of that.
+    assert!((30.0..110.0).contains(&width(&h, 0)), "{}", width(&h, 0));
     let to = rect(&h, View::Bytes.id()).center();
     for i in [2, 1] {
         let from = h.ctx.read_response(Id::unique(("pane-tab", pins[i].id))).expect("a tab").rect.center();

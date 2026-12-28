@@ -1645,11 +1645,11 @@ mod stops {
         settle(&mut h, 14);
         press(&mut h, Key::ArrowRight);
         assert_eq!(at(&h), off(0x101E) + 1);
-        // Who works in the bytes goes on there after a click on an instruction.
+        // Also who worked in the bytes is where the click was, and the keys go by instruction there.
         let r = listed(&h, LOAD);
         click_at(&mut h, r.center(), PointerButton::Primary);
-        press(&mut h, Key::ArrowRight);
-        assert_eq!(at(&h), off(LOAD) + 1);
+        press(&mut h, Key::ArrowDown);
+        assert_eq!(at(&h), off(0x101E));
     }
 
     #[test]

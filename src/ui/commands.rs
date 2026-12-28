@@ -32,6 +32,8 @@ pub enum Cmd {
     Follow,
     /// The same in another pane, which stays there.
     FollowInTab,
+    /// The same where both can be seen.
+    FollowBeside,
     Find,
     FindNext,
     FindPrev,
@@ -260,6 +262,7 @@ impl Def {
             Ask => &["ask", "question", "calculate", "watch"],
             Learn => &["coverage", "trace", "learn while it runs", "stop learning"],
             ShowNext => &["go to origin", "show next statement", "show next instruction", "where is it", "execution point", "instruction pointer", "rip"],
+            FollowBeside => &["open side by side", "open to the side", "follow in new pane"],
             FollowInTab => &["follow in new tab", "duplicate tab", "another pseudocode", "another disassembly"],
             Rewrite => &["assemble", "patch"],
             AddNote => &["comment"],
@@ -417,6 +420,10 @@ fn like_x64dbg(cmd: Cmd) -> Option<(Modifiers, Key)> {
         Rewrite => (ALT, Key::F6),
         Definition => (ALT, Key::F12),
         Pseudocode => (NONE, Key::F5),
+        // The same keys mean something harmless there, and would change bytes here.
+        Xrefs => (CTRL, Key::R),
+        Revert => (CTRL, Key::Backspace),
+        Nop => (CTRL, Key::Num9),
         NextDiff => (NONE, Key::F11),
         PrevDiff => (SHIFT, Key::F11),
         _ => return None,
@@ -453,7 +460,7 @@ pub fn all() -> Vec<Def> {
     let mut add = |cmd, name: &str, icon, key: Option<(Modifiers, Key)>| {
         let global = matches!(cmd, Classes | Assistant | AssistantSetup | AllowOnce | Deny | DebugAttach | Palette | Open | Preferences | Theme | NextTheme | FullLight | Shortcuts | ToggleLeft | ToggleRight | ToggleToolbar);
         // These would take a key away from whoever is typing.
-        let anywhere = !matches!(cmd, Undo | Redo | SelectAll | Back | Forward | NextSibling | PrevSibling | Follow | FollowInTab | UniqueSignature | Nop | Transform | Rename | AddNote | ToggleInsert);
+        let anywhere = !matches!(cmd, Undo | Redo | SelectAll | Back | Forward | NextSibling | PrevSibling | Follow | FollowInTab | FollowBeside | UniqueSignature | Nop | Transform | Rename | AddNote | ToggleInsert);
         let keys = |k: Option<(Modifiers, Key)>| k.map(|(m, k)| KeyboardShortcut::new(m, k));
         v.push(Def { cmd, name: name.into(), icon, key: keys(key), other: keys(like_x64dbg(cmd).or(key)), global, anywhere, by: owner(cmd) });
     };
@@ -481,6 +488,7 @@ pub fn all() -> Vec<Def> {
     add(Forward, "Go forward", ph::ARROW_RIGHT, Some((ALT, Key::ArrowRight)));
     add(Follow, "Follow pointer or branch", ph::ARROW_ELBOW_DOWN_RIGHT, Some((NONE, Key::Enter)));
     add(FollowInTab, "Open in a new tab", ph::TABS, Some((SHIFT, Key::Enter)));
+    add(FollowBeside, "Open beside", ph::SQUARE_SPLIT_HORIZONTAL, Some((CTRL, Key::Enter)));
     add(Find, "Find…", ph::MAGNIFYING_GLASS, Some((CTRL, Key::F)));
     add(FindNext, "Next match", ph::CARET_DOWN, Some((NONE, Key::F3)));
     add(FindPrev, "Previous match", ph::CARET_UP, Some((SHIFT, Key::F3)));

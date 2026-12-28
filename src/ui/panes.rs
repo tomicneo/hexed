@@ -24,6 +24,8 @@ pub use window::monitors;
 pub const HEAD: f32 = 30.0;
 /// How far a seam goes at a time when it is moved by a command.
 const STRETCH: f32 = 40.0;
+/// Two views of code are at least this wide beside each other, or else they stand one above the other.
+const NARROW: f32 = 320.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum View {
@@ -101,6 +103,11 @@ impl View {
     /// The id of the pane that follows the active file. Pinned ones are counted separately.
     pub fn id(self) -> u64 {
         self as u64 + 1
+    }
+
+    /// Whether one works in it: the bytes and the views of code. The others lead there.
+    pub fn reads(self) -> bool {
+        matches!(self, View::Bytes | View::Disassembly | View::Source | View::Pseudo)
     }
 
     pub fn kind(self) -> Kind {
@@ -365,6 +372,9 @@ impl Do {
             Do::ZoomIn => (Modifiers::CTRL, Key::Plus),
             Do::ZoomOut => (Modifiers::CTRL, Key::Minus),
             Do::ZoomReset => (Modifiers::CTRL, Key::Num0),
+            // As in a browser.
+            Do::NextTab => (Modifiers::CTRL, Key::PageDown),
+            Do::PreviousTab => (Modifiers::CTRL, Key::PageUp),
             _ => return None,
         };
         Some(KeyboardShortcut::new(m, k))
@@ -425,6 +435,8 @@ pub struct Panes {
     /// The pane with the keyboard in each window, and the windows by when they last had it.
     focus: HashMap<u64, u64>,
     recent: Vec<u64>,
+    /// The panes of bytes and code that the user worked in, the last one at the end. That is where one is.
+    read: Vec<u64>,
     /// A window to bring to the front, since a view in it was asked for.
     call: Option<u64>,
     /// The pane that fills its window.
@@ -583,14 +595,15 @@ impl Panes {
         self.focus_in(window).filter(|_| self.lift.is_none() && self.naming.is_none())
     }
 
-    /// Without one of its own choice it is the bytes, or whatever else can be seen.
+    /// Without one of its own choice it is where one worked last, or the bytes, or whatever else can be seen.
     fn focus_in(&self, window: u64) -> Option<&Pane> {
         let l = self.layout();
         let here = |id: &u64| l.find(*id).is_some_and(|(w, g)| w == window && g.here().any(|p| p.id == *id));
         let seen: Vec<u64> = self.seen.get(&window).iter().flat_map(|s| &s.front).map(|f| f.1).filter(here).collect();
         let bytes = Some(View::Bytes.id()).filter(|b| window == 0 && (seen.is_empty() || seen.contains(b)));
         let first = || l.node(window)?.groups().into_iter().find_map(|g| g.front(|_| true));
-        let id = self.focus.get(&window).copied().filter(here).or(bytes).or(seen.first().copied());
+        let last = || self.read.iter().rev().copied().find(|id| seen.contains(id));
+        let id = self.focus.get(&window).copied().filter(here).or_else(last).or(bytes).or(seen.first().copied());
         id.and_then(|id| l.pane(id)).or_else(first)
     }
 
@@ -603,6 +616,27 @@ impl Panes {
             self.moved = true;
         }
         self.focus.insert(w, pane);
+    }
+
+    /// The user works in this pane now.
+    fn turn_to(&mut self, pane: u64) {
+        if self.layout().pane(pane).is_some_and(|p| p.view.reads()) && self.read.last() != Some(&pane) {
+            self.read.retain(|p| *p != pane);
+            self.read.push(pane);
+            if self.read.len() > 40 {
+                self.read.remove(0);
+            }
+        }
+    }
+
+    /// The panes of bytes and code that are still there, the one worked in last first.
+    fn readers(&self) -> impl Iterator<Item = &Pane> {
+        self.read.iter().rev().filter_map(|id| self.layout().pane(*id)).filter(|p| p.stay == Stay::Here)
+    }
+
+    /// The view that code is read in: the one used last, if any was.
+    pub fn code_view(&self) -> Option<View> {
+        self.readers().map(|p| p.view).find(|v| *v != View::Bytes)
     }
 
     /// Whether a view can be seen somewhere.
@@ -655,6 +689,7 @@ impl Panes {
     /// Give the keyboard to a pane that is in front of its group, wherever that is.
     fn bring(&mut self, pane: u64) {
         self.give(pane);
+        self.turn_to(pane);
         self.call = self.layout().find(pane).map(|f| f.0).filter(|w| *w != self.front());
         // A group without a place in the window is folded into its edge, and comes out for this.
         let (window, group) = self.layout().find(pane).map_or((0, 0), |(w, g)| (w, g.id));
@@ -663,21 +698,63 @@ impl Panes {
         }
     }
 
-    /// Open another pane of a view as the tab after the pane `beside`, if that shows bytes or code itself. Else it goes
-    /// to where that view has its place.
-    pub fn open_tab(&mut self, beside: u64, view: View, hold: Hold) {
+    /// Open another pane of a view as a tab after the pane `beside`, if that shows bytes or code itself. Else it goes
+    /// to where one read last, or where that view has its place. With `apart` both can be seen: where panes stand beside
+    /// that one already it joins them, and otherwise they share its room.
+    pub fn open_tab(&mut self, beside: u64, view: View, hold: Hold, apart: bool) {
         let l = self.layout();
-        let reads = |p: &Pane| matches!(p.view, View::Bytes | View::Disassembly | View::Source | View::Pseudo);
-        let id = if l.pane(beside).is_some_and(reads) { beside } else { view.id() };
-        let Some((group, at)) = l.groups().find_map(|(_, g)| Some((g.id, g.panes.iter().position(|p| p.id == id && p.stay != Stay::Out)? + 1))) else { return };
+        let last = || self.readers().find(|p| p.view == view).or_else(|| self.readers().find(|p| p.view != View::Bytes)).map(|p| p.id);
+        let id = if l.pane(beside).is_some_and(|p| p.view.reads()) { beside } else { last().unwrap_or(view.id()) };
+        let Some((window, g)) = l.groups().find(|(_, g)| g.panes.iter().any(|p| p.id == id && p.stay != Stay::Out)) else { return };
+        // Those that were opened from it before stand after it, in the order in which they were opened.
+        let at = g.panes.iter().position(|p| p.id == id).unwrap_or(0) + 1;
+        let own = |p: &Pane| p.hold != Hold::Follow && p.view.reads();
+        let at = if g.panes[at - 1].hold == Hold::Follow { at + g.panes[at..].iter().take_while(|p| own(p)).count() } else { at };
+        let to = if apart {
+            let other = l.groups().find(|(w, o)| *w == window && o.id != g.id && o.here().any(own));
+            let room = self.size_of(id).unwrap_or(vec2(800.0, 600.0));
+            match other {
+                Some((_, o)) => Target::Tab { group: o.id, at: o.panes.len() },
+                None => Target::Split { group: g.id, side: if room.x >= 2.0 * NARROW || room.x > room.y { Side::Right } else { Side::Bottom } },
+            }
+        } else {
+            Target::Tab { group: g.id, at }
+        };
         let mut new = None;
         self.edit(|l| {
-            new = l.place(&What::New(view, hold), &Target::Tab { group, at }, 0.0, 0.0);
+            new = l.place(&What::New(view, hold), &to, 0.0, 0.0);
             new.is_some()
         });
         if let Some(id) = new {
             self.bring(id);
         }
+    }
+
+    /// What is in front where a view stands that follows, and the views of code that follow behind it, the one used last
+    /// first.
+    pub fn neighbours(&self, view: View) -> Option<(View, Vec<View>)> {
+        let g = self.layout().find(view.id())?.1;
+        let front = g.front(|_| true)?;
+        let used = |v: View| self.read.iter().rposition(|id| *id == v.id()).map_or(0, |i| i + 1);
+        let mut others: Vec<View> = g.here().filter(|p| p.hold == Hold::Follow && p.id != front.id && matches!(p.view, View::Disassembly | View::Pseudo)).map(|p| p.view).collect();
+        others.sort_by_key(|v| std::cmp::Reverse(used(*v)));
+        Some((if front.hold == Hold::Follow { front.view } else { View::Bytes }, others))
+    }
+
+    /// Bring one view to the front where another one was, with the keyboard only if that had it.
+    pub fn instead(&mut self, was: View, now: View) {
+        let had = self.focused().is_some_and(|p| p.id == was.id());
+        self.layout_mut().raise(now.id());
+        if had {
+            self.give(now.id());
+            self.turn_to(now.id());
+        }
+    }
+
+    /// Bring a pane that is there already to the front, with the keyboard.
+    pub fn go_to(&mut self, pane: u64) {
+        self.layout_mut().raise(pane);
+        self.bring(pane);
     }
 
     /// Bring a view to the front and leave the keyboard where it is, if that can still be seen.
@@ -738,6 +815,10 @@ impl Panes {
             Do::Leads => self.lead(pane, host),
             Do::Hide => {
                 if let Some(g) = self.layout().find(id).map(|f| f.1.id) {
+                    if self.layout().group(g).is_some_and(|g| g.has_bytes()) {
+                        self.said = Some("The bytes always stay, so this place cannot be folded");
+                        return;
+                    }
                     self.edit(|l| {
                         let Some(g) = l.group_mut(g).filter(|g| !g.has_bytes()) else { return false };
                         g.hides = !g.hides;
@@ -761,8 +842,18 @@ impl Panes {
                 self.give(id);
             }
             Do::Close => {
-                self.edit(|l| l.close(id));
+                let group = self.layout().find(id).map(|f| f.1.id);
+                if !self.edit(|l| l.close(id)) {
+                    self.said = Some("The bytes always stay. Another view can take most of their room, or stand in front of them");
+                    return;
+                }
                 self.gone(pane);
+                // The one that is in front there now is read next.
+                let next = group.and_then(|g| self.layout().group(g)).and_then(|g| g.front(|p| host.ready(p))).filter(|p| pane.view.reads() && p.view.reads()).map(|p| p.id);
+                if let Some(next) = next {
+                    self.give(next);
+                    self.turn_to(next);
+                }
             }
             Do::Apply(p) => {
                 self.apply(p.layout());
@@ -997,6 +1088,7 @@ impl Panes {
     /// Give the keyboard to a pane by key, and show where that is.
     fn enter(&mut self, pane: u64, ctx: &Context, host: &mut impl Host) {
         self.give(pane);
+        self.turn_to(pane);
         self.flash = Some((pane, ctx.input(|i| i.time)));
         if let Some(p) = self.layout().pane(pane).cloned() {
             ctx.memory_mut(|m| m.stop_text_input());
@@ -1010,12 +1102,66 @@ impl Panes {
         self.give(View::Bytes.id());
     }
 
+    /// Back to where one worked last, for somebody who went somewhere from a list, or is done there. `code`: what is
+    /// there now is code, which is read in the view of it that was used last and otherwise in the listing. Bytes are for
+    /// data, and for those who worked in them. A pane that is pinned stays as it is, and the one that follows comes out
+    /// from behind it.
+    pub fn resume(&mut self, code: bool) {
+        let last = self.readers().next().map(|p| p.view);
+        let open = |v: View| self.layout().follower(v).is_some_and(|p| p.stay == Stay::Here) && self.layout().find(v.id()).is_some_and(|f| f.0 == 0);
+        let view = match last {
+            _ if !code => None,
+            Some(View::Bytes) => None,
+            // The one that is pinned may be the only one of its kind.
+            Some(v) if open(v) => Some(v),
+            _ => [View::Disassembly, View::Pseudo, View::Source].into_iter().find(|v| self.is_open(*v)),
+        };
+        match view {
+            Some(v) => {
+                self.layout_mut().raise(v.id());
+                self.give(v.id());
+                let folded = self.layout().find(v.id()).is_some_and(|(w, g)| self.seen.get(&w).is_some_and(|s| s.fit.rect(g.id).is_none()));
+                if folded && self.full.is_none() {
+                    self.bring(v.id());
+                }
+            }
+            None => self.rest(),
+        }
+    }
+
     /// Bring what the pins point to up to date, wherever they are.
     pub fn holds(&mut self, mut f: impl FnMut(&mut Hold)) {
         let a = &mut self.arrangements;
         for l in std::iter::once(&mut a.normal).chain(&mut a.debugging) {
             l.panes_mut().for_each(|p| f(&mut p.hold));
         }
+    }
+
+    /// The panes that are pinned, by what they are and show.
+    pub fn pins(&mut self, mut f: impl FnMut(u64, View, &mut Hold)) {
+        let a = &mut self.arrangements;
+        for l in std::iter::once(&mut a.normal).chain(&mut a.debugging) {
+            l.panes_mut().filter(|p| p.hold != Hold::Follow).for_each(|p| f(p.id, p.view, &mut p.hold));
+        }
+        self.moved = true;
+    }
+
+    /// Let the place where the program stands be seen: the code that follows it comes out from behind the tabs that were
+    /// opened from it. The keyboard goes along only from a tab that this covers.
+    pub fn uncover(&mut self) {
+        let follows = |p: &Pane| p.hold == Hold::Follow && p.view.reads() && p.view != View::Bytes;
+        let covered = |v: View| self.layout().groups().any(|(_, g)| g.here().any(|p| p.id == v.id()) && g.front(|_| true).is_some_and(|f| f.hold != Hold::Follow && f.view.reads()));
+        // The view that one steps in, and if none was used yet any will do.
+        let last = self.readers().find(|p| follows(p)).map(|p| p.view);
+        let seen = self.layout().groups().any(|(_, g)| g.front(|_| true).is_some_and(follows));
+        let view = last.filter(|v| covered(*v)).or_else(|| [View::Disassembly, View::Source, View::Pseudo].into_iter().find(|v| !seen && covered(*v)));
+        let Some(view) = view else { return };
+        let had = self.layout().find(view.id()).is_some_and(|(w, g)| self.focus.get(&w).is_some_and(|f| g.here().any(|p| p.id == *f)));
+        self.layout_mut().show(view);
+        if had {
+            self.give(view.id());
+        }
+        self.moved = true;
     }
 
     /// Drop panes that are pinned to a file which is closed for good.

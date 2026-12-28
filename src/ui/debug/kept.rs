@@ -508,7 +508,7 @@ pub(super) fn row(ui: &mut Ui, r: Rect, id: Id, column: f32, i: usize, eyes: &Ey
     }
     let mut change = enter || resp.double_clicked();
     let mut remove = delete;
-    if resp.clicked()
+    if goes(&resp)
         && !change
         && let Some(va) = points.or(*address)
     {

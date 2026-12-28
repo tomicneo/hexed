@@ -76,6 +76,13 @@ pub fn note(ui: &mut Ui, text: &str, color: egui::Color32) {
 }
 
 /// A row that announces itself to screen readers (and tests) by name.
+/// The entries of a row's menu that open the place it leads to in a tab, or beside what is read now.
+pub fn open_menu(ui: &mut Ui, to: Action) -> Option<Action> {
+    let tab = menu_item(ui, ph::TABS, "Open in a new tab", "");
+    let beside = menu_item(ui, ph::SQUARE_SPLIT_HORIZONTAL, "Open beside", "");
+    (tab || beside).then(|| Action::Apart(Box::new(to), beside))
+}
+
 pub fn named_row(ui: &mut Ui, height: f32, current: bool, name: &str) -> (Rect, Response) {
     let (rect, resp) = row(ui, height, current);
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, current, name));
@@ -212,7 +219,7 @@ pub fn regions(ui: &mut Ui, regions: &[Region], view: &mut View, actions: &mut V
             text_at(ui, pos2(x + 6.0, y), &r.label, theme::ui(11.5), FAINT(), at - x - 14.0);
         }
         span(&resp, r.range.clone(), view);
-        if resp.clicked() {
+        if goes(&resp) {
             actions.push(Action::Goto(r.range.start));
         }
     });

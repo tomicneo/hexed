@@ -8,7 +8,7 @@ use super::{
     dock, hexview, learn, moment, offers,
     palette::{self, Palette},
     panels,
-    panes::{self, Hold, Kind, Panes, View, zoom},
+    panes::{self, Do, Hold, Kind, Panes, View, zoom},
     session::{self, Program},
     settings::{Names, Settings},
     menus::{self, Item, Menu, Table},
@@ -656,7 +656,9 @@ impl App {
                 continue;
             }
             if ctx.input_mut(|i| i.consume_shortcut(&d.shortcut().unwrap())) {
-                actions.push(Action::Run(d.cmd));
+                // The key closes what is in front: a place that stands in a tab of its own, and else the file.
+                let own = d.cmd == Cmd::Close && self.panes.focused().is_some_and(|p| p.hold != Hold::Follow);
+                actions.push(if own { Action::Panes(Do::Close) } else { Action::Run(d.cmd) });
             }
         }
     }
@@ -752,7 +754,7 @@ impl App {
             Cmd::FocusDebugPanel => self.go_to_debugger(ctx),
             Cmd::DebugPause => self.send(Command::Pause),
             Cmd::DebugDetach => self.send(Command::Detach),
-            Cmd::StepInto | Cmd::StepOver if source::by_line(self) => source::step(self, cmd == Cmd::StepInto),
+            Cmd::StepInto | Cmd::StepOver if source::by_line(self) => source::step(self, ctx, cmd == Cmd::StepInto),
             Cmd::StepInto => self.send(Command::StepInto),
             Cmd::StepOver => self.send(Command::StepOver),
             Cmd::StepOut => self.send(Command::StepOut),
@@ -780,6 +782,8 @@ impl App {
                 }
             }
             Cmd::DebugRun if self.debug.debugged() && !self.elsewhere() => self.send(Command::Continue),
+            // As the button does that is there then.
+            Cmd::DebugRun if !self.elsewhere() && !self.debug.state.attached() && self.debug.view().is_some_and(|v| !v.looks && matches!(v.status, crate::dbg::Status::Exited(_))) => self.run(ctx, Cmd::DebugRestart),
             // It runs already. Another file can still be started, which ends the look.
             Cmd::DebugRun if self.debug.look().looks_here(self.doc()) => self.say(ctx, commands::NEEDS, true),
             _ if self.docs.is_empty() => {}
@@ -867,7 +871,36 @@ impl App {
                 let data = d.buffer.view().slice(d.focus()).into_owned();
                 self.pick(ctx, Purpose::SaveBytes(data));
             }
-            Cmd::Show(p) => self.toggle(p.into()),
+            // The key of a panel that one types in leads to it, and only closes it for whoever is in it already.
+            // In the others the keyboard has nothing to do, so theirs show and hide.
+            Cmd::Show(p) => {
+                let view = View::from(p);
+                let (open, inside) = (self.panes.is_open(view), self.panes.focused().is_some_and(|f| f.id == view.id()));
+                if open && (inside || !matches!(view, View::Symbols | View::Strings | View::Search)) {
+                    return self.toggle(view);
+                }
+                if open { self.reveal(view) } else { self.toggle(view) }
+                let ctx = ctx.clone();
+                self.arrange(move |p, app| {
+                    if p.focused().is_some_and(|f| f.id == view.id()) {
+                        super::panes::Host::enter(app, &ctx, &super::views::follower(view));
+                    }
+                });
+            }
+            // Without the bytes in sight one would not see that something else was taken back than what was done last.
+            Cmd::Undo | Cmd::Redo if self.views.asking.as_ref().is_some_and(|p| p.view != View::Bytes) => {
+                let d = &mut self.docs[self.active];
+                let done = d.undo(cmd == Cmd::Redo, now);
+                let at = d.view.cursor;
+                let at = d.va(at).unwrap_or(at);
+                let text = match (done, cmd == Cmd::Redo) {
+                    (true, false) => format!("Took back the change of the bytes at {at:X}"),
+                    (true, true) => format!("Changed the bytes at {at:X} again"),
+                    (false, false) => "Nothing to undo. Names, notes and bookmarks are changed where they are".into(),
+                    (false, true) => "Nothing to redo".into(),
+                };
+                self.say(ctx, text, false);
+            }
             Cmd::Transform => {
                 if self.docs[self.active].selected().is_empty() {
                     return self.say(ctx, "Select some bytes to transform first", true);
@@ -885,7 +918,7 @@ impl App {
                     None => self.say(ctx, "This position has no virtual address to search for", true),
                 }
             }
-            Cmd::FollowInTab => {
+            Cmd::FollowInTab | Cmd::FollowBeside => {
                 let d = &mut self.docs[self.active];
                 let to = d.follow_target().or_else(|| {
                     let va = super::parts::enter(&self.debug.look(), d)?;
@@ -893,7 +926,7 @@ impl App {
                 });
                 // Where nothing leads anywhere, the place itself stays open there.
                 let to = to.unwrap_or_else(|| self.docs[self.active].focus().start);
-                self.open_tab(to);
+                self.open_tab(to, cmd == Cmd::FollowBeside);
             }
             Cmd::Follow if self.docs[self.active].follow_target().is_none() => {
                 match super::parts::enter(&self.debug.look(), &mut self.docs[self.active]) {
@@ -959,10 +992,14 @@ impl App {
             Action::Error(t) => self.say(ctx, t, true),
             Action::Open(p) => self.open(ctx, p),
             Action::CloseTab(i) => self.ask_close(i),
-            Action::InTab(at) => self.open_tab(at),
+            Action::InTab(at) => self.open_tab(at, false),
+            // Only what a pane asks for knows from where.
+            Action::Apart(to, _) => self.act(ctx, *to),
             Action::Activate(i) => {
                 self.active = i.min(self.docs.len().saturating_sub(1));
-                self.arrange(|p, _| p.rest());
+                self.program.left = None;
+                let code = self.at_code();
+                self.arrange(move |p, _| p.resume(code));
             }
             Action::Panes(what) => {
                 let ctx = ctx.clone();
@@ -1210,9 +1247,9 @@ impl eframe::App for App {
         let focused = self.panes.focused().cloned();
         self.ask_for(focused.as_ref(), actions);
         self.body(ui, room);
-        // What nothing else had a use for takes the keyboard back to the bytes.
-        if idle && !self.panes.spared && ctx.input(|i| i.key_pressed(Key::Escape)) && self.panes.focused().is_none_or(|p| p.view != View::Bytes) {
-            self.panes.rest();
+        // What nothing else had a use for takes the keyboard back to where one worked last.
+        if idle && !self.panes.spared && ctx.input(|i| i.key_pressed(Key::Escape)) && self.panes.focused().is_none_or(|p| !p.view.reads()) {
+            self.panes.resume(true);
         }
         let focused = self.panes.focused().cloned();
         self.late_shortcuts(&ctx);
@@ -1449,6 +1486,7 @@ pub(super) fn context_menu(resp: &egui::Response, doc: &mut Doc, runs: bool, act
             m.go.push(t.row(Cmd::Follow));
         }
         m.go.push(t.row(Cmd::FollowInTab));
+        m.go.push(t.row(Cmd::FollowBeside));
         if let Some(line) = line {
             let whom = doc.subject().unwrap_or(line);
             let (refs, other) = t.references(doc, whom, line);
@@ -1463,7 +1501,9 @@ pub(super) fn context_menu(resp: &egui::Response, doc: &mut Doc, runs: bool, act
             m.stop.push(t.breakpoint(doc.points.iter().any(|p| p.at == at && p.watch.is_none()), code));
             m.more.extend(other);
         }
-        m.know.extend([Cmd::AddNote, Cmd::InterpretAs, Cmd::Bookmark, Cmd::ClassHere, Cmd::Explain].map(|c| t.row(c)));
+        m.know.extend([Cmd::AddNote, Cmd::InterpretAs].map(|c| t.row(c)));
+        m.know.push(t.bookmark(doc));
+        m.know.extend([Cmd::ClassHere, Cmd::Explain].map(|c| t.row(c)));
         m.change.push(t.row(Cmd::Transform));
         if code {
             m.change.push(t.row(Cmd::Nop));

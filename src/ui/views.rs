@@ -29,7 +29,7 @@ use crate::{
         types::Mark,
     },
 };
-use eframe::egui::{self, Context, Id, Rect, Ui, UiBuilder, Vec2, ViewportId, pos2, vec2};
+use eframe::egui::{self, Context, Id, Key, PointerButton, Rect, Ui, UiBuilder, Vec2, ViewportId, pos2, vec2};
 use std::{
     collections::{HashMap, VecDeque},
     ops::Range,
@@ -353,19 +353,75 @@ impl App {
         self.views.keep = true;
     }
 
-    /// Open a position of the active file in a pane of its own, as the tab after the one that asks: code as that one
-    /// shows it, and anything else as bytes.
-    pub(super) fn open_tab(&mut self, at: u64) {
+    /// Open a position of the active file in a pane of its own, as the tab after the one that asks or `beside` it: code
+    /// as that one shows it, or for a list as it was read last, and anything else as bytes. A function that has a tab
+    /// already is not opened again.
+    pub(super) fn open_tab(&mut self, at: u64, beside: bool) {
         let from = self.views.asking.clone().or_else(|| self.panes.focused().cloned()).unwrap_or_else(|| follower(View::Bytes));
+        let Some(id) = self.doc().map(|d| d.id) else { return };
+        self.arrange(move |p, app| {
+            let Some(d) = app.docs.iter().find(|d| d.id == id) else { return };
+            let view = match from.view {
+                View::Bytes => View::Bytes,
+                _ if d.image.is_none() || !d.runs(at) => View::Bytes,
+                v if v.reads() => v,
+                _ => p.code_view().unwrap_or(View::Disassembly),
+            };
+            // Of what there is no text there is still the code.
+            let view = if view == View::Source && !d.va(at).is_some_and(|va| source::has_text(d, va)) { View::Disassembly } else { view };
+            let same = |q: &&Pane| q.view == view && q.id != from.id && matches!(q.hold, Hold::Place(..)) && is_of(&q.hold, d) && app.stands_at(q, d, at);
+            let there = p.layout().groups().flat_map(|(_, g)| g.here()).find(same).map(|q| q.id);
+            match there {
+                Some(there) => p.go_to(there),
+                None => p.open_tab(from.id, view, Hold::Place(doc_ref(d), d.live.as_ref().and_then(|l| l.layout.address(at)).unwrap_or(at)), beside),
+            }
+        });
+    }
+
+    /// Whether a pinned pane shows this place, or is somewhere in the function that begins there.
+    fn stands_at(&self, p: &Pane, d: &Doc, at: u64) -> bool {
+        let Hold::Place(_, held) = p.hold else { return false };
+        let now = place(d, self.now_at(p.id, p.view).unwrap_or(held));
+        let name = |at: u64| d.image.as_ref()?.locate(d.va(at)?);
+        now == at || p.view != View::Bytes && name(at).is_some_and(|n| !n.contains('+') && name(now).is_some_and(|m| m.split('+').next() == Some(&n)))
+    }
+
+    /// Where a pinned pane is now, which is not where it was opened once one has gone on in it. As `Hold::Place` has it,
+    /// so in a program that is an address: behind another tab nobody has told it yet that the memory is laid out anew.
+    pub(super) fn now_at(&self, pane: u64, view: View) -> Option<u64> {
+        let o = self.views.own.get(&pane)?;
+        let grid = o.view.cursor;
+        let at = if view == View::Disassembly { o.disasm.light.apart(grid).unwrap_or(grid) } else { grid };
+        Some(o.layout.as_ref().map_or(Some(at), |l| l.address(at)).unwrap_or(at))
+    }
+
+    /// A pinned pane begins at the place that it is held at now.
+    pub(super) fn forget_place(&mut self, pane: u64) {
+        self.views.own.remove(&pane);
+        self.views.notes.remove(&pane);
+    }
+
+    /// Carry a command out at a place of the active file, wherever the cursor is.
+    pub(super) fn run_at(&mut self, ctx: &Context, at: u64, cmd: Cmd) {
         let Some(d) = self.doc() else { return };
-        let view = match from.view {
-            View::Bytes => View::Bytes,
-            _ if d.image.is_none() || !d.runs(at) => View::Bytes,
-            v @ (View::Pseudo | View::Source) => v,
-            _ => View::Disassembly,
+        let (id, held) = (d.id, d.live.as_ref().and_then(|l| l.layout.address(at)).unwrap_or(at));
+        let p = Pane { id: u64::MAX, hold: Hold::Place(doc_ref(d), held), ..follower(View::Bytes) };
+        self.views.own.remove(&p.id);
+        self.lend(&p, id, |app| app.act(ctx, Action::Run(cmd)));
+        self.views.own.remove(&p.id);
+    }
+
+    /// Where something that goes somewhere leads: a position in the file that is active then.
+    fn landing(&mut self, action: &Action) -> Option<u64> {
+        let va = match action {
+            Action::Goto(at) | Action::Apply(Suggestion::Goto(at)) => return Some(*at),
+            Action::Select(r) | Action::Apply(Suggestion::Select(r)) => return Some(r.start),
+            Action::GotoAddress(va) => *va,
+            _ => return None,
         };
-        let hold = Hold::Place(doc_ref(d), d.live.as_ref().and_then(|l| l.layout.address(at)).unwrap_or(at));
-        self.arrange(move |p, _| p.open_tab(from.id, view, hold));
+        let (i, at) = self.find_address(va)?;
+        self.active = i;
+        Some(at)
     }
 
     /// Bring what the pins say about files up to date, and forget the places of panes that are gone.
@@ -457,7 +513,26 @@ fn jump(a: &Action) -> bool {
     ) || matches!(a, Action::Trail(h) if h.moves())
 }
 
+/// The same gestures for everything that goes somewhere: with the middle button or Shift+Enter it opens in a tab, and
+/// with Ctrl+Enter beside. Lists and the palette need only do what a click or Enter does.
+fn apart(ctx: &Context, actions: &mut [Action]) {
+    let (middle, tab, beside) = ctx.input(|i| {
+        let enter = i.key_down(Key::Enter);
+        (i.pointer.button_released(PointerButton::Middle), enter && i.modifiers.shift, enter && i.modifiers.command)
+    });
+    if middle || tab || beside {
+        for a in actions.iter_mut().filter(|a| jump(a) && !matches!(a, Action::Run(_) | Action::Trail(_))) {
+            *a = Action::Apart(Box::new(std::mem::replace(a, Action::Toast(String::new()))), beside);
+        }
+    }
+}
+
 impl App {
+    /// Whether the active file is at code of a program now.
+    pub(super) fn at_code(&self) -> bool {
+        self.doc().is_some_and(|d| d.image.is_some() && d.runs(d.newest().0))
+    }
+
     /// Ask for something on behalf of the pane that has the keyboard in a window.
     pub(super) fn ask_for(&mut self, p: Option<&Pane>, actions: Vec<Action>) {
         // Before there is any file or pane they still belong somewhere.
@@ -499,21 +574,48 @@ impl App {
     }
 
     fn one_of(&mut self, ctx: &Context, Asked { pane, doc, clicked, action }: Asked) {
-        // The bytes that follow go there, unless the pane has a cursor of its own that was meant.
-        let follow = jump(&action) && !(has_own(&pane) && (!clicked || pane.view == View::Bytes));
+        // In a pane of its own, if the place can be found. Else at least it is gone to.
+        let action = match action {
+            Action::Apart(to, beside) => {
+                self.active = self.at(doc).unwrap_or(self.active);
+                match self.landing(&to) {
+                    Some(at) => return self.open_tab(at, beside),
+                    None => *to,
+                }
+            }
+            a => a,
+        };
+        // To the other view of the same code: from a pane with a place of its own those that follow come there.
+        let action = match action {
+            Action::Run(Cmd::Pseudocode) if pane.view == View::Pseudo => Action::Reveal(View::Disassembly),
+            a => a,
+        };
+        if has_own(&pane) && pane.view.reads() && matches!(action, Action::Run(Cmd::Pseudocode) | Action::Reveal(View::Source | View::Pseudo | View::Disassembly)) && self.at(doc).is_some() {
+            let there = self.lend(&pane, doc, |app| app.doc().map(|d| d.newest().0)).flatten();
+            self.active = self.at(doc).unwrap_or(self.active);
+            if let Some((d, at)) = self.doc_mut().zip(there).filter(|(d, at)| d.newest().0 != *at) {
+                d.read_at(at);
+            }
+            return self.act(ctx, action);
+        }
+        // The panes that follow go there, unless the pane has a cursor of its own that was meant.
+        let follow = jump(&action) && !(has_own(&pane) && (!clicked || pane.view.reads()));
         if whole(&action) || self.at(doc).is_none() {
             self.act(ctx, action);
         } else if follow {
-            // Whoever asks in the code where the program stands is shown that there.
-            let reads = matches!(action, Action::Run(Cmd::ShowNext)) && matches!(pane.view, View::Disassembly | View::Source | View::Pseudo);
             self.active = self.at(doc).unwrap_or(self.active);
+            let next = matches!(action, Action::Run(Cmd::ShowNext));
             self.act(ctx, action);
-            // As the caret is where the eye goes next, so are the keys, unless the same click opened a field.
+            // The same click may have opened a field.
             let field = ctx.memory(|m| m.focused()).is_some_and(|f| !self.is_grid(f));
-            let stays = reads || pane.view == View::Disassembly && self.docs[self.active].rows.keyed == Some(panes::salted(&pane, dock::listing_id));
-            if pane.view != View::Bytes && !field && !stays {
-                self.arrange(|p, _| p.rest());
-            }
+            let code = self.at_code();
+            // Whoever is in the code goes on reading there, and whoever came from a list where they read last.
+            self.arrange(move |p, _| {
+                let stays = pane.view.reads() && pane.hold == Hold::Follow && (code || next || pane.view == View::Bytes || p.is_open(View::Bytes));
+                if !field && !stays {
+                    p.resume(code || next);
+                }
+            });
         } else {
             self.lend(&pane, doc, |app| {
                 // In a text some keys mean something else, and in a list they are about the chosen row.
@@ -576,6 +678,7 @@ impl App {
             Some((p, id)) => self.lend(p, *id, |app| app.draw_overlays(ctx)).unwrap_or_default(),
             None => self.draw_overlays(ctx),
         };
+        apart(ctx, &mut actions);
         let (pane, doc) = from.unwrap_or_else(|| (follower(View::Bytes), self.doc().map_or(0, |d| d.id)));
         self.views.asked.extend(actions.drain(..).map(|action| Asked { pane: pane.clone(), doc, clicked: false, action }));
         assistant::bubble::show(self, ctx, bottom);
@@ -804,7 +907,7 @@ impl Host for App {
         // What it is pinned to tells it from the others.
         let short = match (&p.hold, doc) {
             // One can go on from there, and then it is about another function. Where no code is, the address says more.
-            (Hold::Place(..), Some(_)) if p.view == View::Pseudo && let Some(name) = source::function(self, p) => name,
+            (Hold::Place(..), Some(_)) if matches!(p.view, View::Pseudo | View::Source) && let Some(name) = source::function(self, p) => name,
             (Hold::Place(..), Some(_)) if p.view == View::Disassembly && let Some(note) = self.views.notes.get(&p.id).filter(|n| !n.is_empty() && !n.ends_with("(not code)") && *n != "outside any section") => note.clone(),
             (Hold::Place(_, at), Some(d)) => {
                 let va = if d.live.is_some() { Some(*at) } else { d.va(*at) };
@@ -888,7 +991,7 @@ impl Host for App {
         if !of_place(v) {
             return Hold::File(doc_ref(d));
         }
-        let at = if v == View::Disassembly { d.code() } else { d.view.cursor };
+        let at = if v.reads() && v != View::Bytes { d.code() } else { d.view.cursor };
         Hold::Place(doc_ref(d), d.live.as_ref().and_then(|l| l.layout.address(at)).unwrap_or(at))
     }
 
@@ -923,6 +1026,10 @@ impl Host for App {
         } else if let Some(id) = self.file_of(p) {
             self.lend(p, id, |app| app.view(ui, rect, p, &mut actions));
         }
+        // The views of code say themselves what the other button does.
+        if !p.view.reads() {
+            apart(ui.ctx(), &mut actions);
+        }
         let doc = self.file_of(p).unwrap_or(0);
         self.views.asked.extend(actions.into_iter().map(|action| Asked { pane: p.clone(), doc, clicked: true, action }));
     }
@@ -939,6 +1046,9 @@ impl Host for App {
                     self.docs[i].search.focus = true;
                 }
             }
+            // One types at once what to look for, and the arrows go through the list.
+            View::Symbols => ctx.memory_mut(|m| m.request_focus(panes::id("symbol-filter"))),
+            View::Strings => ctx.memory_mut(|m| m.request_focus(panes::id("string-filter"))),
             v => {
                 if let Some(t) = v.tab() {
                     debug::enter(ctx, &self.debug, t);
@@ -1066,11 +1176,11 @@ impl App {
         if let Some(va) = doc.view.hot_name.take() {
             self.views.found.name = Some((doc.id, va));
         }
-        // A click on an instruction moves the caret, and the keys act where that is, unless they were in
-        // the listing already.
-        let moved = follows && doc.view.cursor != before && !(p.view == View::Disassembly && doc.rows.keyed == Some(dock::listing_id()));
+        // Whoever moves the caret from a list goes on where they read last.
+        let moved = follows && doc.view.cursor != before && !p.view.reads();
         if moved && ui.memory(|m| m.focused()).is_none_or(|f| self.is_grid(f)) {
-            self.arrange(|p, _| p.rest());
+            let code = self.at_code();
+            self.arrange(move |p, _| p.resume(code));
         }
     }
 

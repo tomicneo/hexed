@@ -199,12 +199,13 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, _settings: &mut Settings, a
         // Indentation inside a help text would push the words out of sight.
         text_at(ui, pos2(x, y), h.text.trim_start(), mono(12.0), TEXT(), right - x);
         span(&resp, r.clone(), &mut doc.view);
-        if resp.clicked() {
+        if goes(&resp) {
             actions.push(Action::Select(r));
         }
         menu(&resp, |ui| {
             ui.set_width(230.0);
             let va = image.as_ref().and_then(|i| i.offset_to_va(h.offset));
+            actions.extend(open_menu(ui, Action::Goto(h.offset)));
             ui.add_enabled_ui(va.is_some(), |ui| {
                 if menu_item(ui, ph::GIT_BRANCH, "Find references", &commands::menu_keys(Cmd::Xrefs)) {
                     actions.extend(va.map(Action::FindRefs));

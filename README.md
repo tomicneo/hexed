@@ -94,7 +94,9 @@ Download the zip from the [latest release](https://github.com/tomicneo/hexed/rel
 | `Ctrl+P` | Find anything: commands, symbols, types, strings, addresses, and functions of libraries such as `kernel32.dll!HeapAlloc` |
 | `Ctrl+G` | Go to an offset, an address, also with only the digits that the disassembly shows, or an expression such as `entry+20` |
 | `Enter`, `Alt+Left` | Follow what is at the cursor, and come back |
-| `Shift+Enter`, or the middle mouse button | Open what is at the cursor in a new tab of the disassembly or the pseudocode |
+| `Shift+Enter`, or the middle mouse button | Open what is at the cursor in a new tab: from the code, from every list and from *Find anything* |
+| `Ctrl+Enter` | Open it beside what is there |
+| `Ctrl+PageUp`, `Ctrl+PageDown`, `Ctrl+W` | Go from tab to tab, and close the one in front |
 | `Alt+Home` | Go to where the program is stopped |
 | `N`, `;`, `M` | Give a name, write a note, set a bookmark |
 | `Y`, `Ctrl+Shift+K` | Read bytes as a type, mark structures inside the bytes |

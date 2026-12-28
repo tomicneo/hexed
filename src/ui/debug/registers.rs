@@ -272,7 +272,7 @@ fn register(ui: &mut Ui, rect: Rect, r: &Register, eyes: &Eyes, look: &Look, s: 
     });
     if on && (enter || resp.double_clicked()) {
         begin(ui, s, Target::Register(r.name), format!("{:X}", r.value));
-    } else if resp.clicked() && known {
+    } else if goes(&resp) && known {
         actions.push(Action::GotoAddress(value));
     }
     menu(&resp, |ui| {

@@ -1200,7 +1200,7 @@ fn boxes_pinned_and_zoomed() {
     w.settle();
     w.shot("boxes-pinned");
     let all = w.painted();
-    assert!(all.contains("dosHeader = ") && all.contains("total = extra;"), "{all}");
+    assert!(all.contains("strcmp") && all.contains("total = extra;"), "the pinned one stays where one read: {all}");
 }
 
 /// In little room, and on light ground. Nothing is drawn while nothing happens.

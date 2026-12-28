@@ -70,6 +70,8 @@ pub(super) struct Zooming {
 /// What a click in a title asks for.
 enum Act {
     Do(Do),
+    /// Another tab than the one in front, perhaps.
+    Close(u64),
     Raise(u64),
     Join(u64),
     Choose(Choice),
@@ -444,6 +446,7 @@ impl Panes {
         let over = self.pointer_in(&u, g.clip);
         if over && self.lift.is_none() && ctx.input(|i| i.pointer.any_pressed()) {
             self.focus.insert(window, g.front.id);
+            self.turn_to(g.front.id);
             self.recent.retain(|w| *w != window);
             self.recent.push(window);
         }
@@ -465,9 +468,15 @@ impl Panes {
         }
         match act {
             Some(Act::Do(d)) => self.run_on(&d, &g.front, window, &ctx, host),
+            Some(Act::Close(id)) => {
+                if let Some(p) = g.panes.iter().find(|p| p.id == id) {
+                    self.run_on(&Do::Close, p, window, &ctx, host);
+                }
+            }
             Some(Act::Raise(id)) => {
                 self.layout_mut().raise(id);
                 self.give(id);
+                self.turn_to(id);
                 if let Some(p) = g.panes.iter().find(|p| p.id == id) {
                     salted(p, || host.enter(&ctx, p));
                 }
@@ -605,11 +614,16 @@ impl Panes {
             let mut u = Ui::new(ctx.clone(), Id::unique(("pane-tools", pane.id)), UiBuilder::new().layer_id(ui.layer_id()).max_rect(head));
             u.set_clip_rect(ui.clip_rect());
             u.set_opacity(ui.opacity());
-            right = salted(&pane.clone(), || host.tools(&mut u, head.with_max_x(right), pane)).min(right) - 2.0;
+            // Tabs need the room more than what a view offers beside its most important buttons.
+            let tabs = (g.panes.len().saturating_sub(1) as f32 * 90.0).min(head.width() * 0.5);
+            right = salted(&pane.clone(), || host.tools(&mut u, head.with_max_x(right).with_min_x(head.left() + tabs), pane)).min(right) - 2.0;
         }
         let pinned = pane.hold != Hold::Follow;
         let (pins, closes) = (pinned || host.hold(pane.view) != Hold::Follow, pane.id != View::Bytes.id() && !barred);
-        let buttons = if small { 0.0 } else { BUTTON * (1.0 + pins as u8 as f32 + closes as u8 as f32) };
+        // Among many tabs the names need the room. Their menu has the rest.
+        let packed = g.panes.len() > 2 && !barred;
+        let (pins, dots) = (pins && !packed, !packed);
+        let buttons = if small { 0.0 } else { BUTTON * (dots as u8 as f32 + pins as u8 as f32 + closes as u8 as f32) };
         let left = right - buttons;
         let button = |glyph: &str| Id::unique(("pane-button", glyph, pane.id));
         // They stay while their menu is open, which the pointer is in then.
@@ -633,7 +647,7 @@ impl Panes {
             let c = if barred && !ctx.input(|i| i.focused) { DIM() } else { TEXT() };
             let end = if whole > room && !title.short.is_empty() {
                 r.clone().on_hover_text(&title.text);
-                short_at(ui, pos2(head.left() + 16.0, y), title, medium(13.0), c, room)
+                short_at(ui, pos2(head.left() + 16.0, y), title, medium(13.0), c, room, MARK)
             } else {
                 text_at(ui, pos2(head.left() + 16.0, y), &title.text, medium(13.0), c, room)
             };
@@ -674,8 +688,10 @@ impl Panes {
             if closes && one(ui, ph::X, "Close", false).on_hover_text("Close").clicked() {
                 act = Some(Act::Do(Do::Close));
             }
-            let dots = one(ui, ph::DOTS_THREE, "Menu of", false);
-            Popup::menu(&dots).show(|ui| self.menu(ui, window, g, g.front.id, &mut act, host));
+            if dots {
+                let dots = one(ui, ph::DOTS_THREE, "Menu of", false);
+                Popup::menu(&dots).show(|ui| self.menu(ui, window, g, g.front.id, &mut act, host));
+            }
             let tip = if pinned { "Follow the active file again" } else { "Pin to what it shows" };
             if pins && one(ui, ph::PUSH_PIN, if pinned { "Unpin" } else { "Pin" }, pinned).on_hover_text(tip).clicked() {
                 act = Some(Act::Do(Do::Pin));
@@ -711,9 +727,11 @@ impl Panes {
         let short = |t: &Title, or: Name| if t.short.is_empty() { or } else { Name::Short };
         // A name that would lose its end, where the offset is, does better with less before it.
         let full = |t: &Title| if galley(ui, &t.text, font.clone(), TEXT(), f32::INFINITY).size().x > 200.0 { short(t, Name::Full) } else { Name::Full };
+        let cap = std::cell::Cell::new(150.0_f32);
         let wide = |i: usize, n: Name| match n {
             Name::Full => widths[i] + gap,
-            Name::Short => MARK + galley(ui, &titles[i].short, font.clone(), TEXT(), f32::INFINITY).size().x.min(150.0) + gap,
+            // The icon is the same for most of them, so it goes first.
+            Name::Short => (if cap.get() < 150.0 { 0.0 } else { MARK }) + galley(ui, &titles[i].short, font.clone(), TEXT(), f32::INFINITY).size().x.min(if i == front { cap.get().max(110.0) } else { cap.get() }) + gap,
             Name::Icon => 16.0,
         };
         let names = |first: bool, others: Option<bool>| -> Vec<Name> {
@@ -726,7 +744,17 @@ impl Panes {
             titles.iter().enumerate().map(name).collect()
         };
         let fits = |n: &Vec<Name>| n.iter().enumerate().map(|(i, n)| wide(i, *n)).sum::<f32>() <= room;
-        let names = [(true, Some(true)), (true, Some(false)), (false, Some(false))].into_iter().map(|(a, b)| names(a, b)).find(fits).unwrap_or_else(|| names(false, None));
+        let names_of_last = names(false, None);
+        let names_at = [(true, Some(true)), (true, Some(false)), (false, Some(false))].into_iter().map(|(a, b)| names(a, b)).find(fits);
+        // Where there are many, all names lose something of their end before one is lost as a whole.
+        let names = names_at.or_else(|| [110.0, 84.0, 60.0, 44.0].into_iter().find_map(|c| {
+            cap.set(c);
+            Some(names(false, Some(false))).filter(fits)
+        }));
+        let names = names.unwrap_or_else(|| {
+            cap.set(150.0);
+            names_of_last
+        });
         let icons = names.iter().filter(|n| **n == Name::Icon).count().max(1) as f32;
         let taken: f32 = names.iter().enumerate().filter(|n| *n.1 != Name::Icon).map(|(i, n)| wide(i, *n)).sum();
         let cell = ((room - taken) / icons).clamp(16.0, 30.0);
@@ -747,7 +775,7 @@ impl Panes {
                     ui.painter().galley(pos2(end + 4.0, r.center().y - n.size().y / 2.0), n, FAINT());
                 }
             } else if name == Name::Short {
-                short_at(ui, pos2(r.left() + gap / 2.0, r.center().y), t, font.clone(), c, w - gap + 1.0);
+                short_at(ui, pos2(r.left() + gap / 2.0, r.center().y), t, font.clone(), c, w - gap + 1.0, if cap.get() < 150.0 { 0.0 } else { MARK });
             } else {
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, t.icon, icon(14.0), c);
             }
@@ -758,8 +786,8 @@ impl Panes {
                 *act = Some(Act::Lift(What::Pane(p.id)));
             } else if resp.double_clicked() {
                 *act = Some(Act::Do(Do::Fill));
-            } else if resp.middle_clicked() && on {
-                *act = Some(Act::Do(Do::Close));
+            } else if resp.middle_clicked() {
+                *act = Some(Act::Close(p.id));
             } else if resp.clicked() || resp.secondary_clicked() {
                 *act = Some(Act::Raise(p.id));
             }
@@ -1159,18 +1187,21 @@ enum Name {
 }
 
 /// The icon of a view and what tells the pane from others. Returns where that ends.
-fn short_at(ui: &Ui, pos: Pos2, t: &Title, font: FontId, color: Color32, width: f32) -> f32 {
-    ui.painter().text(pos, Align2::LEFT_CENTER, t.icon, icon(13.0), color);
+/// `mark` is the room for the icon, and without any there is none.
+fn short_at(ui: &Ui, pos: Pos2, t: &Title, font: FontId, color: Color32, width: f32, mark: f32) -> f32 {
+    if mark > 0.0 {
+        ui.painter().text(pos, Align2::LEFT_CENTER, t.icon, icon(13.0), color);
+    }
     // Shortened in the middle, as names begin alike and offsets are at the end.
     let all: Vec<char> = t.short.chars().collect();
     let mut text = t.short.clone();
     for n in (2..all.len()).rev() {
-        if galley(ui, &text, font.clone(), color, f32::INFINITY).size().x <= width - MARK {
+        if galley(ui, &text, font.clone(), color, f32::INFINITY).size().x <= width - mark {
             break;
         }
         text = all[..n.div_ceil(2)].iter().chain(&['…']).chain(&all[all.len() - n / 2..]).collect();
     }
-    text_at(ui, pos + vec2(MARK, 0.0), &text, font, color, width - MARK)
+    text_at(ui, pos + vec2(mark, 0.0), &text, font, color, width - mark)
 }
 
 /// A layer over the panes of the window, black, that takes the pointer there.

@@ -311,15 +311,17 @@ impl Window {
         let program = self.f.path.clone();
         self.h.state_mut().settings.launches.insert(program.clone(), Launch { program, arguments: arguments.into(), windowless: true, ..Default::default() });
     }
-    /// F5 and Enter, which leads to its first instruction.
+    /// F5 and Enter, which leads to its first instruction. After the end of a run F5 alone does that again.
     #[track_caller]
     fn launch(&mut self, arguments: &str) -> String {
         self.windowless(arguments);
-        self.key(NONE, Key::F5);
-        self.settle();
         // The stops of another start count from 1 again.
         let was = self.h.state().debug.view().map(|v| v.pid);
-        self.key(NONE, Key::Enter);
+        self.key(NONE, Key::F5);
+        if was.is_none() {
+            self.settle();
+            self.key(NONE, Key::Enter);
+        }
         self.until("it starts", |w| w.h.state().debug.view().is_some_and(|v| Some(v.pid) != was && v.stopped()));
         self.settle();
         self.bar()

@@ -74,7 +74,11 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, _settings: &mut Settings, a
     let enter = ui.memory(|m| m.has_focus(query_id)) && ui.input(|i| i.key_pressed(Key::Enter));
     let back = ui.input(|i| i.modifiers.shift);
     changed |= field(ui, query_id, &mut s.query, s.mode.hint(), ph::MAGNIFYING_GLASS, mono_input, bad).changed();
-    if enter {
+    // Words are no hex, so Enter looks for them as text.
+    if enter && bad && s.mode == Mode::Hex {
+        (s.mode, s.focus) = (Mode::Text, true);
+        changed = true;
+    } else if enter {
         // Stay in the field so Enter can be pressed again for the next match.
         ui.memory_mut(|m| m.request_focus(query_id));
         actions.push(Action::Run(if back { Cmd::FindPrev } else { Cmd::FindNext }));
@@ -245,7 +249,7 @@ fn values(ui: &mut Ui, doc: &mut Doc, look: &Look, n: &Narrow, current: Option<u
         text_at(ui, pos2(left, b), shape_ui::known(doc, l.va), theme::ui(11.5), DIM(), edge - left);
         if let Some(r) = &place {
             span(&resp, r.clone(), &mut doc.view);
-            if resp.clicked() {
+            if goes(&resp) {
                 actions.push(Action::Select(r.clone()));
             }
         }
@@ -308,12 +312,13 @@ fn results(ui: &mut Ui, doc: &mut Doc, matches: &[Match], current: Option<usize>
             }
         }
         span(&resp, m.start..m.end(), &mut doc.view);
-        if resp.clicked() {
+        if goes(&resp) {
             actions.push(Action::Select(m.start..m.end()));
         }
         menu(&resp, |ui| {
+            actions.extend(open_menu(ui, Action::Goto(m.start)));
             if menu_item(ui, ph::HASH, "Copy address", "") {
-                actions.push(Action::CopyText(format!("{:X}", m.start), "Address copied"));
+                actions.push(Action::CopyText(format!("{:X}", doc.va(m.start).unwrap_or(m.start)), "Address copied"));
             }
         });
     });
@@ -554,10 +559,11 @@ fn refers(ui: &mut Ui, doc: &mut Doc, x: &Xref, current: bool, actions: &mut Vec
     text_at(ui, pos2(l, b), &from, mono(11.0), FAINT(), edge - l - 10.0);
     let range = x.offset..x.offset + x.len;
     span(&resp, range.clone(), &mut doc.view);
-    if resp.clicked() {
+    if goes(&resp) {
         actions.push(Action::Select(range));
     }
     menu(&resp, |ui| {
+        actions.extend(open_menu(ui, Action::Goto(x.offset)));
         if menu_item(ui, ph::HASH, "Copy address", "") {
             actions.push(Action::CopyText(format!("{:X}", x.va), "Address copied"));
         }

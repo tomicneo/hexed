@@ -1,7 +1,7 @@
 //! The pane, as that of a source file, and what the pointer does there.
 use super::{
     super::{
-        boxes,
+        boxes, find,
         follow::Stop,
         keys::{point, stop as stopped},
         pane::{self, GLOW, clicked},
@@ -27,13 +27,14 @@ use crate::{
         widgets::*,
     },
 };
-use eframe::egui::{self, Align, Align2, Color32, EventFilter, Id, Key, Layout, Rect, Sense, TextEdit, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, EventFilter, Id, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use std::{ops::Range, sync::Arc};
 
 pub fn show(app: &mut App, ui: &mut Ui, id: Id, p: &Pane, actions: &mut Vec<Action>) {
     let doc = &app.docs[app.active];
     let key = (p.id, doc.id);
     let stop = stopped(app, doc);
+    let runs = app.debug.debugged();
     let st = &mut app.source.pseudo;
     let mut s = st.shown.remove(&key).unwrap_or_else(|| st.shown.get(&(View::Pseudo.id(), doc.id)).map(Shown::like).unwrap_or_default());
     (st.drawn, st.awake) = (true, true);
@@ -41,7 +42,7 @@ pub fn show(app: &mut App, ui: &mut Ui, id: Id, p: &Pane, actions: &mut Vec<Acti
     let fit = (ui.available_width() - 90.0) / ui.fonts_mut(|f| f.glyph_width(&mono(12.0), '0'));
     let columns = (fit as u32 / 10 * 10).clamp(70, 100);
     let graph = app.settings.pseudo_graph;
-    s.follow(ui.ctx(), doc, p.hold != Hold::Follow, stop, (columns, graph), &st.decompiler.clone(), &mut st.pages);
+    s.follow(ui.ctx(), doc, p.hold != Hold::Follow, (stop, runs), (columns, graph), &st.decompiler.clone(), &mut st.pages);
     if let (Some(stop), Some(m)) = (&stop, &app.debug.told.moment)
         && m.when == When::Now
     {
@@ -54,7 +55,7 @@ pub fn show(app: &mut App, ui: &mut Ui, id: Id, p: &Pane, actions: &mut Vec<Acti
     let whole = ui.max_rect();
     match s.page.clone() {
         Some(page) => {
-            find(app, ui, id, &mut s, &page);
+            find::row(app, ui, id, &mut s.find, &mut s.eye, &page.text, "Find in this function");
             if let Some(why) = s.whole.as_ref().filter(|_| graph).and_then(|w| w.no_boxes()) {
                 pane::strip(ui).add(egui::Label::new(egui::RichText::new(format!("Shown as text. {why}")).font(theme::ui(11.5)).color(DIM())).truncate());
             }
@@ -71,46 +72,6 @@ pub fn show(app: &mut App, ui: &mut Ui, id: Id, p: &Pane, actions: &mut Vec<Acti
         ui.interact(Rect::from_center_size(at, vec2(18.0, 18.0)), id.with("late"), Sense::hover()).on_hover_text("The text is being made anew");
     }
     app.source.pseudo.shown.insert(key, s);
-}
-
-/// The row to look for words in.
-fn find(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Page) {
-    let Some(f) = &mut s.find else { return };
-    let field = id.with("find");
-    let mut row = pane::strip(ui);
-    row.spacing_mut().item_spacing.x = 4.0;
-    row.label(egui::RichText::new(ph::MAGNIFYING_GLASS).font(icon(12.0)).color(FAINT()));
-    let (at, all) = keys::count(page, &f.text, s.eye.caret);
-    let said = match (at, all) {
-        _ if f.text.is_empty() => String::new(),
-        (_, 0) => "none".into(),
-        (Some(n), all) => format!("{} of {all}", n + 1),
-        (None, all) => all.to_string(),
-    };
-    let mut close = false;
-    let resp = row.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        close = icon_button(ui, ph::X, "Close", 20.0).clicked();
-        ui.label(egui::RichText::new(said).font(mono(11.0)).color(FAINT()));
-        let width = ui.available_width();
-        ui.add(TextEdit::singleline(&mut f.text).id(field).font(mono(12.0)).text_color(TEXT()).hint_text("Find in this function").frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).desired_width(width))
-    }).inner;
-    if std::mem::take(&mut f.focus) {
-        resp.request_focus();
-    }
-    let enter = submitted(ui, &resp);
-    let ctx = ui.ctx().clone();
-    if enter {
-        keys::go_on(app, &ctx, s, page, !ui.input(|i| i.modifiers.shift));
-        resp.request_focus();
-    } else if resp.changed() {
-        // The first one from where one is, which is not left while it still fits.
-        s.eye.caret.1 = s.eye.caret.1.saturating_sub(1);
-        keys::go_on(app, &ctx, s, page, true);
-    }
-    if close || resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-        s.find = None;
-        ui.memory_mut(|m| m.request_focus(id));
-    }
 }
 
 /// The parts of the text as the listing colours what they are.
@@ -174,7 +135,7 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, sto
     match arrow.as_ref().zip(stop.as_ref()).zip(there).filter(|_| app.settings.source_values) {
         Some((((lines, _), stop), there)) => {
             let line = lines.start;
-            s.cells.found(&format!("{:X}", page.function), (stop.stop, stop.thread, stop.frame, stop.va as u32, 0, line, doc.revision), || there.behind(line));
+            s.cells.found(&format!("{:X}", page.function), (stop.stop, stop.thread, stop.frame, stop.va as u32, 0, line, pane::version_of(doc, &look)), || there.behind(line));
         }
         None => s.cells.clear_code(),
     }
@@ -206,7 +167,7 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, sto
                 lit: pointed.as_ref().is_some_and(|l| l.contains(&n)),
                 here: current.as_ref().filter(|c| c.1.contains(&n)).map(|c| part(page, n, c.0)),
                 same: match (&words, &same) {
-                    (Some(words), _) => keys::found(page, words, n),
+                    (Some(words), _) => find::found(&page.text, words, n),
                     (None, Some(means)) => page.on(n).iter().filter(|m| m.means == *means).map(|m| page.place(m).1).collect(),
                     _ => vec![],
                 },
@@ -269,6 +230,8 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, sto
             actions.push(Action::Run(Cmd::RunToCursor));
         } else if ui.input(|i| i.modifiers.command) {
             s.eye.caret = (n, col.min(page.text.line(n).len() as u32));
+            // The way back leads here.
+            to = page.mark(n, col).and_then(|m| m.at).filter(|va| page.lines.contains(*va)).or_else(|| page.lines.entry(n));
             actions.push(Action::Run(Cmd::Follow));
         } else {
             to = page.mark(n, col).and_then(|m| m.at).filter(|va| page.lines.contains(*va)).or_else(|| page.lines.entry(n));
@@ -310,18 +273,18 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, sto
     let picked = pane::menu(ui, &resp, actions, |t| {
         let mut m = Menu::default();
         let leads = page.at_caret(s.eye.caret).and_then(|m| keys::leads(doc, page, s.eye.caret.0, m)).is_some();
-        m.go = vec![t.row(Cmd::Follow), t.named(Cmd::FollowInTab, if leads { "Open target in a new tab" } else { "Open in a new tab" }), t.named(Cmd::Xrefs, "Find references"), t.row(Cmd::Definition), t.named(Cmd::Pseudocode, "Show in the disassembly")];
+        m.go = vec![t.row(Cmd::Follow), t.named(Cmd::FollowInTab, if leads { "Open target in a new tab" } else { "Open in a new tab" }), t.named(Cmd::FollowBeside, if leads { "Open target beside" } else { "Open beside" }), t.named(Cmd::Xrefs, "Find references"), t.row(Cmd::Definition), t.named(Cmd::Pseudocode, "Show in the disassembly")];
         if runs {
             m.go.push(t.named(Cmd::SamePlace, commands::same_place(doc.live.is_some())));
         }
-        m.know = vec![t.named(Cmd::Rename, "Rename…"), t.row(Cmd::AddNote), t.row(Cmd::InterpretAs), t.row(Cmd::Bookmark), t.row(Cmd::Explain), menus::own(ph::INFO, "Show what it holds", "Space", 0)];
+        m.know = vec![t.named(Cmd::Rename, "Rename…"), t.row(Cmd::AddNote), t.row(Cmd::InterpretAs), t.bookmark(doc), t.row(Cmd::Explain)];
         m.stop.push(t.breakpoint(keys::set(doc, page, s.eye.caret.0), true));
         if stopped {
             m.stop.push(t.named(Cmd::RunToCursor, "Run to this line"));
             m.more.push(t.row(Cmd::GoOnHere));
         }
         m.copy.push(t.row(Cmd::Copy));
-        m.more.extend([t.row(Cmd::CopyOffset), menus::own(ph::COPY, "Copy the function as C", "", 1)]);
+        m.more.extend([menus::own(ph::INFO, "Show what it holds", "Space", 0), t.row(Cmd::CopyOffset), menus::own(ph::COPY, "Copy the function as C", "", 1)]);
         m
     });
     match picked {

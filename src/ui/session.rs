@@ -45,6 +45,12 @@ pub struct Program {
     joined: bool,
     /// Document to return to when the program ends.
     home: Option<u64>,
+    /// The file that was in front until the program went to where that has nothing, such as into a library of Windows.
+    pub(super) left: Option<u64>,
+    /// Tabs of the last program that went on in its file, and go back to its memory with the next one.
+    pub(super) pins: Vec<u64>,
+    /// The bookmarks in its memory as the files know them.
+    marks: Vec<super::doc::Bookmark>,
     /// What was loaded while it ran. The program of the end has nothing any more.
     modules: Arc<[Module]>,
     /// Files that were saved under another path while it ran. Its breakpoints get their names once it has ended.
@@ -1230,7 +1236,7 @@ impl App {
         change::leave(self, ctx);
         self.put_away_memory(ctx.input(|i| i.time));
         self.debug.refused = None;
-        self.program = Program { home: self.doc().map(|d| d.id), renamed: std::mem::take(&mut self.program.renamed), ..Default::default() };
+        self.program = Program { home: self.doc().map(|d| d.id), renamed: std::mem::take(&mut self.program.renamed), pins: std::mem::take(&mut self.program.pins), ..Default::default() };
         self.forget_run();
     }
 
@@ -1442,7 +1448,8 @@ impl App {
         let Some(id) = self.debug.memory_doc.take() else { return };
         if let Some(i) = self.docs.iter().position(|d| d.id == id) {
             let was_active = self.active == i;
-            let (looked, modules) = (self.docs[i].va(self.docs[i].focus().start), self.program.modules.clone());
+            let (looked, modules) = (self.docs[i].live.as_ref().and_then(|l| l.layout.address(self.docs[i].focus().start)), self.program.modules.clone());
+            self.keep_pins(id);
             self.close(i);
             let place = |d: &Doc| in_file(d, looked?, &modules);
             // The file that has what was read there, and the one that was in front before the start if none has.
@@ -1502,6 +1509,7 @@ impl App {
                 if let Some((v, ip)) = shown.and_then(|v| Some((v.clone(), v.ip()?))) {
                     self.follow(&v, ip);
                 }
+                self.share_bookmarks();
                 if let Some(i) = self.docs.iter().position(|d| Some(d.id) == self.debug.memory_doc) {
                     let look = self.debug.look();
                     for a in shape_ui::met(&mut self.docs[i], &look) {
@@ -1528,6 +1536,7 @@ impl App {
                 self.docs.push(d);
                 self.active = self.docs.len() - 1;
                 self.debug.memory_doc = Some(id);
+                self.return_pins(v);
             }
             Err(e) => self.say(ctx, format!("Could not show the program's memory: {e}"), true),
         }
@@ -1541,6 +1550,8 @@ impl App {
         }
         self.act(ctx, Action::GotoAddress(ip));
         source::return_to(self);
+        // It may be behind a tab that was opened in its place.
+        self.arrange(|p, _| p.uncover());
         if let Some(d) = self.docs.get_mut(self.active) {
             dock::return_to(d);
         }
@@ -1572,10 +1583,11 @@ impl App {
         }
         let memory = self.debug.memory_doc;
         let active = self.active;
-        let mut shown = false;
+        let left = self.program.left.filter(|_| self.docs.get(active).is_some_and(|d| Some(d.id) == memory));
+        let (mut shown, mut back) = (false, None);
         for (i, d) in self.docs.iter_mut().enumerate() {
             let is_memory = Some(d.id) == memory;
-            if !is_memory && i != active {
+            if !is_memory && i != active && Some(d.id) != left {
                 continue;
             }
             let Some(space) = Space::of(d, memory) else { continue };
@@ -1585,7 +1597,11 @@ impl App {
             };
             let Some(to) = find(ip) else { continue };
             shown |= i == active;
-            let reading = was.is_none_or(|(_, _, old)| find(old) == Some(d.view.cursor));
+            if Some(d.id) == left {
+                back = Some(i);
+            }
+            // Bytes of code are read as well, so they never show another place than the listing.
+            let reading = was.is_none_or(|(_, _, old)| find(old) == Some(d.view.cursor)) || d.runs(d.view.cursor);
             if reading {
                 let len = d.len();
                 d.view.move_to(to, false, len);
@@ -1596,8 +1612,97 @@ impl App {
         }
         // Execution left what is on screen, such as from the file into a system library.
         if !shown && let Some(i) = self.docs.iter().position(|d| Some(d.id) == memory) {
+            self.program.left = self.docs.get(active).map(|d| d.id);
+            self.active = i;
+        } else if let Some(i) = back {
+            // And it has come back from there.
+            self.program.left = None;
             self.active = i;
         }
+        self.arrange(|p, _| p.uncover());
+    }
+
+    /// Tabs in the memory of the program that ends go on in the files that it was loaded from.
+    fn keep_pins(&mut self, id: u64) {
+        let modules = self.program.modules.clone();
+        self.arrange(move |p, app| {
+            let mut kept = vec![];
+            p.pins(|pane, view, hold| {
+                let super::panes::Hold::Place(r, held) = hold else { return };
+                if r.id != id {
+                    return;
+                }
+                let now = app.now_at(pane, view).unwrap_or(*held);
+                if let Some((d, at)) = app.docs.iter().find_map(|d| Some((d, in_file(d, now, &modules)?))) {
+                    *hold = super::panes::Hold::Place(super::panes::DocRef { id: d.id, path: d.buffer.path.clone() }, at);
+                    kept.push(pane);
+                }
+            });
+            kept.iter().for_each(|pane| app.forget_place(*pane));
+            app.program.pins = kept;
+        });
+    }
+
+    /// And back again once the program runs anew, where they follow what happens there.
+    fn return_pins(&mut self, v: &View) {
+        let (pins, modules, memory) = (std::mem::take(&mut self.program.pins), v.modules.clone(), self.debug.memory_doc);
+        self.arrange(move |p, app| {
+            let Some(id) = memory else { return };
+            let mut back = vec![];
+            p.pins(|pane, view, hold| {
+                let super::panes::Hold::Place(r, held) = hold else { return };
+                let Some(d) = app.docs.iter().find(|d| d.id == r.id && pins.contains(&pane)) else { return };
+                let at = app.now_at(pane, view).unwrap_or(*held);
+                let there = d.va(at).zip(Space::of(d, None)).and_then(|(va, s)| {
+                    let m = modules.iter().find(|m| s.is(m))?;
+                    Some(m.base + va.checked_sub(d.image.as_ref()?.base)?)
+                });
+                if let Some(va) = there {
+                    *hold = super::panes::Hold::Place(super::panes::DocRef { id, path: None }, va);
+                    back.push(pane);
+                }
+            });
+            back.iter().for_each(|pane| app.forget_place(*pane));
+        });
+    }
+
+    /// A bookmark in the memory of the program is one in the file that this came from, and the other way round.
+    fn share_bookmarks(&mut self) {
+        type Mark = super::doc::Bookmark;
+        let modules = self.program.modules.clone();
+        let Some(m) = self.docs.iter().position(|d| Some(d.id) == self.debug.memory_doc && d.live.is_some()) else { return };
+        // Where a bookmark of a file is in memory, if that is there now.
+        let in_memory = |app: &App, i: usize, b: &Mark| {
+            let d = &app.docs[i];
+            let s = Space::of(d, None)?;
+            let base = modules.iter().find(|m| s.is(m))?.base;
+            let start = app.docs[m].live.as_ref()?.layout.offset(base + d.va(b.start)?.checked_sub(d.image.as_ref()?.base)?)?;
+            Some(Mark { start, end: start + (b.end - b.start), name: b.name.clone() })
+        };
+        let in_files = |app: &App, b: &Mark| {
+            // The names of that memory are a moment behind when it is laid out anew, and its addresses are not.
+            let va = app.docs[m].live.as_ref()?.layout.address(b.start)?;
+            let (i, start) = app.docs.iter().enumerate().find_map(|(i, d)| Some((i, in_file(d, va, &modules)?)))?;
+            Some((i, Mark { start, end: start + (b.end - b.start), name: b.name.clone() }))
+        };
+        let changed = self.docs[m].bookmarks != self.program.marks;
+        let mine: Vec<(Mark, Option<(usize, Mark)>)> = self.docs[m].bookmarks.iter().map(|b| (b.clone(), in_files(self, b))).collect();
+        if changed {
+            for i in (0..self.docs.len()).filter(|i| *i != m) {
+                let mut marks: Vec<Mark> = self.docs[i].bookmarks.iter().filter(|b| in_memory(self, i, b).is_none()).cloned().collect();
+                marks.extend(mine.iter().filter_map(|b| b.1.as_ref().filter(|x| x.0 == i).map(|x| x.1.clone())));
+                marks.sort_by_key(|b| b.start);
+                self.docs[i].bookmarks = marks;
+            }
+        } else {
+            let mut marks: Vec<Mark> = mine.into_iter().filter(|b| b.1.is_none()).map(|b| b.0).collect();
+            for i in (0..self.docs.len()).filter(|i| *i != m) {
+                marks.extend(self.docs[i].bookmarks.iter().filter_map(|b| in_memory(self, i, b)));
+            }
+            marks.sort_by_key(|b| b.start);
+            self.docs[m].bookmarks = marks;
+        }
+        self.program.marks = self.docs[m].bookmarks.clone();
     }
 
     /// Tell each document about breakpoints and the next instruction inside it.
@@ -1643,6 +1748,26 @@ impl App {
             }
             (d.next, d.points) = (next, points);
         }
+    }
+
+    /// In which file an address of the program or of the active file is, and where: in the memory of the program, if
+    /// that is open.
+    pub(super) fn find_address(&mut self, va: u64) -> Option<(usize, u64)> {
+        let view = self.debug.view();
+        if let Some(d) = self.memory() {
+            let find = |d: &Doc| d.live.as_ref()?.layout.offset(va);
+            if find(d).is_none() && let Some(v) = &view {
+                live::grow(d, v);
+            }
+            let (id, at) = (d.id, find(d)?);
+            return Some((self.docs.iter().position(|d| d.id == id)?, at));
+        }
+        let own = |d: &Doc| d.image.as_ref()?.va_to_offset(va);
+        if view.is_none() && let Some(at) = self.docs.get(self.active).and_then(own) {
+            return Some((self.active, at));
+        }
+        let find = |d: &Doc| d.image.as_ref()?.va_to_offset(Space::of(d, None)?.find(va, view.as_deref()?)?);
+        self.docs.iter().enumerate().find_map(|(i, d)| Some((i, find(d)?)))
     }
 
     /// Show an address of the program.

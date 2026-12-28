@@ -599,11 +599,19 @@ fn what_is_missing_is_said() {
     let far = w.exported("remote");
     w.act(Action::Goto(far));
     w.settle();
+    // Without a text the code is what is shown, and the page that says so is behind it.
+    w.act(Action::Reveal(Shown::Source));
+    w.settle();
     assert!(w.shows("secret.cpp:7") && w.shows("This path leads away from this computer"), "{:?}", painted(&w.h));
-    w.h.get_by_label("Find it…");
+    // On the page and in the message that came with the code.
+    assert_eq!(w.h.query_all_by_label("Find it…").count(), 2);
     w.shot("refused");
     let gone = w.exported("gone");
     w.act(Action::Goto(gone));
+    w.settle();
+    // Without a text the code is what is shown, and the page that says so is behind it.
+    assert_eq!(w.title(), "");
+    w.act(Action::Reveal(Shown::Source));
     w.settle();
     assert!(w.shows("gone.cpp:7") && w.shows("This file is not where the PDB says it is."), "{:?}", painted(&w.h));
     w.shot("missing");
@@ -1430,6 +1438,10 @@ fn a_picked_file_is_opened() {
     let mut w = Window::new(&PLAIN);
     let gone = w.exported("gone");
     w.act(Action::Goto(gone));
+    w.settle();
+    // Without a text the code is what is shown, and the page that says so is behind it.
+    assert_eq!(w.title(), "");
+    w.act(Action::Reveal(Shown::Source));
     w.settle();
     let dir = folder("picked");
     std::fs::create_dir_all(&dir).unwrap();

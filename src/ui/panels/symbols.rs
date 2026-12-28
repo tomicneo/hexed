@@ -557,6 +557,8 @@ pub fn does(app: &mut App, ctx: &Context, view: View, cmd: Cmd) -> bool {
     let then = match cmd {
         Cmd::ToggleBreakpoint | Cmd::Xrefs => Then::Stop,
         Cmd::LogHere => Then::Log,
+        // Which of these are about the row is said below.
+        Cmd::RunToCursor | Cmd::Bookmark | Cmd::CopyOffset | Cmd::InterpretAs | Cmd::Pseudocode => Then::Stop,
         _ => return false,
     };
     let filter = match view {
@@ -566,6 +568,23 @@ pub fn does(app: &mut App, ctx: &Context, view: View, cmd: Cmd) -> bool {
     };
     let Some(row) = ctx.data(|d| d.get_temp::<usize>(picked_id(filter))) else { return false };
     let Some(d) = app.docs.get(app.active) else { return false };
+    if !matches!(cmd, Cmd::ToggleBreakpoint | Cmd::LogHere | Cmd::Xrefs) {
+        let at = if view == View::Strings {
+            d.strings.shown.get(row).and_then(|i| Some(d.strings.hits.get(*i as usize)?.offset))
+        } else {
+            let img = d.symbols.image.as_ref();
+            img.and_then(|img| img.va_to_offset(img.symbols.get(*d.symbols.shown.get(row)? as usize)?.va))
+        };
+        let Some(at) = at else { return false };
+        if matches!(cmd, Cmd::Pseudocode | Cmd::InterpretAs) {
+            // One goes on there.
+            app.act(ctx, Action::Goto(at));
+            app.act(ctx, Action::Run(cmd));
+        } else {
+            app.run_at(ctx, at, cmd);
+        }
+        return true;
+    }
     if cmd == Cmd::Xrefs {
         let va = if view == View::Strings {
             d.strings.shown.get(row).and_then(|i| d.va(d.strings.hits.get(*i as usize)?.offset))
@@ -620,7 +639,7 @@ pub(super) fn keyboard(ui: &Ui, filter: &'static str, n: usize) -> Picked {
     let page = 12;
     let step = key(Key::ArrowDown) - key(Key::ArrowUp) + page * (key(Key::PageDown) - key(Key::PageUp));
     let rename = commands::shortcut_for(Cmd::Rename).is_some_and(|k| ui.input_mut(|i| i.consume_shortcut(&k)));
-    let go = key(Key::Enter) > 0;
+    let go = key(Key::Enter) + ui.input_mut(|i| i.count_and_consume_key(Modifiers::COMMAND, Key::Enter)) as isize > 0;
     if n == 0 {
         at = None;
     } else if step != 0 || (go && at.is_none()) {
@@ -686,17 +705,15 @@ pub(super) fn symbol(ui: &mut Ui, doc: &mut Doc, look: &Look, img: &Image, y: &S
     if resp.hovered() && y.va != 0 {
         doc.view.hot_name = Some(y.va);
     }
-    if resp.double_clicked() && y.va != 0 {
-        actions.push(Action::AskName(y.va));
-    } else if resp.clicked() {
+    if goes(&resp) {
         actions.push(visit(img, y));
     }
     menu(&resp, |ui| {
         ui.set_width(230.0);
         if let Some(o) = img.va_to_offset(y.va).filter(|_| y.va != 0)
-            && menu_item(ui, ph::TABS, "Open in a new tab", "")
+            && let Some(a) = open_menu(ui, Action::Goto(o))
         {
-            actions.push(Action::InTab(o));
+            actions.push(a);
         }
         ui.add_enabled_ui(y.va != 0, |ui| {
             if menu_item(ui, ph::GIT_BRANCH, "Find references", &commands::menu_keys(Cmd::Xrefs)) {

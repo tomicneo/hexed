@@ -1084,7 +1084,7 @@ mod values {
         act(&mut h, Action::Reveal(View::Marks));
         settle(&mut h, 40);
         shot(&mut h, "marks-debugged");
-        h.get_by_label("For this run. They are gone when the program ends.");
+        h.get_by_label("Those in a file that is open stay in it. The others are gone when the program ends.");
         h.get_by_label("Note: Calls the other one");
         assert!(h.query_by_label_contains("Breakpoint game").is_none());
         click(&mut h, "2 in Breakpoints");

@@ -56,6 +56,12 @@ impl Table {
         self.named(cmd, &capital(name))
     }
 
+    /// A bookmark is taken away by what sets it, and the menu says which of both it does.
+    pub fn bookmark(&self, doc: &super::doc::Doc) -> Item {
+        let at = doc.focus().start;
+        self.named(Cmd::Bookmark, if doc.bookmarks.iter().any(|b| b.start == at) { "Remove bookmark" } else { "Add bookmark" })
+    }
+
     pub fn named(&self, cmd: Cmd, label: &str) -> Item {
         self.act(cmd, label, Action::Run(cmd))
     }

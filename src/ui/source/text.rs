@@ -2,7 +2,7 @@
 use crate::{
     re::source::{Ink, Text},
     ui::{
-        anim, panes,
+        anim,
         theme::{self, *},
         themes::{Here, Mark, Wash, Weight},
         widgets::{accent_rect, bring, galley, plural},
@@ -581,7 +581,7 @@ pub(super) fn paint(ui: &mut Ui, id: Id, text: &Text, eye: &mut Eye, rows: &[Row
     let side = |n: u32| nth(n).and_then(|i| sides.get(i));
     // Rows are there for screen readers, below what takes the pointer.
     for (r, b) in rows.iter().zip(sides) {
-        ui.interact(r.rect, panes::id(("source-line", r.n)), Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::Label, true, b.said(r.n, text.line(r.n).trim())));
+        ui.interact(r.rect, id.with(("line", r.n)), Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::Label, true, b.said(r.n, text.line(r.n).trim())));
     }
     let resp = ui.interact(clip, id, Sense::click_and_drag());
     resp.widget_info(|| WidgetInfo::labeled(Role::MultilineTextInput, true, eye.called.unwrap_or("Source text")));

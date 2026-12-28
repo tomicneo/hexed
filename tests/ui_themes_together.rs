@@ -252,6 +252,8 @@ fn themes_change_in_the_middle_of_debugging() {
     // One that crashed is seen as crashed by a theme that was not there when it happened.
     end(&mut h);
     h.state_mut().debug.breakpoints.clear();
+    // The controls are put away as well, since F5 would run it again as it was.
+    end(&mut h);
     begin(&mut h, None, "crash");
     until(&mut h, |v| v.stopped());
     h.run_steps(60);

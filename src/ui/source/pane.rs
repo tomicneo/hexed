@@ -1,5 +1,6 @@
 //! The two kinds of pages, with what stands beside their lines and what the pointer does there.
 use super::{
+    find,
     follow::{Goal, Nothing, Offer, Page, Plain, Shape, Sheet, Shown, Stop},
     keys::{self, Stands},
     points,
@@ -36,6 +37,9 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, stop: Opti
         && m.when == When::Now
     {
         s.cells.stopped(stop.stop, ui.input(|i| i.time));
+    }
+    if let Some(text) = s.page.text().filter(|_| s.find.is_some() && !s.writing).cloned() {
+        find::row(app, ui, id, &mut s.find, &mut s.eye, &text, "Find in this file");
     }
     match s.page.clone() {
         Page::Nothing(n) => nothing(ui, id, &n, actions),
@@ -279,6 +283,18 @@ fn typing(ui: &mut Ui, doc: &Doc, s: &mut Shown, shape: &Shape, slot: Option<Rec
     ui.memory_mut(|m| m.request_focus(id));
 }
 
+/// The single letters and Tab, as in the listing and the pseudocode.
+pub(super) fn letters(ui: &Ui, actions: &mut Vec<Action>) {
+    for e in ui.input(|i| i.events.clone()) {
+        match e {
+            egui::Event::Text(t) if t != " " => actions.extend(t.chars().filter_map(crate::ui::commands::single).map(Action::Run)),
+            egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers: egui::Modifiers::NONE, .. } => actions.push(Action::Run(Cmd::Pseudocode)),
+            egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers: egui::Modifiers::SHIFT, .. } => actions.push(Action::Reveal(View::Bytes)),
+            _ => {}
+        }
+    }
+}
+
 pub(super) fn keyboard(ui: &mut Ui, id: Id, text: &Text, eye: &mut Eye, actions: &mut Vec<Action>) {
     let keys = egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: eye.selection().is_some() || eye.peek };
     ui.memory_mut(|m| m.set_focus_lock_filter(id, keys));
@@ -299,6 +315,11 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, sheet: &Sheet, stop: 
     }
     let lit = app.lit().cloned();
     let i = app.active;
+    // Whoever asked for a line is there, with all other views.
+    if !s.busy() && std::mem::take(&mut s.lead) && let Some(at) = keys::entry(sheet, s.eye.caret.0).and_then(|va| app.docs[i].image.as_ref()?.va_to_offset(va)) {
+        app.docs[i].read_at(at);
+        s.along(&app.docs[i], true);
+    }
     // The program has read the PDB for this document, whatever else needs that at the same time.
     let mut known = std::mem::take(&mut app.docs[i].lines);
     let doc = &app.docs[i];
@@ -332,7 +353,7 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, sheet: &Sheet, stop: 
             let line = scene.at.levels[*level].line;
             let rva = stop.va.wrapping_sub(sheet.base) as u32;
             let here = Here { doc, m, base: sheet.base.wrapping_add(slide), slide, lines: &sheet.pdb.lines, scene, rva, level: *level };
-            s.cells.code(&here, text, file, line, (stop.stop, stop.thread, stop.frame, stop.va as u32, *level, line, doc.revision));
+            s.cells.code(&here, text, file, line, (stop.stop, stop.thread, stop.frame, stop.va as u32, *level, line, version_of(doc, &look)));
         }
         None => s.cells.clear_code(),
     }
@@ -360,7 +381,7 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, sheet: &Sheet, stop: 
         sheet.file.coded.binary_search(&n).ok()?;
         known.modules[module?].open_mut()?.codes.get(&(file, n))
     };
-    let cells = &s.cells;
+    let (cells, words) = (&s.cells, s.find.as_ref().map(|f| f.text.clone()));
     let beside = |_: &mut Ui, lines: Range<u32>| -> Vec<Beside> {
         lines.map(|n| {
             let all = codes(n);
@@ -374,6 +395,7 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, sheet: &Sheet, stop: 
                 ran,
                 lit: pointed == Some(n),
                 here: (current == Some(n)).then_some(0..0),
+                same: words.as_ref().map_or(vec![], |w| find::found(text, w, n)),
                 values: cells.behind(n, glow),
                 ..Default::default()
             }
@@ -403,7 +425,18 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, sheet: &Sheet, stop: 
     app.docs[i].lines = known;
 
     if resp.has_focus() {
+        letters(ui, actions);
+        if s.eye.selection().is_none() && !s.eye.peek && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            s.find = None;
+        }
+        let line = s.eye.caret.0;
         keyboard(ui, id, text, &mut s.eye, actions);
+        let keys = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: s.eye.selection().is_some() || s.eye.peek || s.find.is_some() };
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, keys));
+        // The other views go along, as with a click.
+        if s.eye.caret.0 != line && sheet.file.coded.binary_search(&s.eye.caret.0).is_ok() && let Some(va) = keys::entry(sheet, s.eye.caret.0) {
+            keys::point(&mut app.docs[i], &mut s.place, va);
+        }
     }
     // Until that function is known nobody can say what the name means there.
     let says = name.zip(own.flatten()).and_then(|((n, name), own)| {
@@ -421,17 +454,24 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, sheet: &Sheet, stop: 
             actions.push(Action::Run(Cmd::RunToCursor));
         } else if ui.input(|i| i.modifiers.command) {
             s.eye.caret = (n, col.min(text.line(n).len() as u32));
+            // The way back leads here.
+            if let Some(va) = to {
+                keys::point(&mut app.docs[i], &mut s.place, va);
+            }
             actions.push(Action::Run(Cmd::Follow));
         } else if let Some(va) = to {
             keys::point(&mut app.docs[i], &mut s.place, va);
         }
+    } else if resp.middle_clicked() && let Some((Zone::Text, n, col)) = touch.at {
+        s.eye.put((n, col.min(text.line(n).len() as u32)), false);
+        actions.push(Action::Run(Cmd::FollowInTab));
     }
     let stopped = look_stopped(app);
     let calls = || if stopped { keys::callees(app, sheet, s.eye.caret.0) } else { vec![] };
     let mut into = vec![];
     let picked = menu(ui, resp, actions, |t| {
-        let mut m = Menu { go: vec![t.row(Cmd::Definition), menus::item(ph::CODE, "Show in the disassembly", Action::Reveal(View::Disassembly))], copy: vec![t.row(Cmd::Copy), t.row(Cmd::CopyOffset)], ..Default::default() };
-        m.know = vec![t.row(Cmd::Bookmark), t.row(Cmd::Explain), menus::own(ph::INFO, "Show what it holds", "Space", 0)];
+        let mut m = Menu { go: vec![t.row(Cmd::Definition), t.row(Cmd::FollowInTab), t.row(Cmd::FollowBeside), t.named(Cmd::Xrefs, "Find references"), menus::item(ph::CODE, "Show in the disassembly", Action::Reveal(View::Disassembly))], copy: vec![t.row(Cmd::Copy), t.row(Cmd::CopyOffset)], ..Default::default() };
+        m.know = vec![t.named(Cmd::Rename, "Rename…"), t.row(Cmd::AddNote), t.bookmark(&app.docs[i]), t.row(Cmd::Explain), menus::own(ph::INFO, "Show what it holds", "Space", 0)];
         let set = marks.iter().any(|m| m.0 == s.eye.caret.0);
         m.stop.push(t.breakpoint(set, true));
         if stopped {
@@ -583,6 +623,16 @@ fn callers(ui: &mut Ui, s: &mut Shown, sheet: &Sheet) {
 
 // ---------------------------------------------------------------- The title
 
+/// The function of the line that is shown, or what else the text is of.
+pub(super) fn function(s: &Shown) -> Option<String> {
+    match &s.page {
+        Page::Sheet(sheet) => Some(sheet.levels.get(sheet.level).map_or_else(|| sheet.text.name.clone(), |l| l.function.clone())),
+        Page::Shape(shape) => Some(shape.def.name.clone()),
+        Page::Plain(p) => Some(p.text.name.clone()),
+        Page::Nothing(_) => None,
+    }
+}
+
 pub(super) fn title(app: &App, doc: &Doc, s: &Shown) -> String {
     match &s.page {
         Page::Nothing(_) => String::new(),
@@ -602,7 +652,8 @@ pub(super) fn title(app: &App, doc: &Doc, s: &Shown) -> String {
                 From::Written => format!("{} · as hexed knows it", def.name),
             };
             if let Some(at) = shape.at {
-                out += &format!(" · {}", place(app, doc, at));
+                // Behind another tab nobody has told it yet that the memory is laid out anew.
+                out += &format!(" · {}", place(app, doc, s.now(doc, at)));
             }
             if let Some(r) = shape.row {
                 out += &format!(" · [{}] of {}", r.nth, r.count);
@@ -660,8 +711,12 @@ pub(super) fn tools(app: &mut App, ui: &mut Ui, rect: Rect, s: &mut Shown) -> f3
         }
     }
     if !s.back.is_empty() && icon_button(&mut tools, ph::ARROW_LEFT, "Back to the text before", 26.0).clicked() {
-        s.revisit(false);
+        keys::does(app, &ui.ctx().clone(), s, Cmd::Back);
     }
     tools.min_rect().left()
 }
 
+/// Goes up with what is known of a file, and with every change that the user makes to the program that stands.
+pub(super) fn version_of(doc: &Doc, look: &crate::ui::look::Look) -> u64 {
+    egui::util::hash((doc.revision, look.moment.map(|m| m.view.revision)))
+}

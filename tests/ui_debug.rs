@@ -1496,10 +1496,11 @@ fn in_the_app() {
     h.key_press(Key::F10);
     steps(&mut h, 2);
     assert!(h.state().actions.iter().any(|a| matches!(a, Action::Run(Cmd::StepOver))), "{:?}", h.state().actions);
-    // Escape gives the keyboard back to the grid.
+    // Escape gives the keyboard back to the code, as that is what is read where a program stands.
     press(&mut h, Key::Escape);
-    press(&mut h, Key::ArrowRight);
-    assert_eq!(h.state().doc().unwrap().view.cursor, entry + 1);
+    assert!(h.state().panes.focused().is_some_and(|p| p.view == Shown::Disassembly));
+    press(&mut h, Key::ArrowDown);
+    assert!(h.state().doc().unwrap().code() > entry);
 
     // The panel closes, the bar stays, and the rest comes to a stop.
     h.key_press_modifiers(Modifiers::COMMAND, Key::J);
@@ -1517,9 +1518,9 @@ fn in_the_app() {
     press(&mut h, Key::Tab);
     assert!(h.ctx.memory(|m| m.focused()).is_some_and(|f| Some(f) != on));
     press(&mut h, Key::Escape);
-    let cursor = h.state().doc().unwrap().view.cursor;
-    press(&mut h, Key::ArrowRight);
-    assert_eq!(h.state().doc().unwrap().view.cursor, cursor + 1);
+    let at = h.state().doc().unwrap().code();
+    press(&mut h, Key::ArrowDown);
+    assert!(h.state().doc().unwrap().code() > at);
     // An ended session is put away with the same command that stops one.
     let v = View { status: Status::Exited(0), revision: 9, ..view(Status::Running) };
     h.state_mut().debug.state.stand_in = Some(StandIn::new(v, None));

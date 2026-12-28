@@ -1,6 +1,7 @@
 //! Which text a pane shows: for the position, for the stop of the program, or for what was asked.
 use super::{
     Of,
+    find::Find,
     keys::Stands,
     known::{self, Defs, File, Pdb},
     near::Search,
@@ -140,6 +141,16 @@ pub(super) struct Stop {
     pub stands: Stands,
 }
 
+/// A text that was left for another one.
+pub(super) struct Past {
+    goal: Goal,
+    caret: (u32, u32),
+    /// How many ways back the document had, so that both go back together.
+    ways: usize,
+    /// The document went somewhere with the same step.
+    pub along: bool,
+}
+
 /// What one pane shows of one document.
 pub(super) struct Shown {
     pub goal: Option<Goal>,
@@ -156,8 +167,17 @@ pub(super) struct Shown {
     stop: Option<Stop>,
     /// What offsets are about, in the memory of a program.
     layout: Option<Arc<Layout>>,
-    pub back: Vec<(Goal, (u32, u32))>,
-    pub forward: Vec<(Goal, (u32, u32))>,
+    pub back: Vec<Past>,
+    pub forward: Vec<Past>,
+    /// How many ways back the document has.
+    ways: usize,
+    /// The text was asked for by its line, so the other views come there as soon as it is here.
+    pub lead: bool,
+    /// The text ended here because the code went on to a place that has none.
+    pub lost: bool,
+    /// The last position that had a text.
+    pub text_at: Option<u64>,
+    pub find: Option<Find>,
     /// Where to go in the page that comes, if not where that says.
     line: Option<(u32, u32)>,
     pub eye: Eye,
@@ -187,6 +207,11 @@ impl Default for Shown {
             layout: None,
             back: vec![],
             forward: vec![],
+            ways: 0,
+            lead: false,
+            lost: false,
+            text_at: None,
+            find: None,
             line: None,
             eye: Eye::default(),
             cells: Cells::default(),
@@ -205,21 +230,35 @@ struct Found {
 }
 
 impl Shown {
+    /// The file that the page asks for, if there is one to be found.
+    pub fn wants(&self) -> Option<String> {
+        let Page::Nothing(n) = &self.page else { return None };
+        n.offers.iter().find_map(|o| if let Offer::Find(file) = o { Some(file.clone()) } else { None })
+    }
+
+    /// Whether the program has not gone on since the page was made.
+    pub fn same_stop(&self, stop: Option<Stop>) -> bool {
+        stop.is_none() || self.goal.as_ref().is_some_and(|g| !matches!(g, Goal::Level(..)))
+    }
+
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
 
-    /// Show something else, with a way back.
-    pub fn go(&mut self, goal: Goal) {
+    /// Show something else, with a way back. Returns whether there is one.
+    pub fn go(&mut self, goal: Goal) -> bool {
+        let mut left = false;
         if let Some(was) = self.goal.replace(goal)
             && !matches!(self.page, Page::Nothing(_))
             && Some(&was) != self.goal.as_ref()
         {
-            self.back.push((was, self.eye.caret));
+            self.back.push(Past { goal: was, caret: self.eye.caret, ways: self.ways, along: false });
             self.forward.clear();
+            left = true;
         }
         (self.job, self.made, self.line, self.writing, self.edit) = (None, (0, 0), None, false, None);
         self.sought = true;
+        left
     }
 
     /// Show something that belongs to the same, which needs no way back.
@@ -234,12 +273,36 @@ impl Shown {
     }
 
     /// Back to what was shown before the last definition that was asked for, or forward again.
-    pub fn revisit(&mut self, forward: bool) -> bool {
+    /// The document goes with it where it had come along, and alone where only that went somewhere.
+    pub fn revisit(&mut self, forward: bool, doc: &mut Doc, now: f64) {
+        let ways = doc.disasm.light.back.len();
         let (from, to) = if forward { (&mut self.forward, &mut self.back) } else { (&mut self.back, &mut self.forward) };
-        let Some((goal, caret)) = from.pop() else { return false };
-        to.extend(self.goal.replace(goal).map(|g| (g, self.eye.caret)));
-        (self.job, self.made, self.line) = (None, (0, 0), Some(caret));
-        true
+        // What was gone back over in another view is no way of this one any more.
+        let gone = |p: &Past| if forward { p.ways < ways } else { p.ways > ways || p.along && p.ways == ways };
+        while from.last().is_some_and(gone) {
+            from.pop();
+        }
+        let next = |p: &Past| if !forward && p.along { p.ways + 1 == ways } else { p.ways == ways };
+        let text = from.pop_if(|p| next(p));
+        if text.as_ref().is_none_or(|p| p.along) {
+            doc.revisit(forward, now);
+        }
+        if let Some(Past { goal, caret, ways, along }) = text {
+            to.extend(self.goal.replace(goal).map(|goal| Past { goal, caret: self.eye.caret, ways, along }));
+            (self.job, self.made, self.line, self.asked) = (None, (0, 0), Some(caret), true);
+            self.place = Some(doc.newest().0);
+        }
+        self.ways = doc.disasm.light.back.len();
+    }
+
+    /// The document has gone where the text is, or is about to be. `left`: the text has a new way back, which is one of
+    /// both if the document has one more as well.
+    pub fn along(&mut self, doc: &Doc, left: bool) {
+        let ways = doc.disasm.light.back.len();
+        if let Some(p) = self.back.last_mut().filter(|_| left) {
+            p.along = ways > self.ways;
+        }
+        (self.ways, self.place) = (ways, Some(doc.newest().0));
     }
 
     /// The same as in another pane, to begin with.
@@ -251,7 +314,11 @@ impl Shown {
     /// those of that stop. A pinned pane has a position of its own, and does not go to the stop.
     pub fn follow(&mut self, ctx: &Context, doc: &Doc, pinned: bool, stop: Option<Stop>, calls: &Calls, headers: &Arc<OnceLock<Headers>>, search: impl FnOnce() -> Search) {
         self.settle(doc);
+        self.ways = doc.disasm.light.back.len();
         let place = doc.newest().0;
+        if self.page.text().is_some() && self.job.is_none() {
+            self.text_at = self.place;
+        }
         // Without a position it was told what to show, and has yet to learn where it stands.
         let moved = self.place.replace(place).map_or(self.goal.is_none(), |was| was != place);
         if let Some(stop) = stop.filter(|s| !pinned && self.stop != Some(*s)) {
@@ -301,6 +368,12 @@ impl Shown {
         (self.place, self.stop) = (Some(place), stop);
     }
 
+    /// Where a place that this knows is in the document now.
+    pub fn now(&self, doc: &Doc, at: u64) -> u64 {
+        let there = self.layout.as_ref().zip(doc.live.as_ref()).and_then(|(was, l)| l.layout.offset(was.address(at)?));
+        there.unwrap_or(at)
+    }
+
     /// Stay on the same addresses when the memory of the program is laid out anew.
     fn settle(&mut self, doc: &Doc) {
         let now = doc.live.as_ref().map(|l| l.layout.clone());
@@ -317,7 +390,7 @@ impl Shown {
                 Goal::Of(Of::Bytes(at)) => *at = to(*at).unwrap_or(*at),
                 _ => {}
             };
-            self.goal.iter_mut().chain(self.back.iter_mut().chain(&mut self.forward).map(|b| &mut b.0)).for_each(of);
+            self.goal.iter_mut().chain(self.back.iter_mut().chain(&mut self.forward).map(|b| &mut b.goal)).for_each(of);
             self.place = self.place.map(|at| to(at).unwrap_or(at.min(doc.len())));
             if let Page::Shape(s) = &mut self.page {
                 s.at = s.at.and_then(to);
@@ -361,6 +434,7 @@ impl Shown {
         };
         // What became known about the same thing does not move it under the reader.
         let asked = std::mem::take(&mut self.asked);
+        self.lost = !self.sought && self.page.text().is_some() && matches!(found.page, Page::Nothing(_));
         if !same {
             self.eye.go(self.line.take().unwrap_or(found.at), true);
         } else if asked {

@@ -736,6 +736,32 @@ pub(super) fn disassembly_tools(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings
     let mut show_bytes = ui.data(|d| d.get_temp(bytes_id)).unwrap_or(false);
     let mut tools = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
     tools.spacing_mut().item_spacing.x = 4.0;
+    // Beside many tabs all of it is in one menu.
+    if rect.width() < 170.0 {
+        let more = icon_button(&mut tools, ph::SLIDERS_HORIZONTAL, "How the disassembly is shown", 26.0);
+        let has_lines = source::lines(doc, doc.va(doc.code()).unwrap_or_default()).is_some();
+        zoom::steady(ui.ctx(), || Popup::menu(&more).show(|ui| {
+            let check = |on: bool| if on { ph::CHECK } else { "" };
+            if menu_item(ui, check(settings.graph), "Show as a graph", "") {
+                actions.push(Action::Run(Cmd::Graph));
+            }
+            if menu_item(ui, check(show_bytes), "Show instruction bytes", "") {
+                ui.data_mut(|d| d.insert_temp(bytes_id, !show_bytes));
+            }
+            if has_lines && menu_item(ui, check(settings.source_lines), "Show source lines", "") {
+                settings.source_lines ^= true;
+            }
+            if !settings.graph && menu_item(ui, ph::CROSSHAIR, "Disassemble from the cursor", "") {
+                ui.data_mut(|d| d.insert_temp(exact_id(), true));
+            }
+            if menu_item(ui, check(written), "Show pseudocode", "") {
+                actions.push(if written { Action::Toggle(View::Pseudo) } else { Action::Run(Cmd::Pseudocode) });
+            }
+            ui.separator();
+            arch_items(ui, doc);
+        }));
+        return tools.min_rect().left();
+    }
     if !settings.graph && icon_button(&mut tools, ph::CROSSHAIR, "Disassemble from the cursor", 26.0).clicked() {
         ui.data_mut(|d| d.insert_temp(exact_id(), true));
         // It may look the same afterwards.
@@ -1017,21 +1043,26 @@ fn arch_chip(ui: &mut Ui, doc: &mut Doc) {
     let resp = chip(ui, &label, false, tip);
     zoom::steady(ui.ctx(), || Popup::menu(&resp).close_behavior(PopupCloseBehavior::CloseOnClick).show(|ui| {
         ui.set_width(200.0);
-        let current = (doc.disasm.arch, doc.disasm.thumb);
-        for (choice, thumb, label) in [
-            (None, false, "Detect from file"),
-            (Some(Arch::X64), false, "x64"),
-            (Some(Arch::X86), false, "x86"),
-            (Some(Arch::Arm64), false, "ARM64"),
-            (Some(Arch::Arm), false, "ARM"),
-            (Some(Arch::Arm), true, "ARM Thumb"),
-        ] {
-            let icon = if current == (choice, thumb) { ph::CHECK } else { "" };
-            if menu_item(ui, icon, label, "") {
-                (doc.disasm.arch, doc.disasm.thumb) = (choice, thumb);
-            }
-        }
+        arch_items(ui, doc);
     }));
+}
+
+/// The processors to choose from.
+fn arch_items(ui: &mut Ui, doc: &mut Doc) {
+    let current = (doc.disasm.arch, doc.disasm.thumb);
+    for (choice, thumb, label) in [
+        (None, false, "Detect from file"),
+        (Some(Arch::X64), false, "x64"),
+        (Some(Arch::X86), false, "x86"),
+        (Some(Arch::Arm64), false, "ARM64"),
+        (Some(Arch::Arm), false, "ARM"),
+        (Some(Arch::Arm), true, "ARM Thumb"),
+    ] {
+        let icon = if current == (choice, thumb) { ph::CHECK } else { "" };
+        if menu_item(ui, icon, label, "") {
+            (doc.disasm.arch, doc.disasm.thumb) = (choice, thumb);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1466,6 +1497,8 @@ impl<'a> Rows<'a> {
             let holds = part.as_ref().and_then(|(p, f)| f.holds.filter(|_| matches!(p.kind, Of::Name(_))));
             if l.clicked() {
                 follow = true;
+                // The way back leads to this row.
+                *select = Some((i.offset, false));
                 actions.push(holds.map_or(Action::Goto(*off), go));
             }
             match part {
@@ -1836,7 +1869,7 @@ fn insn_menu(ui: &mut Ui, m: &Menu, actions: &mut Vec<Action>) {
     if !m.code {
         to.know.push(t.row(Cmd::InterpretAs));
     }
-    to.know.push(t.row(Cmd::Bookmark));
+    to.know.push(t.bookmark(doc));
     let explain = to.know.len();
     if let Some(k) = m.keep {
         to.know.push(menus::item(ph::CHECK, "Keep as note", Action::KeepNote(i.va, k.clone())));

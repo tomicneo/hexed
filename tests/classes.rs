@@ -422,12 +422,18 @@ fn values_move_while_it_runs() {
         assert!(matches!(v.status, Status::Stopped(Reason::Breakpoint(n)) if n != 1) && (hurt..hurt + 16).contains(&ip), "{:?} at {ip:X}, hurt is at {hurt:X}", v.status);
         let at = p.player(0);
         assert_eq!(p.value("health"), i32::from_le_bytes(p.bytes(at + p.offset("health") as u64)).to_string());
-        // A value typed now is in the bytes at once, and in the program.
+        // A value typed now is in the bytes at once, and in the program. The rows read that in the background.
         let armor = at + p.offset("armor") as u64;
         p.types("armor", "7");
         let d = p.w.doc();
         let there = d.live.as_ref().unwrap().layout.offset(armor).unwrap();
-        assert_eq!((&*d.buffer.view().slice(there..there + 2), p.value("armor")), (&[7, 0][..], "7".into()));
+        assert_eq!(&*d.buffer.view().slice(there..there + 2), &[7, 0][..]);
+        let start = Instant::now();
+        while p.value("armor") != "7" {
+            assert!(start.elapsed() < LIMIT, "the row still says {}", p.value("armor"));
+            std::thread::sleep(Duration::from_millis(5));
+            p.w.h.step();
+        }
         p.w.until("it is written", |w| {
             let mut b = [0; 2];
             w.h.state().debug.memory().unwrap().read(armor, &mut b) == 2 && b == [7, 0]

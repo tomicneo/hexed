@@ -77,7 +77,9 @@ fn row_tools(ui: &mut Ui, rect: egui::Rect, tools: impl FnOnce(&mut Ui)) -> f32 
 
 fn bookmarks(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
     part(ui, "Bookmarks", doc.bookmarks.len(), |ui| {
-        if link(ui, "Add", false).clicked() {
+        // The same command takes one away that is there already.
+        let at = doc.focus().start;
+        if !doc.bookmarks.iter().any(|b| b.start == at) && link(ui, "Add", false).clicked() {
             actions.push(Action::Run(Cmd::Bookmark));
         }
     });
@@ -87,7 +89,7 @@ fn bookmarks(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
     }
     // Notes and names go to the file that the memory came from, these do not.
     if doc.live.is_some() {
-        note(ui, "For this run. They are gone when the program ends.", FAINT());
+        note(ui, "Those in a file that is open stay in it. The others are gone when the program ends.", FAINT());
     }
     let places: Vec<String> = doc.bookmarks.iter().map(|b| place(doc, b.start)).collect();
     let edit_key = panes::id(("bookmark-edit", doc.id));
@@ -133,7 +135,7 @@ fn bookmarks(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
         span(&resp, r.clone(), view);
         if resp.double_clicked() {
             editing = Some((i, b.name.clone()));
-        } else if resp.clicked() {
+        } else if goes(&resp) {
             actions.push(if r.end - r.start > 1 { Action::Select(r) } else { Action::Goto(r.start) });
         }
     });
@@ -173,7 +175,7 @@ fn notes(ui: &mut Ui, doc: &mut Doc, actions: &mut Vec<Action>) {
         let edge = text_right(ui, pos2(edge, y), place, mono(11.0), FAINT());
         text_at(ui, pos2(rect.left() + PAD, y), text, theme::ui(12.5), TEXT(), edge - rect.left() - PAD - 10.0);
         span(&resp, *at..*at + 1, view);
-        if edit || resp.clicked() {
+        if edit || goes(&resp) {
             actions.push(Action::Goto(*at));
         }
         if edit {
@@ -353,7 +355,7 @@ fn patch_list(ui: &mut Ui, doc: &mut Doc, patches: &[Patch], actions: &mut Vec<A
         }
         text_at(ui, pos2(x, b), &hex_fit(ui, &p.new, edge - x), mono(12.0), EDIT(), edge - x);
         span(&resp, r.clone(), view);
-        if resp.clicked() {
+        if goes(&resp) {
             actions.push(if p.new.len() > 1 { Action::Select(r) } else { Action::Goto(p.offset) });
         }
     });

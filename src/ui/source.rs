@@ -25,6 +25,7 @@ use std::{
 };
 
 mod boxes;
+mod find;
 mod follow;
 mod keys;
 mod known;
@@ -68,7 +69,19 @@ pub struct State {
     named: Option<(PathBuf, bool)>,
     /// Where `main` begins, for the program that starts now.
     main: Option<Breakpoint>,
+    /// The source has made way for the listing or the pseudocode in the same place, as there was no text any more.
+    away: Option<Away>,
     pub pseudo: pseudo::State,
+}
+
+/// The text gave its place to code that has none.
+struct Away {
+    doc: u64,
+    /// The view that stands there now.
+    view: View,
+    /// Where the text was last, and the stop then.
+    from: Option<u64>,
+    stop: Option<follow::Stop>,
 }
 
 impl State {
@@ -132,6 +145,16 @@ pub fn lines(doc: &Doc, va: u64) -> Option<(Arc<Lines>, u32)> {
 /// For the caller of something ask one byte before the address it returns to.
 pub fn line_at(doc: &Doc, va: u64) -> Option<At> {
     doc.lines.line(va)
+}
+
+/// Whether the source of the function around an instruction is here.
+pub fn has_text(doc: &Doc, va: u64) -> bool {
+    let of = || {
+        let (_, l, rva) = doc.lines.at(va)?;
+        let at = l.pdb.lines.at(rva)?;
+        l.pdb.file(at.levels.last()?.file).text().map(|_| ())
+    };
+    of().is_some()
 }
 
 /// Whether an instruction belongs to the line that is pointed at.
@@ -260,6 +283,58 @@ pub fn poll(app: &mut App, ctx: &Context) {
     app.debug.state.line = keys::line(app);
     start::poll(app, ctx);
     pseudo::poll(app);
+    make_way(app, ctx);
+}
+
+/// The text of a place exists somewhere, and only the user can know where.
+fn missing(app: &mut App, ctx: &Context, file: &str) {
+    let offer = super::chrome::Offer { label: "Find it…".into(), actions: vec![Action::FindSource(file.into())] };
+    app.offer(ctx, format!("{} is not here, so this is the code", name_of(file)), Some(offer));
+}
+
+/// The file that the function around an instruction was written in, if its PDB names one that is not here.
+fn wanted(doc: &Doc, va: u64) -> Option<String> {
+    let (_, l, rva) = doc.lines.at(va)?;
+    let file = l.pdb.file(l.pdb.lines.at(rva)?.levels.last()?.file);
+    file.text().is_none().then(|| file.source.path.to_string())
+}
+
+/// Where the source stands in front of the code, an empty page would only hide what the program does. The listing or
+/// the pseudocode comes to the front until there is a text again: at the next stop, or on the way back. Whoever
+/// brings either to the front by hand is left alone.
+fn make_way(app: &mut App, ctx: &Context) {
+    let Some((id, at, stop)) = app.doc().map(|d| (d.id, d.newest().0, keys::stop(app, d))) else { return };
+    let front = |app: &App| app.panes.neighbours(View::Source).map(|(front, _)| front);
+    if let Some(a) = app.source.away.take_if(|a| a.doc == id) {
+        if front(app) != Some(a.view) {
+            return;
+        }
+        let back = a.stop != stop || a.from == Some(at);
+        if !back {
+            app.source.away = Some(a);
+        } else if app.doc().is_some_and(|d| d.va(at).is_some_and(|va| has_text(d, va))) {
+            let view = a.view;
+            app.arrange(move |p, _| p.instead(view, View::Source));
+        } else {
+            app.source.away = Some(Away { stop, ..a });
+        }
+        return;
+    }
+    let Some(s) = app.source.shown.get_mut(&(View::Source.id(), id)) else { return };
+    let from = s.text_at;
+    if std::mem::take(&mut s.lost)
+        && let Some((View::Source, others)) = app.panes.neighbours(View::Source)
+        && let Some(view) = others.into_iter().next()
+    {
+        // Whoever steps through the program need not be told each time.
+        let offer = s.wants().filter(|_| s.same_stop(stop));
+        app.source.away = Some(Away { doc: id, view, from, stop });
+        if let Some(file) = offer {
+            let ctx = ctx.clone();
+            missing(app, &ctx, &file);
+        }
+        app.arrange(move |p, _| p.instead(View::Source, view));
+    }
 }
 
 /// The user is back from somewhere else, where files may have been edited.
@@ -278,8 +353,8 @@ pub fn by_line(app: &App) -> bool {
 }
 
 /// A step by line, `into` calls or over them. Called where `by_line` says so.
-pub fn step(app: &mut App, into: bool) {
-    if app.source.last { keys::step(app, into) } else { pseudo::keys::step(app, into) }
+pub fn step(app: &mut App, ctx: &Context, into: bool) {
+    if app.source.last { keys::step(app, ctx, into) } else { pseudo::keys::step(app, into) }
 }
 
 /// A command given to a pane that shows a text: F9, run to cursor, go on from here, siblings, copying.
@@ -354,6 +429,7 @@ pub fn act(app: &mut App, ctx: &Context, action: Action) {
     let (id, place) = (doc.id, doc.newest().0);
     let stop = keys::stop(app, doc);
     let s = app.source.shown.entry((View::Source.id(), id)).or_default();
+    s.lead = matches!(goal, follow::Goal::Line { .. });
     s.go(goal);
     s.stands(place, stop);
     // The pane shows something of the active file.
@@ -380,9 +456,12 @@ pub fn title(app: &App, p: &Pane) -> String {
     of().unwrap_or_default()
 }
 
-/// The function in a pane with pseudocode, by its name.
+/// The function in a pane with source or pseudocode, by its name.
 pub fn function(app: &App, p: &Pane) -> Option<String> {
     let doc = app.file_of(p).and_then(|id| app.docs.iter().find(|d| d.id == id))?;
+    if p.view == View::Source {
+        return pane::function(app.source.shown.get(&(p.id, doc.id))?);
+    }
     pseudo::function(doc, app.source.pseudo.shown.get(&(p.id, doc.id))?)
 }
 
@@ -444,7 +523,7 @@ pub fn show(app: &mut App, ui: &mut Ui, p: &Pane, actions: &mut Vec<Action>) {
     let calls = stop.map(|s| calls(app, doc, s)).unwrap_or_default();
     let mut s = app.source.shown.remove(&key).unwrap_or_else(|| {
         // A pane that was just pinned goes on with what the one that follows shows.
-        app.source.shown.get(&(View::Source.id(), doc.id)).map(follow::Shown::like).unwrap_or_default()
+        app.source.shown.get(&(View::Source.id(), doc.id)).filter(|s| s.place == Some(doc.newest().0)).map(follow::Shown::like).unwrap_or_default()
     });
     s.follow(ui.ctx(), doc, p.hold != Hold::Follow, stop, &calls, &app.source.headers, || near::Search::new(app));
     pane::show(app, ui, text_id(p.view), &mut s, stop, actions);

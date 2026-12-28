@@ -268,7 +268,7 @@ pub(super) fn calls(ui: &mut Ui, rect: Rect, eyes: &Eyes, frame: usize, s: &mut 
             let ret = if f.ret == 0 { String::new() } else { format!("\nreturns to {:X}", f.ret) };
             ui.label(egui::RichText::new(format!("at {:X}\nstack {:X}{ret}", f.ip, f.sp)).font(mono(11.0)).color(DIM()));
         });
-        if resp.clicked() {
+        if goes(&resp) {
             s.pick = Some(n);
             actions.push(Action::GotoAddress(f.ip));
         }
@@ -611,7 +611,7 @@ fn breakpoint(ui: &mut Ui, r: Rect, id: Id, b: &Armed, eyes: &Eyes, s: &mut Stat
 
     if keys[0] && on {
         edit_it(ui, s, Part::Condition);
-    } else if resp.clicked()
+    } else if goes(&resp)
         && let Some(a) = b.address
     {
         actions.push(Action::GotoAddress(a));
@@ -679,7 +679,7 @@ pub(super) fn threads(ui: &mut Ui, rect: Rect, v: &View, eyes: &Eyes, actions: &
         let place = eyes.name(t.ip).unwrap_or_else(|| format!("{:X}", t.ip));
         text_at(ui, pos2(x, y), &place, mono(11.0), if t.name.is_empty() { DIM() } else { FAINT() }, edge - x);
         let resp = resp.on_hover_text(if began { "Where it began. Click to go there" } else if on { "Click to look at this thread" } else { "Pause the program to look at this thread" });
-        if resp.clicked() && (on || began) {
+        if goes(&resp) && (on || began) {
             if !here && on {
                 actions.push(Action::Debug(Command::SelectThread(t.id)));
             }
@@ -732,7 +732,7 @@ pub(super) fn modules(ui: &mut Ui, rect: Rect, v: &View, s: &mut State, actions:
             text_at(ui, pos2(x, y), &folder, theme::ui(11.0), FAINT(), edge - x);
         }
         let resp = resp.on_hover_text(m.path.display().to_string());
-        if resp.clicked() {
+        if goes(&resp) {
             actions.push(Action::GotoAddress(m.base));
         }
         menu(&resp, |ui| {
@@ -812,7 +812,7 @@ pub(super) fn memory(ui: &mut Ui, rect: Rect, v: &View, s: &mut State, actions: 
                 ui.label(egui::RichText::new("Can be written and run: unpacked or generated code often lives in memory like this").font(theme::ui(11.5)).color(DIM()));
             }
         });
-        if resp.clicked() {
+        if goes(&resp) {
             actions.push(Action::GotoAddress(r.range.start));
         }
         menu(&resp, |ui| {
@@ -917,7 +917,7 @@ pub(super) fn log(ui: &mut Ui, rect: Rect, look: &Look, eyes: Option<&Eyes>, s: 
             }
         });
         let no = if !known { Some("The program is gone") } else { (!somewhere).then_some("It belongs to no place") };
-        if resp.clicked() && no.is_none() {
+        if goes(&resp) && no.is_none() {
             actions.push(Action::GotoSpot(e.at, when));
         }
         menu(&resp, |ui| {

@@ -184,6 +184,7 @@ pub(super) fn bar(ui: &mut Ui, rect: Rect, look: &Look, own: &mut Controls, eyes
     };
     let (glyph, name, cmd) = match v.status {
         Status::Running => (ph::PAUSE, "Pause", Cmd::DebugPause),
+        _ if !v.alive() && !attached => (ph::PLAY, "Run again", Cmd::DebugRestart),
         _ if exception.is_some() => (ph::PLAY, "Continue and ignore the exception", Cmd::DebugRun),
         _ => (ph::PLAY, "Continue", Cmd::DebugRun),
     };

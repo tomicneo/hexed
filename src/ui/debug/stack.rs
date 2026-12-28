@@ -346,7 +346,7 @@ pub(super) fn show(ui: &mut Ui, rect: Rect, eyes: &Eyes, look: &Look, s: &mut St
         });
         if on && (enter || resp.double_clicked()) {
             begin(ui, s, Target::Stack(va), format!("{value:X}"));
-        } else if resp.clicked() {
+        } else if goes(&resp) {
             actions.push(Action::GotoAddress(if known { value } else { va }));
         }
         menu(&resp, |ui| {

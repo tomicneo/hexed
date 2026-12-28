@@ -262,6 +262,11 @@ fn a_debugged_program_has_its_pictures() {
             }
             let path = doc(h).buffer.path.clone().unwrap();
             h.state_mut().settings.launches.insert(path, launch(&WIDE, arguments));
+            // The controls of the last run are put away, since F5 would do that one again.
+            if h.state().debug.view().is_some() {
+                command(h, Cmd::DebugStop);
+                settle(h, 10);
+            }
             h.key_press(Key::F5);
             settle(h, 40);
             h.key_press(Key::Enter);

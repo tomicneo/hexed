@@ -444,7 +444,7 @@ fn done(app: &mut App, ctx: &Context, rows: &dyn Rows, what: Do) -> Result<(), S
             } else if s.editing.take().is_none() {
                 s.anchor = None;
                 if s.selected.is_empty() {
-                    app.arrange(|p, _| p.rest());
+                    app.arrange(|p, _| p.resume(true));
                 } else {
                     s.selected.clear();
                     s.entered = true;

@@ -1,7 +1,7 @@
 //! Commands and keys in the pseudocode: steps by statement, breakpoints, names and types, finding.
 use super::{
-    super::{Of, keys::live, points},
-    Edit, Find, Over, Page, Shown, values,
+    super::{Of, find::{self, Find}, keys::{live, point}, pane, points},
+    Edit, Over, Page, Shown, values,
 };
 use crate::{
     dbg::{Breakpoint, Command, Enter, moment::When},
@@ -112,7 +112,7 @@ pub fn does(app: &mut App, ctx: &Context, s: &mut Shown, cmd: Cmd) -> bool {
             (s.eye.anchor, s.eye.caret) = (Some((all.start, 0)), (all.end - 1, page.text.line(all.end - 1).len() as u32));
         }
         Cmd::Follow | Cmd::Definition => follow(app, ctx, s, &page, at_caret.as_ref(), cmd == Cmd::Definition),
-        Cmd::FollowInTab => {
+        Cmd::FollowInTab | Cmd::FollowBeside => {
             // Without anything to follow the statement itself stays open there.
             let own = || at_caret.as_ref().and_then(|m| m.at).or_else(|| entry(&page, line)).unwrap_or(page.function);
             let to = app.doc().and_then(|d| {
@@ -120,7 +120,7 @@ pub fn does(app: &mut App, ctx: &Context, s: &mut Shown, cmd: Cmd) -> bool {
                 d.image.as_ref()?.va_to_offset(va)
             });
             match to {
-                Some(at) => app.act(ctx, Action::InTab(at)),
+                Some(at) => app.open_tab(at, cmd == Cmd::FollowBeside),
                 None => app.say(ctx, OUTSIDE, true),
             }
         }
@@ -129,15 +129,13 @@ pub fn does(app: &mut App, ctx: &Context, s: &mut Shown, cmd: Cmd) -> bool {
         Cmd::Xrefs => match at_caret.as_ref().map(|m| (&m.means, m)) {
             Some((Means::Function(va) | Means::Global(va), _)) => app.act(ctx, Action::FindRefs(*va)),
             // Of what lives in this function only, all places are in this text.
-            Some((Means::Variable(_) | Means::Field(..), m)) => find(s, page.word(m)),
+            Some((Means::Variable(_) | Means::Field(..), m)) => look_for(s, page.word(m)),
             _ => return false,
         },
         Cmd::Find => {
-            let word = s.eye.selection().filter(|r| r.start.0 == r.end.0).map(|_| s.eye.copied(&page.text));
-            let old = s.find.take().map(|f| f.text);
-            s.find = Some(Find { text: word.or(old).unwrap_or_default(), focus: true });
+            find::open(&mut s.find, &s.eye, &page.text);
         }
-        Cmd::FindNext | Cmd::FindPrev if s.find.is_some() => go_on(app, ctx, s, &page, cmd == Cmd::FindNext),
+        Cmd::FindNext | Cmd::FindPrev if s.find.is_some() => find::go_on(app, ctx, &s.find, &mut s.eye, &page.text, cmd == Cmd::FindNext),
         Cmd::ToggleBreakpoint => toggle(app, ctx, &page, line),
         Cmd::RunToCursor => {
             if !app.debug.view().is_some_and(|v| v.stopped()) {
@@ -170,10 +168,8 @@ pub fn does(app: &mut App, ctx: &Context, s: &mut Shown, cmd: Cmd) -> bool {
         }
         // About an instruction, so that has to be the one at the cursor.
         Cmd::LogHere | Cmd::Condition | Cmd::Bookmark | Cmd::Explain => {
-            let (to, now) = (entry(&page, line), ctx.input(|i| i.time));
-            if let Some(d) = app.doc_mut() && let Some(at) = to.and_then(|va| d.image.as_ref()?.va_to_offset(va)) {
-                d.jump(at..at + 1, false, now);
-                s.place = Some(d.newest().0);
+            if let Some((d, va)) = app.doc_mut().zip(entry(&page, line)) {
+                point(d, &mut s.place, va);
             }
             return false;
         }
@@ -292,7 +288,8 @@ fn rename(app: &mut App, ctx: &Context, s: &mut Shown, page: &Page, m: Option<&M
             begin(s, page.place(m), Over::Name(*n), text);
         }
         Some((Means::Field(ty, _) | Means::Type(ty), _)) => app.say(ctx, format!("This is a part of {ty}. Its definition says what it is called"), false),
-        _ => app.say(ctx, "There is no name here", false),
+        // Where nothing else has a name, the function that one reads is meant. The question says which one that is.
+        _ => app.act(ctx, Action::AskName(page.function)),
     }
 }
 
@@ -452,39 +449,8 @@ fn head_with(page: &Page, other: Option<(u32, &str, &str)>) -> Option<String> {
 
 // ---------------------------------------------------------------- Finding
 
-fn find(s: &mut Shown, word: &str) {
+fn look_for(s: &mut Shown, word: &str) {
     s.find = Some(Find { text: word.into(), focus: false });
-}
-
-/// Where the words that are looked for stand on a line, whatever their case.
-pub fn found(page: &Page, words: &str, line: u32) -> Vec<std::ops::Range<u32>> {
-    let words = words.to_ascii_lowercase();
-    if words.is_empty() {
-        return vec![];
-    }
-    page.text.line(line).to_ascii_lowercase().match_indices(&words).map(|(i, w)| i as u32..(i + w.len()) as u32).collect()
-}
-
-/// All of them, and which one the caret is at.
-pub fn count(page: &Page, words: &str, caret: (u32, u32)) -> (Option<usize>, usize) {
-    let all: Vec<(u32, u32)> = places(page, words);
-    (all.iter().position(|p| *p == caret), all.len())
-}
-
-fn places(page: &Page, words: &str) -> Vec<(u32, u32)> {
-    (1..=page.text.count()).flat_map(|n| found(page, words, n).into_iter().map(move |r| (n, r.start))).collect()
-}
-
-pub fn go_on(app: &mut App, ctx: &Context, s: &mut Shown, page: &Page, next: bool) {
-    let Some(f) = &s.find else { return };
-    let all = places(page, &f.text);
-    let caret = s.eye.caret;
-    let to = if next { all.iter().find(|p| **p > caret).or(all.first()) } else { all.iter().rfind(|p| **p < caret).or(all.last()) };
-    match to {
-        Some(to) => s.eye.step(*to, false),
-        None if !f.text.is_empty() => app.say(ctx, format!("{} is not in this text", f.text), false),
-        None => {}
-    }
 }
 
 /// The whole text for another program, which says where it comes from.
@@ -494,11 +460,9 @@ pub fn copied(page: &Page) -> String {
 
 /// The keys that are not those of every text.
 pub fn keyboard(ui: &mut Ui, s: &mut Shown, actions: &mut Vec<Action>) {
+    pane::letters(ui, actions);
     for e in ui.input(|i| i.events.clone()) {
         match e {
-            Event::Text(t) if t != " " => actions.extend(t.chars().filter_map(crate::ui::commands::single).map(Action::Run)),
-            Event::Key { key: Key::Tab, pressed: true, modifiers: Modifiers::NONE, .. } => actions.push(Action::Run(Cmd::Pseudocode)),
-            Event::Key { key: Key::Tab, pressed: true, modifiers: Modifiers::SHIFT, .. } => actions.push(Action::Reveal(View::Bytes)),
             Event::Key { key: Key::Space, pressed: true, repeat: false, modifiers: Modifiers::SHIFT, .. } => actions.push(Action::Run(Cmd::Graph)),
             Event::Key { key: Key::Escape, pressed: true, .. } => s.find = None,
             _ => {}

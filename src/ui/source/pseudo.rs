@@ -2,6 +2,7 @@
 //! says so. It is made in the background by `re::decompile`, while the text before it stays.
 use super::{
     boxes::Boxed,
+    find::Find,
     follow::{Nothing, Stop},
     text::Eye,
     values::Cells,
@@ -258,14 +259,6 @@ pub(super) enum Over {
     Head,
 }
 
-/// Looking for words in the text.
-#[derive(Default)]
-pub(super) struct Find {
-    pub text: String,
-    /// Its field is to have the keyboard.
-    pub focus: bool,
-}
-
 impl Shown {
     pub fn busy(&self) -> bool {
         self.job.is_some()
@@ -303,12 +296,13 @@ impl Shown {
     }
 
     #[expect(clippy::too_many_arguments)]
-    fn follow(&mut self, ctx: &Context, doc: &Doc, pinned: bool, stop: Option<Stop>, (columns, graph): (u32, bool), decompiler: &Arc<Decompiler>, pages: &mut Vec<Arc<Page>>) {
+    fn follow(&mut self, ctx: &Context, doc: &Doc, pinned: bool, (stop, runs): (Option<Stop>, bool), (columns, graph): (u32, bool), decompiler: &Arc<Decompiler>, pages: &mut Vec<Arc<Page>>) {
         let now = ctx.input(|i| i.time);
         self.turn(graph);
         let place = doc.newest().0;
         let moved = self.place.replace(place) != Some(place);
-        let to = if let Some(s) = stop.filter(|s| !pinned && self.stop != Some(*s)) {
+        // Once the program has ended one reads on where one was, and not where it stopped last.
+        let to = if let Some(s) = stop.filter(|s| !pinned && (runs || s.when != crate::dbg::moment::When::Now) && self.stop != Some(*s)) {
             self.stop = Some(s);
             Some(s.va)
         } else {

@@ -624,6 +624,8 @@ impl Palette {
             return;
         }
         let key = |k| ctx.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, k));
+        // With Shift it opens in a tab, and with Ctrl beside.
+        let enter = || key(Key::Enter) + ctx.input_mut(|i| i.count_and_consume_key(Modifiers::COMMAND, Key::Enter)) > 0;
         if key(Key::Escape) > 0 {
             self.close(ctx);
             return;
@@ -643,7 +645,7 @@ impl Palette {
                 let step = key(Key::ArrowDown) as isize - key(Key::ArrowUp) as isize;
                 self.selected = (self.selected.min(all.len() - 1) as isize + step).rem_euclid(all.len() as isize) as usize;
             }
-            if key(Key::Enter) > 0 && let Some(doc) = doc {
+            if enter() && let Some(doc) = doc {
                 let to = all.get(self.selected).map(|r| r.at).or_else(|| evaluate(doc, look, &self.query).ok()).map(Action::Goto);
                 if let Some(a) = to.or_else(|| Some(lead(doc, look, session::function(doc, look, &self.query)?.ok()?.va))) {
                     actions.push(a);
@@ -653,7 +655,7 @@ impl Palette {
             return;
         }
         if self.mode == Mode::Prompt {
-            if key(Key::Enter) > 0 && let Some(Ok(a)) = doc.zip(self.prompt.as_ref()).map(|(d, p)| told(d, look, p, &self.query, self.own)) {
+            if enter() && let Some(Ok(a)) = doc.zip(self.prompt.as_ref()).map(|(d, p)| told(d, look, p, &self.query, self.own)) {
                 actions.extend(a);
                 self.close(ctx);
             }
@@ -661,7 +663,7 @@ impl Palette {
         }
         let step = key(Key::ArrowDown) as isize - key(Key::ArrowUp) as isize;
         let page = key(Key::PageDown) as isize - key(Key::PageUp) as isize;
-        let enter = key(Key::Enter) > 0;
+        let enter = enter();
         if step == 0 && page == 0 && !enter {
             return;
         }

@@ -96,7 +96,7 @@ fn ready(app: &App, cmd: Cmd) -> Result<(), &'static str> {
         Columns(n) if n == app.settings.columns => Err("The bytes are shown that way already"),
         Back if d.disasm.light.back.is_empty() => Err("There is nothing to go back to"),
         Forward if d.disasm.light.forward.is_empty() => Err("There is nothing to go forward to"),
-        Bookmark | CountFromHere | Nop | Rewrite | SelectAll | InvertBranch | ForceBranch | Signature | UniqueSignature | InterpretAs | Follow | FollowInTab | Find | Goto if d.is_empty() => Err(EMPTY),
+        Bookmark | CountFromHere | Nop | Rewrite | SelectAll | InvertBranch | ForceBranch | Signature | UniqueSignature | InterpretAs | Follow | FollowInTab | FollowBeside | Find | Goto if d.is_empty() => Err(EMPTY),
         Nop | Rewrite if d.insn_at(d.focus().start).is_none() => Err("There is no instruction here"),
         Pseudocode if !source::has_pseudocode(d) => Err(no_code(d)),
         // What else speaks against running a program is said where it is started.
@@ -180,7 +180,14 @@ impl App {
         let mut put = |ui: &mut Ui, x: f32, cmd: Cmd, glyph: &str, name: &str, on: bool| {
             let at = Rect::from_min_size(pos2(x, y - BUTTON / 2.0), vec2(BUTTON, BUTTON));
             let color = if on { LINK() } else { mix(DIM(), TEXT(), 0.4) };
-            if tool(ui, at, Id::unique(("toolbar", name)), glyph, name, Some(cmd), self.usable(cmd), color).clicked() {
+            let r = tool(ui, at, Id::unique(("toolbar", name)), glyph, name, Some(cmd), self.usable(cmd), color);
+            // One that slid out over the others leaves as the button goes down, and the click must not bring it back.
+            let was = r.id.with("was");
+            if r.is_pointer_button_down_on() && r.ctx.input(|i| i.pointer.any_pressed()) {
+                r.ctx.data_mut(|d| d.insert_temp(was, on));
+            }
+            let left = !on && r.ctx.data(|d| d.get_temp(was)).unwrap_or(false);
+            if r.clicked() && !(left && cmd == Cmd::Pseudocode) {
                 actions.push(switch(cmd, on));
             }
         };
@@ -324,6 +331,11 @@ impl App {
         // Panels first, then single views.
         let mut rows: Vec<(Action, &str, String, bool)> = views.iter().map(|v| (switch(v.0, v.3), v.2, keys_for(v.0), v.3)).collect();
         rows.rotate_left(1);
+        // Every view that can be closed can be opened here again.
+        for view in [View::Disassembly, View::Source, View::Inspector] {
+            let on = self.panes.is_open(view);
+            rows.push((Action::Shown(view, !on), view.label(), String::new(), on));
+        }
         let map = self.views.map;
         rows.push((Action::Shown(View::Map, !map), "File map", String::new(), map));
         zoom::steady(ui.ctx(), || {

@@ -147,8 +147,17 @@ fn panes_are_moved_while_a_program_runs() {
         w.settle();
         let app = w.h.state();
         assert!(app.debug.view().is_none() && app.panes.rect(Shown::Registers.id()).is_none());
-        // What was pinned to its memory went with that, and nothing else changed.
+        // What was pinned in its memory shows the same function in the file, and nothing else changed.
         assert!(app.docs.iter().all(|d| d.live.is_none()));
+        let image = app.docs[0].image.as_ref().unwrap();
+        assert_eq!(app.docs[0].va(app.view_of(id).unwrap().cursor), Some(image.base + f.exports["counted"]));
+        w.h.state_mut().panes.go_to(id);
+        w.act(Action::Panes(Do::Close));
+        assert_eq!(w.h.state().panes.layout().find(Shown::Disassembly.id()).unwrap().1.front(|_| true).unwrap().view, Shown::Disassembly);
+        // Which of the closed ones was open last does not matter.
+        w.act(Action::Reveal(Shown::Disassembly));
+        w.settle();
+        let app = w.h.state();
         assert!(app.panes.layout().pane(id).is_none());
         assert_eq!(app.panes.layout().main, everyday);
         assert!(w.h.try_run().is_ok(), "still drawing");

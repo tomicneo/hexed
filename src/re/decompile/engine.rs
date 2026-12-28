@@ -291,7 +291,11 @@ fn round(order: &Order, world: &Arc<World>, frame: &Frame, whole: bool) -> Made<
     let global = glb.symboltab_ref()?.get_global_scope().ok_or(Error::Lowlevel("no scope".into()))?;
     let function = match glb.symboltab_ref()?.scope_query_function(global, &entry) {
         Some(f) => f,
-        None => Database::scope_add_function(glb, global, &entry, &format!("sub_{:X}", order.function))?,
+        None => {
+            // As it is called where others call it.
+            let (name, _): (String, Function) = world.line.ask(Say::Called(order.function));
+            Database::scope_add_function(glb, global, &entry, &name)?
+        }
     };
     match (&frame.proto, frame.habit) {
         (Some(proto), _) => names.proto(glb, function, proto)?,

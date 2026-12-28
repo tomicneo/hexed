@@ -149,7 +149,7 @@ fn program(ui: &mut Ui, doc: &mut Doc, about: &About, actions: &mut Vec<Action>)
             text_at(ui, pos2(rect.left() + PAD, y), "Entry point", theme::ui(12.5), TEXT(), 120.0);
             text_right(ui, pos2(rect.right() - PAD, y), &format!("{:X}", about.va(entry)), mono(11.5), LINK());
             span(&resp, offset..offset + 1, &mut doc.view);
-            if resp.clicked() {
+            if goes(&resp) {
                 actions.push(Action::Goto(offset));
             }
         }
@@ -168,7 +168,7 @@ fn program(ui: &mut Ui, doc: &mut Doc, about: &About, actions: &mut Vec<Action>)
             match place {
                 Some(place) => {
                     span(&resp, place.clone(), &mut doc.view);
-                    if resp.clicked() {
+                    if goes(&resp) {
                         actions.push(Action::Select(place));
                     }
                 }
@@ -272,7 +272,7 @@ fn sections(ui: &mut Ui, doc: &mut Doc, about: &About, actions: &mut Vec<Action>
         }
         if let Some(p) = &place {
             span(&resp, p.clone(), &mut doc.view);
-            if resp.clicked() {
+            if goes(&resp) {
                 actions.push(Action::Goto(p.start));
             }
         }
@@ -339,7 +339,7 @@ fn structures(ui: &mut Ui, doc: &mut Doc, about: &About, actions: &mut Vec<Actio
             text_at(ui, pos2(x + 6.0, y), &read::name(&m.ty), theme::ui(11.0), faint(chosen), at - x - 14.0);
         }
         span(&resp, m.range.clone(), &mut doc.view);
-        if resp.clicked() {
+        if goes(&resp) {
             actions.push(Action::Goto(m.range.start));
         }
         resp.on_hover_text(format!("{}\n{}", read::name(&m.ty), types::origin(m)));
