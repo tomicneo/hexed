@@ -765,8 +765,11 @@ pub(super) fn disassembly_tools(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings
     if !settings.graph && icon_button(&mut tools, ph::CROSSHAIR, "Disassemble from the cursor", 26.0).clicked() {
         ui.data_mut(|d| d.insert_temp(exact_id(), true));
         // It may look the same afterwards.
-        let same = doc.disasm.anchor == doc.code() && !doc.disasm.insns.is_empty();
-        actions.push(Action::Toast(if same { "The disassembly starts at the cursor already" } else { "The disassembly starts at the cursor now" }.into()));
+        let to = doc.code_from_data();
+        let same = doc.disasm.anchor == to.unwrap_or_else(|| doc.code()) && !doc.disasm.insns.is_empty();
+        let place = to.map_or("the cursor".into(), |to| menus::called(doc, to));
+        let why = if to.is_some() { ", where these bytes lead" } else { "" };
+        actions.push(Action::Toast(format!("The disassembly starts at {place} {}{why}", if same { "already" } else { "now" })));
         ui.ctx().request_repaint();
     }
     if icon_button(&mut tools, if show_bytes { ph::EYE } else { ph::EYE_SLASH }, if show_bytes { "Hide instruction bytes" } else { "Show instruction bytes" }, 26.0).clicked() {
@@ -989,6 +992,10 @@ pub fn disassembly(ui: &mut Ui, doc: &mut Doc, look: &Look, settings: &Settings,
         doc.disasm.graph = None;
     }
     let exact = ui.data_mut(|d| d.remove_temp::<bool>(exact_id())).is_some();
+    // An address among data is no code itself, but may lead to some.
+    if exact && let Some(to) = doc.code_from_data() {
+        doc.read_at(to);
+    }
     // The position in the code goes along with the cursor also where no listing is drawn.
     doc.disasm.light.drawn = true;
     doc.both();
@@ -1868,6 +1875,7 @@ fn insn_menu(ui: &mut Ui, m: &Menu, actions: &mut Vec<Action>) {
     to.know.push(t.row(Cmd::AddNote));
     if !m.code {
         to.know.push(t.row(Cmd::InterpretAs));
+        to.know.extend(t.untype(doc));
     }
     to.know.push(t.bookmark(doc));
     let explain = to.know.len();

@@ -99,7 +99,7 @@ Download the zip from the [latest release](https://github.com/tomicneo/hexed/rel
 | `Ctrl+PageUp`, `Ctrl+PageDown`, `Ctrl+W` | Go from tab to tab, and close the one in front |
 | `Alt+Home` | Go to where the program is stopped |
 | `N`, `;`, `M` | Give a name, write a note, set a bookmark |
-| `Y`, `Ctrl+Shift+K` | Read bytes as a type, mark structures inside the bytes |
+| `Y`, `U`, `Ctrl+Shift+K` | Read bytes as a type, remove a type you have set, mark structures inside the bytes |
 | `X` | Find references to what is at the cursor |
 | `Space` | Switch the disassembly between list and graph |
 | `Shift+Space` | Switch the pseudocode between text and graph |

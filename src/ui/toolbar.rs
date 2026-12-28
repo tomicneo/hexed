@@ -96,7 +96,7 @@ fn ready(app: &App, cmd: Cmd) -> Result<(), &'static str> {
         Columns(n) if n == app.settings.columns => Err("The bytes are shown that way already"),
         Back if d.disasm.light.back.is_empty() => Err("There is nothing to go back to"),
         Forward if d.disasm.light.forward.is_empty() => Err("There is nothing to go forward to"),
-        Bookmark | CountFromHere | Nop | Rewrite | SelectAll | InvertBranch | ForceBranch | Signature | UniqueSignature | InterpretAs | Follow | FollowInTab | FollowBeside | Find | Goto if d.is_empty() => Err(EMPTY),
+        Bookmark | CountFromHere | Nop | Rewrite | SelectAll | InvertBranch | ForceBranch | Signature | UniqueSignature | InterpretAs | Untype | Follow | FollowInTab | FollowBeside | Find | Goto if d.is_empty() => Err(EMPTY),
         Nop | Rewrite if d.insn_at(d.focus().start).is_none() => Err("There is no instruction here"),
         Pseudocode if !source::has_pseudocode(d) => Err(no_code(d)),
         // What else speaks against running a program is said where it is started.

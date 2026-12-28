@@ -9,8 +9,8 @@ use egui_kittest::{Node, kittest::{NodeT, Queryable}};
 use hexed::{
     core::buffer::Buffer,
     dbg::{Launch, Status, View},
-    re::decompile::{Decompiler, serve},
-    ui::panes::{Hold, View as Pane},
+    re::{decompile::{Decompiler, serve}, types::Origin},
+    ui::{doc::Action, panes::{Hold, View as Pane}},
 };
 use std::{path::PathBuf, process::Command, sync::{Arc, LazyLock}, time::{Duration, Instant}};
 use window::{H, blank};
@@ -330,6 +330,111 @@ fn a_changed_register_is_seen_in_the_text() {
     w.until("the register is changed", |w| w.view().registers.iter().any(|r| r.name == "rax" && r.value == 0));
     w.settle();
     assert_ne!(w.text(), before, "the text still has the old value");
+    w.end();
+}
+
+impl W {
+    /// The cursor on the slot of the import table that leads to `HeapAlloc`, with the keyboard in the bytes.
+    fn at_import(&mut self) -> u64 {
+        let b = std::fs::read(&self.f.path).unwrap();
+        let rva = goblin::pe::PE::parse(&b).unwrap().imports.iter().find(|i| i.name == "HeapAlloc").unwrap().offset as u64;
+        let base = self.view().modules.iter().find(|m| m.path.file_name() == self.f.path.file_name()).unwrap().base;
+        self.go(&format!("{:X}", base + rva));
+        self.h.state_mut().panes.go_to(Pane::Bytes.id());
+        self.settle();
+        let d = self.h.state().doc().unwrap();
+        assert_eq!(d.va(d.view.cursor), Some(base + rva));
+        d.view.cursor
+    }
+    /// Where the byte under the cursor is seen.
+    fn cursor_at(&mut self) -> Pos2 {
+        let at = self.h.state().doc().unwrap().view.cursor;
+        let r = self.h.state().panes.rect(Pane::Bytes.id()).unwrap().1;
+        for y in (r.top() as i32 + 40..r.bottom() as i32).step_by(9) {
+            for x in (r.left() as i32 + 120..r.right() as i32).step_by(18) {
+                let p = pos2(x as f32, y as f32);
+                self.h.hover_at(p);
+                self.h.step();
+                if self.h.state().doc().unwrap().view.hover == Some(at) {
+                    return p;
+                }
+            }
+        }
+        panic!("the byte at {at:X} is not seen");
+    }
+    fn cursors(&self) -> (u64, Option<String>) {
+        let d = self.h.state().doc().unwrap();
+        (d.view.cursor, d.va(d.code()).and_then(|va| d.image.as_ref()?.locate(va)))
+    }
+}
+
+/// An address among the bytes that leads to code is opened as code, and whatever offers it says where it leads.
+#[test]
+fn an_address_in_the_bytes_leads_to_the_disassembly() {
+    let mut w = W::at_check(&KEY);
+    let heap = Some("RtlAllocateHeap".to_string());
+    for m in [SHIFT, CTRL] {
+        let slot = w.at_import();
+        w.key(m, Key::Enter);
+        let p = w.h.state().panes.focused().unwrap().clone();
+        assert!(p.view == Pane::Disassembly && matches!(p.hold, Hold::Place(..)), "{m:?}: {:?} {:?}", p.view, p.hold);
+        let at = w.h.state().view_of(p.id).unwrap().cursor;
+        let d = w.h.state().doc().unwrap();
+        assert_eq!(d.va(at).and_then(|va| d.image.as_ref()?.locate(va)), heap);
+        assert!(w.shows(Pane::Bytes), "the bytes one came from are still there");
+        assert_eq!(d.view.cursor, slot);
+        w.key(CTRL, Key::W);
+    }
+
+    let slot = w.at_import();
+    assert_ne!(w.cursors().1, heap);
+    let p = w.cursor_at();
+    w.click_at(p, PointerButton::Secondary, NONE, 1);
+    assert!(w.find("Open RtlAllocateHeap in a new tab").is_some() && w.find("Open RtlAllocateHeap beside").is_some());
+    w.press_on("Show RtlAllocateHeap in the disassembly", PointerButton::Primary, NONE, 1);
+    assert_eq!(w.cursors(), (slot, heap.clone()));
+    // Saying it again changes nothing.
+    w.h.state_mut().panes.go_to(Pane::Bytes.id());
+    w.settle();
+    let p = w.cursor_at();
+    w.click_at(p, PointerButton::Secondary, NONE, 1);
+    w.press_on("Show RtlAllocateHeap in the disassembly", PointerButton::Primary, NONE, 1);
+    assert_eq!(w.cursors(), (slot, heap.clone()));
+    w.key(Modifiers::ALT, Key::ArrowLeft);
+    assert_ne!(w.cursors().1, heap, "there is a way back");
+
+    // The cursor is the one in the bytes for whoever works there.
+    w.at_import();
+    w.press_on("Disassemble from the cursor", PointerButton::Primary, NONE, 1);
+    assert_eq!(w.cursors(), (slot, heap));
+    assert!(w.h.state().messages().last().is_some_and(|m| m.contains("RtlAllocateHeap")), "{:?}", w.h.state().messages());
+    w.end();
+}
+
+/// A type that was set by accident goes away where it was set, also in a library.
+#[test]
+fn a_type_in_a_library_is_taken_back() {
+    let mut w = W::at_check(&KEY);
+    let base = w.view().modules.iter().find(|m| m.name.eq_ignore_ascii_case("kernel32.dll")).unwrap().base;
+    let b = std::fs::read(w.view().modules.iter().find(|m| m.base == base).unwrap().path.clone()).unwrap();
+    let text = goblin::pe::PE::parse(&b).unwrap().export_data.unwrap().export_directory_table.name_rva as u64;
+    w.go(&format!("{:X}", base + text));
+    w.h.state_mut().panes.go_to(Pane::Bytes.id());
+    w.settle();
+    let at = w.h.state().doc().unwrap().view.cursor;
+    let types = |w: &W| w.h.state().doc().unwrap().project.types.clone();
+    let mine = |w: &W| w.h.state().doc().unwrap().know.marks.at(at).iter().any(|m| m.origin == Origin::User);
+    assert!(types(&w).is_empty() && !mine(&w));
+    let ctx = w.h.ctx.clone();
+    w.h.state_mut().act(&ctx, Action::SetType(at, "IMAGE_DATA_DIRECTORY".into(), String::new()));
+    w.settle();
+    assert!(mine(&w));
+    // From anywhere inside of it.
+    w.key(NONE, Key::ArrowRight);
+    w.typed("u");
+    assert!(types(&w).is_empty() && !mine(&w), "{:?}", types(&w));
+    w.typed("u");
+    assert!(types(&w).is_empty(), "nothing is ruled out by asking twice: {:?}", types(&w));
     w.end();
 }
 

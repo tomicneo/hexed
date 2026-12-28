@@ -16,6 +16,7 @@ use crate::{
         debug::{self, Space},
         dialogs::Dialog,
         doc::{Action, Doc},
+        panels::types::title,
         panes::View,
     },
 };
@@ -126,6 +127,7 @@ pub fn does(app: &mut App, ctx: &Context, s: &mut Shown, cmd: Cmd) -> bool {
         }
         Cmd::Rename => rename(app, ctx, s, &page, at_caret.as_ref()),
         Cmd::InterpretAs => return retype(app, ctx, s, &page, at_caret.as_ref()),
+        Cmd::Untype => untype(app, ctx, &page, at_caret.as_ref()),
         Cmd::Xrefs => match at_caret.as_ref().map(|m| (&m.means, m)) {
             Some((Means::Function(va) | Means::Global(va), _)) => app.act(ctx, Action::FindRefs(*va)),
             // Of what lives in this function only, all places are in this text.
@@ -322,6 +324,40 @@ fn retype(app: &mut App, ctx: &Context, s: &mut Shown, page: &Page, m: Option<&M
         _ => app.say(ctx, "Put the caret on a variable or on the name of the function to say its type", false),
     }
     true
+}
+
+/// What takes back the type that the user has given what is at the caret, and what to say then. A name given with it
+/// stays. Nothing if there is no such type.
+pub(super) fn own_type(doc: &Doc, page: &Page, m: &Mark) -> Option<(Action, String)> {
+    let (p, function) = (&doc.project, page.function);
+    let declared = || p.protos.contains_key(&function).then(|| (Action::SetProto(function, String::new()), "The function takes and returns what hexed finds again".to_string()));
+    match m.means {
+        Means::Global(va) => {
+            let own = doc.own_type_at(doc.image.as_ref()?.va_to_offset(va)?)?;
+            Some((Action::ClearType(own.range.start), format!("These bytes are no longer read as {}", title(own))))
+        }
+        Means::Variable(n) => {
+            let own = match page.pseudo.variables[n as usize].storage.clone()? {
+                Storage::Stack(at) => p.slots.get(&(function, at)).filter(|s| !s.1.is_empty()).map(|s| Action::SetSlot { function, at, name: s.0.clone(), ty: String::new() }),
+                at => p.vars.get(&function).and_then(|all| all.iter().find(|v| v.0 == at && !v.2.is_empty())).map(|v| Action::SetVar { function, at, name: v.1.clone(), ty: String::new() }),
+            };
+            // What the function takes is said with the function, all of it at once.
+            let param = || page.pseudo.marks.iter().any(|m| m.kind == Kind::Parameter && m.means == Means::Variable(n));
+            own.map(|a| (a, format!("{} has the type again that hexed finds", page.word(m)))).or_else(|| declared().filter(|_| param()))
+        }
+        Means::Function(va) if va == function => declared(),
+        _ => None,
+    }
+}
+
+fn untype(app: &mut App, ctx: &Context, page: &Page, m: Option<&Mark>) {
+    match app.doc().zip(m).and_then(|(d, m)| own_type(d, page, m)) {
+        Some((a, said)) => {
+            app.act(ctx, a);
+            app.say(ctx, said, false);
+        }
+        None => app.say(ctx, crate::ui::app::NO_TYPE, true),
+    }
 }
 
 /// `char *` and `text` as `char *text`.

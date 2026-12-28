@@ -351,6 +351,49 @@ fn closed_views_are_in_the_layout_menu() {
     assert!(w.rect(Shown::Disassembly.id()).is_some());
 }
 
+/// Whoever gave some bytes the wrong type gets rid of it where they are, by key, from the menu or by its name.
+#[test]
+fn a_type_set_by_accident_is_taken_back() {
+    let mut w = W::new();
+    let at = w.doc().image.as_ref().unwrap().sections.iter().find(|s| s.name == ".rdata").unwrap().offset + 0x40;
+    w.act(Action::Goto(at));
+    w.act(Action::Reveal(Shown::Bytes));
+    let said = |w: &W| w.h.state().messages().last().map(|m| m.to_string()).unwrap_or_default();
+    for way in 0..3 {
+        w.act(Action::SetType(at, "IMAGE_DATA_DIRECTORY".into(), String::new()));
+        assert_eq!(w.doc().project.types.len(), 1);
+        w.act(Action::Select(at..at + 8));
+        w.act(Action::Reveal(Shown::Bytes));
+        match way {
+            0 => w.text("u"),
+            1 => {
+                let r = w.rect(Shown::Bytes.id()).unwrap();
+                let spots = (r.top() as i32 + 40..r.bottom() as i32).step_by(9).flat_map(|y| (r.left() as i32 + 100..r.right() as i32).step_by(18).map(move |x| pos2(x as f32, y as f32)));
+                let p = spots.into_iter().find(|p| {
+                    w.h.hover_at(*p);
+                    w.h.step();
+                    w.doc().view.hover == Some(at + 1)
+                });
+                w.mouse(p.expect("the bytes are seen"), PointerButton::Secondary, NONE, 1);
+                w.h.get_by_label("Remove type IMAGE_DATA_DIRECTORY").click();
+                w.settle();
+            }
+            _ => {
+                w.key(CTRL, Key::P);
+                w.text("undefine");
+                w.key(NONE, Key::Enter);
+            }
+        }
+        assert!(w.doc().project.types.is_empty(), "{way}: {:?}", w.doc().project.types);
+        assert!(said(&w).contains("IMAGE_DATA_DIRECTORY"), "{way}: {}", said(&w));
+    }
+    // There is nothing to take back, and nothing is ruled out instead.
+    w.act(Action::Reveal(Shown::Bytes));
+    w.text("u");
+    assert!(w.doc().project.types.is_empty() && !w.doc().buffer.dirty());
+    assert!(said(&w).contains("no type"), "{}", said(&w));
+}
+
 fn painted(h: &H) -> Vec<String> {
     fn walk(s: &Shape, clip: Rect, out: &mut Vec<String>) {
         match s {

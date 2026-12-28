@@ -4,7 +4,7 @@
 use super::{
     commands::{self, Cmd, Def},
     doc::{Action, Doc},
-    panels::common::capital,
+    panels::{common::capital, types::title},
     widgets::{hline, menu_item, ph, submenu},
 };
 use crate::re::disasm::{Flow, Insn};
@@ -62,6 +62,26 @@ impl Table {
         self.named(Cmd::Bookmark, if doc.bookmarks.iter().any(|b| b.start == at) { "Remove bookmark" } else { "Add bookmark" })
     }
 
+    /// Take back a type that the user has set here, if there is one.
+    pub fn untype(&self, doc: &Doc) -> Option<Item> {
+        Some(self.named(Cmd::Untype, &format!("Remove type {}", short(&title(doc.own_type()?)))))
+    }
+
+    /// Where the bytes at the cursor lead, and for code what it is called and that the disassembly shows it.
+    /// `runs`: where a pointer of the program leads is known only when it is asked for.
+    pub fn follow(&self, doc: &Doc, runs: bool) -> Vec<Item> {
+        let Some(to) = doc.code_from_data() else {
+            let follow = (runs || doc.follow_target().is_some()).then(|| self.row(Cmd::Follow));
+            return follow.into_iter().chain([self.row(Cmd::FollowInTab), self.row(Cmd::FollowBeside)]).collect();
+        };
+        let whom = called(doc, to);
+        vec![
+            item(ph::ARROW_ELBOW_DOWN_RIGHT, &format!("Show {whom} in the disassembly"), Action::Disassemble(to)),
+            self.named(Cmd::FollowInTab, &format!("Open {whom} in a new tab")),
+            self.named(Cmd::FollowBeside, &format!("Open {whom} beside")),
+        ]
+    }
+
     pub fn named(&self, cmd: Cmd, label: &str) -> Item {
         self.act(cmd, label, Action::Run(cmd))
     }
@@ -113,8 +133,17 @@ pub fn sub(icon: &'static str, label: &'static str, all: Vec<Item>) -> Item {
 }
 
 fn name(doc: &Doc, va: u64) -> Option<String> {
-    let name = doc.image.as_ref()?.name_at(va)?;
-    Some(if name.chars().count() > NAME { name.chars().take(NAME - 1).chain(['…']).collect() } else { name.into() })
+    doc.image.as_ref()?.name_at(va).map(short)
+}
+
+fn short(name: &str) -> String {
+    if name.chars().count() > NAME { name.chars().take(NAME - 1).chain(['…']).collect() } else { name.into() }
+}
+
+/// What a place is called in a menu or a message: its name, else its address.
+pub fn called(doc: &Doc, at: u64) -> String {
+    let va = doc.va(at);
+    va.and_then(|va| name(doc, va)).unwrap_or_else(|| format!("{:X}", va.unwrap_or(at)))
 }
 
 impl Doc {

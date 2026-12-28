@@ -362,8 +362,10 @@ impl App {
         self.arrange(move |p, app| {
             let Some(d) = app.docs.iter().find(|d| d.id == id) else { return };
             let view = match from.view {
-                View::Bytes => View::Bytes,
                 _ if d.image.is_none() || !d.runs(at) => View::Bytes,
+                // An address among the bytes leads to code, which nobody wants to read as bytes.
+                View::Bytes if !d.focus().contains(&at) => View::Disassembly,
+                View::Bytes => View::Bytes,
                 v if v.reads() => v,
                 _ => p.code_view().unwrap_or(View::Disassembly),
             };
@@ -371,9 +373,12 @@ impl App {
             let view = if view == View::Source && !d.va(at).is_some_and(|va| source::has_text(d, va)) { View::Disassembly } else { view };
             let same = |q: &&Pane| q.view == view && q.id != from.id && matches!(q.hold, Hold::Place(..)) && is_of(&q.hold, d) && app.stands_at(q, d, at);
             let there = p.layout().groups().flat_map(|(_, g)| g.here()).find(same).map(|q| q.id);
+            // As a tab it belongs to the other code, so that the bytes it came from stay in sight.
+            let code = from.view == View::Bytes && view != View::Bytes && !beside && p.layout().pane(view.id()).is_some_and(|q| q.stay == Stay::Here);
+            let asks = if code { view.id() } else { from.id };
             match there {
                 Some(there) => p.go_to(there),
-                None => p.open_tab(from.id, view, Hold::Place(doc_ref(d), d.live.as_ref().and_then(|l| l.layout.address(at)).unwrap_or(at)), beside),
+                None => p.open_tab(asks, view, Hold::Place(doc_ref(d), d.live.as_ref().and_then(|l| l.layout.address(at)).unwrap_or(at)), beside),
             }
         });
     }

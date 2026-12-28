@@ -134,7 +134,7 @@ pub(super) fn does(app: &mut App, ctx: &Context, pane: &panes::Pane, cmd: Cmd) -
                 keys::carry_out(app, ctx, what);
             }
         }
-        Transform | Nop | UniqueSignature | ToggleInsert | Revert | Paste | Signature => app.say(ctx, "This is about bytes. Go to them first", true),
+        Transform | Nop | Untype | UniqueSignature | ToggleInsert | Revert | Paste | Signature => app.say(ctx, "This is about bytes. Go to them first", true),
         _ => return false,
     }
     true

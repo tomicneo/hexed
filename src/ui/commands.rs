@@ -58,6 +58,7 @@ pub enum Cmd {
     ToggleEndian,
     Rename,
     InterpretAs,
+    Untype,
     AddNote,
     LoadSymbols,
     DownloadSymbols,
@@ -276,6 +277,7 @@ impl Def {
             Explain => &["explain this", "ask", "ai", "chat", "claude", "gpt", "llm"],
             AssistantSetup => &["ai", "chat", "claude", "gpt", "llm"],
             InterpretAs => &["interpret as type"],
+            Untype => &["undefine", "unset type", "clear type", "delete type", "not a type"],
             Classes => &["go to classes", "reclass", "struct"],
             ClassHere | NewClass | ImportClasses | ExportClasses | WorkOutFields => &["reclass", "struct"],
             WhoWrites | WhoUses => &["what writes", "what accesses", "reclass"],
@@ -364,6 +366,7 @@ const SINGLE: &[(&str, &str, Cmd)] = &[
     ("Rename", "n", Cmd::Rename),
     ("Add note", ";", Cmd::AddNote),
     ("Read as a type", "y", Cmd::InterpretAs),
+    ("Remove the type", "u", Cmd::Untype),
     ("Add bookmark", "m", Cmd::Bookmark),
     ("Transform", "t", Cmd::Transform),
     ("Find", "/", Cmd::Find),
@@ -496,6 +499,7 @@ pub fn all() -> Vec<Def> {
     add(Bookmark, "Add bookmark", ph::BOOKMARK_SIMPLE, Some((CTRL, Key::D)));
     add(Rename, "Rename address…", ph::PENCIL_SIMPLE, Some((NONE, Key::F2)));
     add(InterpretAs, "Read as a type…", ph::SHAPES, Some((CTRL, Key::K)));
+    add(Untype, "Remove type", ph::ERASER, None);
     add(AddNote, "Add note…", ph::NOTE_PENCIL, Some((NONE, Key::F4)));
     add(LoadSymbols, "Load symbols from a PDB…", ph::FILE_PLUS, None);
     add(DownloadSymbols, "Download symbols", ph::DOWNLOAD_SIMPLE, None);

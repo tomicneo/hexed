@@ -833,6 +833,13 @@ impl App {
             Cmd::Goto => self.palette.show_mode(palette::Mode::Goto),
             Cmd::GotoSymbol => self.palette.show_mode(palette::Mode::Symbols),
             Cmd::InterpretAs => self.palette.show_mode(palette::Mode::Types),
+            Cmd::Untype => match self.docs[self.active].own_type().map(|m| (m.range.start, super::panels::types::title(m))) {
+                Some((at, name)) => {
+                    self.act(ctx, Action::ClearType(at));
+                    self.say(ctx, format!("These bytes are no longer read as {name}"), false);
+                }
+                None => self.say(ctx, NO_TYPE, true),
+            },
             Cmd::Rename => {
                 match self.subject() {
                     Some(va) => self.act(ctx, Action::AskName(va)),
@@ -993,6 +1000,12 @@ impl App {
             Action::Open(p) => self.open(ctx, p),
             Action::CloseTab(i) => self.ask_close(i),
             Action::InTab(at) => self.open_tab(at, false),
+            Action::Disassemble(at) => {
+                let Some(doc) = self.docs.get_mut(self.active) else { return };
+                trail::followed(doc, at);
+                doc.read_at(at);
+                self.reveal(View::Disassembly);
+            }
             // Only what a pane asks for knows from where.
             Action::Apart(to, _) => self.act(ctx, *to),
             Action::Activate(i) => {
@@ -1473,6 +1486,8 @@ fn on_doc(doc: &mut Doc, ctx: &Context, cmd: Cmd, now: f64) -> Option<(String, b
     None
 }
 
+pub(super) const NO_TYPE: &str = "You have set no type here";
+
 /// The menu of the bytes. `runs`: there is a program, which has another tab.
 pub(super) fn context_menu(resp: &egui::Response, doc: &mut Doc, runs: bool, actions: &mut Vec<Action>) {
     zoom::steady(&resp.ctx, || egui::Popup::context_menu(resp).show(|ui| {
@@ -1481,12 +1496,7 @@ pub(super) fn context_menu(resp: &egui::Response, doc: &mut Doc, runs: bool, act
         let code = doc.image.as_ref().and_then(|i| i.section_at(at)).is_none_or(|s| s.exec) && doc.arch().0 != Arch::Other;
         let mut m = Menu::default();
         m.top = vec![t.row(Cmd::Copy), menus::sub(ph::COPY_SIMPLE, "Copy as", Format::ALL.map(|f| t.row(Cmd::CopyAs(f))).into()), t.row(Cmd::Paste)];
-        // Where a pointer of the program leads is known only when it is asked for.
-        if runs || doc.follow_target().is_some() {
-            m.go.push(t.row(Cmd::Follow));
-        }
-        m.go.push(t.row(Cmd::FollowInTab));
-        m.go.push(t.row(Cmd::FollowBeside));
+        m.go.extend(t.follow(doc, runs));
         if let Some(line) = line {
             let whom = doc.subject().unwrap_or(line);
             let (refs, other) = t.references(doc, whom, line);
@@ -1502,6 +1512,7 @@ pub(super) fn context_menu(resp: &egui::Response, doc: &mut Doc, runs: bool, act
             m.more.extend(other);
         }
         m.know.extend([Cmd::AddNote, Cmd::InterpretAs].map(|c| t.row(c)));
+        m.know.extend(t.untype(doc));
         m.know.push(t.bookmark(doc));
         m.know.extend([Cmd::ClassHere, Cmd::Explain].map(|c| t.row(c)));
         m.change.push(t.row(Cmd::Transform));

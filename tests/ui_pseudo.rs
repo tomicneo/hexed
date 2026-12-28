@@ -273,6 +273,28 @@ fn names_and_types_are_given_in_the_text() {
     assert!(text.contains("(HMODULE modHandle"), "{text}");
     assert!(w.doc().know.sigs.values().any(|s| s.params.first().is_some_and(|p| p.name == "modHandle")));
     w.shot("named");
+
+    // And taken back by one key, where they are.
+    let undo = |w: &mut Window, line: &str, word: &str| {
+        let p = w.word(line, word);
+        w.click(p, NONE);
+        w.h.event(Event::Text("u".into()));
+        w.h.run_steps(3);
+        w.settle();
+    };
+    undo(&mut w, "dosHeader = ", "modHandle");
+    assert!(!w.text().contains("HMODULE") && w.doc().project.protos.is_empty(), "{}", w.text());
+    let p = w.word("ordsPtr = ", "ordsPtr");
+    w.click(p, NONE);
+    w.h.key_press_modifiers(CTRL, Key::K);
+    w.h.run_steps(3);
+    w.write("char *ordsPtr");
+    let types = |w: &Window| w.doc().project.slots.values().cloned().chain(w.doc().project.vars.values().flatten().map(|v| (v.1.clone(), v.2.clone()))).collect::<Vec<_>>();
+    assert_eq!(types(&w), [("ordsPtr".to_string(), "char *".to_string())]);
+    undo(&mut w, "ordsPtr = ", "ordsPtr");
+    assert_eq!(types(&w), [("ordsPtr".to_string(), String::new())], "the name stays");
+    undo(&mut w, "ordsPtr = ", "ordsPtr");
+    assert_eq!(w.h.state().messages().last().map(|m| m.to_string()).as_deref(), Some("You have set no type here"));
 }
 
 /// The listing and the text point at each other, Tab goes from one to the other, and a click follows.

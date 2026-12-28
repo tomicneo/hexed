@@ -278,6 +278,9 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, sto
             m.go.push(t.named(Cmd::SamePlace, commands::same_place(doc.live.is_some())));
         }
         m.know = vec![t.named(Cmd::Rename, "Rename…"), t.row(Cmd::AddNote), t.row(Cmd::InterpretAs), t.bookmark(doc), t.row(Cmd::Explain)];
+        if page.at_caret(s.eye.caret).is_some_and(|m| keys::own_type(doc, page, m).is_some()) {
+            m.know.insert(3, t.row(Cmd::Untype));
+        }
         m.stop.push(t.breakpoint(keys::set(doc, page, s.eye.caret.0), true));
         if stopped {
             m.stop.push(t.named(Cmd::RunToCursor, "Run to this line"));

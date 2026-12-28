@@ -74,6 +74,8 @@ pub enum Action {
     PullOut(usize),
     /// Move the cursor there, recording history.
     Goto(u64),
+    /// Show a place in the disassembly and leave the bytes where they are, with a way back.
+    Disassemble(u64),
     /// Open a pane as the tab after the one that asks, which stays at this position and has its own way back.
     InTab(u64),
     /// Go there in such a pane, for whatever goes somewhere. `true`: where both can be seen.
@@ -919,6 +921,24 @@ impl Doc {
             return Some(o);
         }
         links::at(&self.links(), pos).first()?.target
+    }
+
+    /// The code that the data at the cursor leads to, such as the function behind an entry of an import table.
+    pub fn code_from_data(&self) -> Option<u64> {
+        if self.image.is_none() || self.runs(self.focus().start) {
+            return None;
+        }
+        self.follow_target().filter(|&to| self.runs(to))
+    }
+
+    /// The innermost type around the cursor that the user has set.
+    pub fn own_type(&self) -> Option<&Mark> {
+        self.own_type_at(self.focus().start)
+    }
+
+    pub fn own_type_at(&self, at: u64) -> Option<&Mark> {
+        let said = |m: &&&Mark| m.origin == types::Origin::User && self.project.types.get(&m.range.start).is_some_and(|t| !t.0.is_empty());
+        self.know.marks.at(at).iter().rev().find(said).copied()
     }
 
     /// What links are looked for in, with the place the user counts from.
