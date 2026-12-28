@@ -576,9 +576,9 @@ impl Cells {
     }
 
     pub fn clear_code(&mut self) {
-        if self.code_for.take().is_some() {
-            self.lines.clear();
-        }
+        self.code_for = None;
+        // Also those of the text before, when another one has come.
+        self.lines.clear();
     }
 
     /// The card for a name, made once for as long as the pointer stays on it.

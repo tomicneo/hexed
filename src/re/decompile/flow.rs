@@ -18,8 +18,8 @@ pub enum Kept {
 
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Flow {
-    /// For each variable in a register where the register holds it, in order.
-    held: HashMap<u32, (Register, Vec<Range<u64>>)>,
+    /// For each variable in a register how the text calls that one, and which hold it where, in order.
+    held: HashMap<u32, (Register, Vec<(Range<u64>, u32)>)>,
     /// Parameters that were put away where the function begins and are never written again: the slot, and
     /// from where on they are in it.
     spilled: HashMap<u32, (i32, u64)>,
@@ -34,8 +34,25 @@ impl Flow {
     pub fn new(p: &Pseudo, function: u64, end: u64, code: &dyn Context) -> Self {
         let mut out = Self::default();
         let Some(cpu @ (Cpu::X86 | Cpu::X64)) = code.layout().cpu else { return out };
-        let marked: BTreeMap<u64, u32> = p.marks.iter().filter_map(|m| Some((m.at?, 0))).collect();
-        let insns: Vec<(u64, bool, Instruction)> = decode(function, end, &marked, code).into_iter().filter_map(|i| Some((i.va, i.ends, i.code?))).collect();
+        let mut marked: BTreeMap<u64, u32> = p.marks.iter().filter_map(|m| Some((m.at?, 0))).collect();
+        let read = |marked: &BTreeMap<u64, u32>| -> Vec<(u64, bool, Instruction)> { decode(function, end, marked, code).into_iter().filter_map(|i| Some((i.va, i.ends, i.code?))).collect() };
+        let mut insns = read(&marked);
+        // The text says nothing of code that only gets a call ready, but where a branch leads there is some. Behind it
+        // there can be more of those.
+        for _ in 0..16 {
+            let jumps = insns.iter().filter(|i| matches!(i.2.flow_control(), FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch)).map(|i| i.2.near_branch_target());
+            let inside = |va: &u64| (function..end).contains(va) && match insns.partition_point(|i| i.0 <= *va) {
+                0 => true,
+                // Not into the middle of one.
+                n => insns[n - 1].2.next_ip() <= *va,
+            };
+            let new: Vec<u64> = jumps.filter(inside).collect();
+            if new.is_empty() {
+                break;
+            }
+            marked.extend(new.into_iter().map(|va| (va, 0)));
+            insns = read(&marked);
+        }
         let nth = |va: u64| insns.binary_search_by_key(&va, |i| i.0).ok();
         let Some(entry) = nth(function) else { return out };
         // From each instruction to those that can follow it.
@@ -61,18 +78,27 @@ impl Flow {
         for (n, v) in p.variables.iter().enumerate().take(MANY) {
             let Some((name, from)) = (match &v.storage { Some(Storage::Register(name, from)) => Some((name, *from)), _ => None }) else { continue };
             let Some(r) = register(name) else { continue };
-            let (n, bit) = (n as u32, 1 << r.full_register().number());
+            let n = n as u32;
             let set = sets.get(&n).map_or(&[][..], |s| s);
-            // Where it is set in another place it is there, and nobody says which of the two counts.
-            if set.iter().any(|va| nth(*va).is_none_or(|i| writes[i] & bit == 0)) {
-                continue;
-            }
-            let own = |i: usize| insns[i].0 == from || set.contains(&insns[i].0);
+            let Some(set) = set.iter().map(|va| nth(*va)).collect::<Option<Vec<usize>>>() else { continue };
             if from == 0 && set.is_empty() && cpu == Cpu::X64 {
                 out.spilled.extend(spilled(&insns, entry, r).map(|s| (n, s)));
             }
             if !out.lost {
-                out.held.insert(n, (r, held(&insns, &before, entry, from == 0, |i| if writes[i] & bit == 0 { None } else { Some(own(i)) })));
+                let own = 1 << r.full_register().number();
+                let after = |i: usize, was: u32| {
+                    let (va, _, insn) = &insns[i];
+                    let kept = was & !writes[i];
+                    if set.contains(&i) {
+                        // Wherever its value was before, that is the old one.
+                        made_in(insn, r, writes[i])
+                    } else if *va == from && writes[i] & own != 0 {
+                        own
+                    } else {
+                        kept | copied(insn, r, was)
+                    }
+                };
+                out.held.insert(n, (r, held(&insns, &before, entry, if from == 0 { own } else { 0 }, after)));
             }
         }
         out
@@ -93,9 +119,10 @@ impl Flow {
             Some(Storage::Register(..)) => {}
         }
         if let Some((r, all)) = self.held.get(&var)
-            && all.get(all.partition_point(|h| h.end <= va)).is_some_and(|h| h.contains(&va))
+            && let Some((_, all)) = all.get(all.partition_point(|h| h.0.end <= va)).filter(|h| h.0.contains(&va))
+            && let Some(r) = one_of(*all, *r)
         {
-            return Ok(Kept::Register(*r));
+            return Ok(Kept::Register(r));
         }
         if let Some((slot, _)) = self.spilled.get(&var).filter(|s| va >= s.1) {
             return Ok(Kept::Stack(*slot));
@@ -104,32 +131,85 @@ impl Flow {
     }
 }
 
-/// Where on every way the last that was written is the variable. `writes` says of an instruction that
-/// writes the register whether that is the variable.
-fn held(insns: &[(u64, bool, Instruction)], before: &[Vec<u32>], entry: usize, param: bool, writes: impl Fn(usize) -> Option<bool>) -> Vec<Range<u64>> {
-    // What holds before each instruction, taken for true until something speaks against it.
-    let mut yes = vec![true; insns.len()];
+/// Which registers hold the variable on every way, one bit for each. `first` do where the function begins, and
+/// `after` says of an instruction which ones do behind it, by those that did before.
+fn held(insns: &[(u64, bool, Instruction)], before: &[Vec<u32>], entry: usize, first: u32, after: impl Fn(usize, u32) -> u32) -> Vec<(Range<u64>, u32)> {
+    // Taken for all of them until something speaks against it. Where no way leads that is known, such as to what
+    // handles an exception, nobody knows what they hold, up to where the variable is set again.
+    let mut all: Vec<u32> = before.iter().map(|b| if b.is_empty() { u32::MAX } else { 0 }).collect();
+    all[entry] = u32::MAX;
+    while (0..insns.len()).fold(false, |new, i| {
+        let leads = all[i] == 0 && before[i].iter().any(|b| all[*b as usize] != 0);
+        if leads {
+            all[i] = u32::MAX;
+        }
+        new | leads
+    }) {}
     loop {
         let mut changed = false;
         for i in 0..insns.len() {
-            let comes = |b: &u32| writes(*b as usize).unwrap_or(yes[*b as usize]);
-            let new = (i != entry || param) && (i == entry || !before[i].is_empty()) && before[i].iter().all(comes);
-            if yes[i] && !new {
-                (yes[i], changed) = (false, true);
+            let begins = if i == entry { first } else if before[i].is_empty() { 0 } else { u32::MAX };
+            let new = all[i] & before[i].iter().fold(begins, |a, b| a & after(*b as usize, all[*b as usize]));
+            if all[i] != new {
+                (all[i], changed) = (new, true);
             }
         }
         if !changed {
             break;
         }
     }
-    let mut out: Vec<Range<u64>> = vec![];
-    for (i, _) in insns.iter().zip(yes).filter(|i| i.1) {
+    let mut out: Vec<(Range<u64>, u32)> = vec![];
+    for (i, all) in insns.iter().zip(all).filter(|i| i.1 != 0) {
         match out.last_mut() {
-            Some(r) if r.end == i.0 => r.end = i.2.next_ip(),
-            _ => out.push(i.0..i.2.next_ip()),
+            Some((r, of)) if r.end == i.0 && *of == all => r.end = i.2.next_ip(),
+            _ => out.push((i.0..i.2.next_ip(), all)),
         }
     }
     out
+}
+
+/// One of the registers in `all`, as large as `r`, which is the first choice.
+fn one_of(all: u32, r: Register) -> Option<Register> {
+    if all & 1 << r.full_register().number() != 0 {
+        return Some(r);
+    }
+    Register::values().find(|o| o.is_gpr() && o.size() == r.size() && !high(*o) && all & 1 << o.full_register().number() != 0)
+}
+
+fn high(r: Register) -> bool {
+    matches!(r, Register::AH | Register::BH | Register::CH | Register::DH)
+}
+
+/// The register in which an instruction leaves the new value of a variable that the text keeps in `r`, if there is no
+/// doubt about it. `writes` is all that it changes.
+fn made_in(i: &Instruction, r: Register, writes: u32) -> u32 {
+    if matches!(i.flow_control(), FlowControl::Call | FlowControl::IndirectCall) {
+        // The others that it changes hold nothing that anybody knows.
+        return 1;
+    }
+    let own = 1 << r.full_register().number();
+    if writes & own != 0 {
+        return own;
+    }
+    if i.op_count() == 0 || i.op0_kind() != OpKind::Register {
+        return 0;
+    }
+    let to = i.op0_register();
+    // Of the size of a byte it may also be what a comparison found, which is in no register.
+    let sure = to.is_gpr() && r.size() > 1 && to.size() == r.size() && writes == 1 << to.full_register().number();
+    if sure { writes } else { 0 }
+}
+
+/// The register that an instruction copies the variable to, if it takes it from one of those in `all`.
+fn copied(i: &Instruction, r: Register, all: u32) -> u32 {
+    let plain = i.op_count() == 2 && i.op0_kind() == OpKind::Register && i.op1_kind() == OpKind::Register && matches!(i.mnemonic(), Mnemonic::Mov | Mnemonic::Movzx | Mnemonic::Movsx | Mnemonic::Movsxd);
+    if !plain {
+        return 0;
+    }
+    let ends = [i.op0_register(), i.op1_register()];
+    let whole = ends.iter().all(|e| e.is_gpr() && !high(*e) && e.size() >= r.size());
+    let [to, from] = ends.map(|e| 1 << e.full_register().number());
+    if whole && all & from != 0 { to } else { 0 }
 }
 
 /// The general registers that an instruction may change, one bit for each.

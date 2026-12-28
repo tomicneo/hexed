@@ -135,6 +135,8 @@ fn press(cmd: Cmd, may: Result<(), &'static str>, v: &View) -> Option<Action> {
         Ok(()) => Some(Action::Run(cmd)),
         // Whoever steps quickly clicks once more before the last step is over.
         Err(_) if v.status == Status::Running && matches!(cmd, Cmd::StepOver | Cmd::StepInto | Cmd::StepOut) => None,
+        // It says so itself, and offers to pause.
+        Err(_) if v.status == Status::Running && cmd == Cmd::ShowNext => Some(Action::Run(cmd)),
         Err(why) => Some(Action::Error(why.into())),
     }
 }
@@ -193,7 +195,8 @@ pub(super) fn bar(ui: &mut Ui, rect: Rect, look: &Look, own: &mut Controls, eyes
     for (glyph, name, cmd, gap) in [
         (ph::ARROW_ARC_RIGHT, over, Cmd::StepOver, 0.0),
         (ph::ARROW_LINE_DOWN, into, Cmd::StepInto, 0.0),
-        (ph::ARROW_LINE_UP, "Step out", Cmd::StepOut, 8.0),
+        (ph::ARROW_LINE_UP, "Step out", Cmd::StepOut, 0.0),
+        (ph::CROSSHAIR_SIMPLE, "Go to the current instruction", Cmd::ShowNext, 8.0),
         (ph::ARROW_CLOCKWISE, if v.alive() { "Restart" } else { "Run again" }, Cmd::DebugRestart, 0.0),
         (ph::STOP, "Stop the program", Cmd::DebugStop, 0.0),
     ] {
@@ -583,7 +586,7 @@ fn more_menu(resp: &Response, own: &mut Controls, v: &View, exception: Option<u3
         };
         offer(ui, &[Cmd::RunToCursor, Cmd::RunOut, Cmd::RunUntil, Cmd::RunToNew]);
         gap(ui);
-        offer(ui, &[Cmd::Record, Cmd::LookBack, Cmd::LookAhead, Cmd::ShowNext]);
+        offer(ui, &[Cmd::Record, Cmd::LookBack, Cmd::LookAhead]);
         gap(ui);
         // The same as what is offered above, where that is there.
         offer(ui, if learnable { &[Cmd::NewRound, Cmd::Hold] } else { &[Cmd::Learn, Cmd::NewRound, Cmd::Hold] });

@@ -17,6 +17,7 @@ use std::{collections::VecDeque, ops::Range, path::PathBuf, sync::Arc};
 #[cfg_attr(all(windows, target_arch = "x86_64"), path = "windows/mod.rs")]
 #[cfg_attr(not(all(windows, target_arch = "x86_64")), path = "unsupported.rs")]
 mod backend;
+pub mod exports;
 pub mod journal;
 pub mod live;
 pub mod moment;

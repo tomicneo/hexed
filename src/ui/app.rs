@@ -219,6 +219,11 @@ impl App {
         self.docs.get_mut(self.active)
     }
 
+    /// Whether another program is in front than the one that the debugger has or looks at.
+    pub(super) fn elsewhere(&self) -> bool {
+        self.doc().is_some_and(|d| self.debug.elsewhere(d))
+    }
+
     /// Whether anything is still being computed or loaded in the background.
     pub fn busy(&self) -> bool {
         let working = |d: &Doc| d.working() || d.symbols.job.is_some() || d.live.as_ref().is_some_and(|l| l.learning());
@@ -761,12 +766,20 @@ impl App {
                 }
             }
             Cmd::ShowNext => {
-                match self.debug.view().filter(|v| v.stopped()).and_then(|v| v.ip()) {
-                    Some(ip) => self.act(ctx, Action::GotoAddress(ip)),
+                let view = self.debug.view();
+                // Looking at an earlier stop, that is the one that is shown.
+                let shown = self.debug.told.moment.as_ref().filter(|m| m.when != When::Now).and_then(|m| m.view.ip());
+                match view.as_ref().filter(|v| v.stopped()).and_then(|v| shown.or(v.ip())) {
+                    Some(ip) => self.return_to(ctx, ip),
+                    None if view.is_some_and(|v| v.alive() && !v.looks) => {
+                        // Once it has paused, that place is shown to whoever asked.
+                        self.program.seen = None;
+                        self.toast(ctx, "Pause the program first".into(), true, Some(chrome::Offer { label: "Pause it", actions: vec![Action::Run(Cmd::DebugPause)] }));
+                    }
                     None => self.say(ctx, "Pause the program first", true),
                 }
             }
-            Cmd::DebugRun if self.debug.debugged() => self.send(Command::Continue),
+            Cmd::DebugRun if self.debug.debugged() && !self.elsewhere() => self.send(Command::Continue),
             // It runs already. Another file can still be started, which ends the look.
             Cmd::DebugRun if self.debug.look().looks_here(self.doc()) => self.say(ctx, commands::NEEDS, true),
             _ if self.docs.is_empty() => {}
@@ -872,6 +885,16 @@ impl App {
                     None => self.say(ctx, "This position has no virtual address to search for", true),
                 }
             }
+            Cmd::FollowInTab => {
+                let d = &mut self.docs[self.active];
+                let to = d.follow_target().or_else(|| {
+                    let va = super::parts::enter(&self.debug.look(), d)?;
+                    d.live.as_ref().map_or_else(|| d.image.as_ref()?.va_to_offset(va), |l| l.layout.offset(va))
+                });
+                // Where nothing leads anywhere, the place itself stays open there.
+                let to = to.unwrap_or_else(|| self.docs[self.active].focus().start);
+                self.open_tab(to);
+            }
             Cmd::Follow if self.docs[self.active].follow_target().is_none() => {
                 match super::parts::enter(&self.debug.look(), &mut self.docs[self.active]) {
                     Some(to) => self.act(ctx, Action::GotoAddress(to)),
@@ -936,6 +959,7 @@ impl App {
             Action::Error(t) => self.say(ctx, t, true),
             Action::Open(p) => self.open(ctx, p),
             Action::CloseTab(i) => self.ask_close(i),
+            Action::InTab(at) => self.open_tab(at),
             Action::Activate(i) => {
                 self.active = i.min(self.docs.len().saturating_sub(1));
                 self.arrange(|p, _| p.rest());
@@ -1009,6 +1033,7 @@ impl App {
                 learn::started(self, &program);
             }
             Action::LookAt(pid) => self.look_at_program(ctx, pid),
+            Action::ShowProgram => self.show_program(ctx),
             Action::Attach(pid) if self.attach_from_looking(ctx, pid) => {}
             Action::Attach(pid) => {
                 let ctx = ctx.clone();
@@ -1158,18 +1183,22 @@ impl eframe::App for App {
         let rail = Rect::from_min_max(below.min, pos2(below.left() + chrome::RAIL, if has_doc { status.top() } else { below.bottom() }));
         chrome::rail(ui, rail, |v| self.panes.is_open(v), has_doc, &mut actions);
         let room = Rect::from_min_max(rail.right_top(), pos2(all.right(), rail.bottom()));
-        let (tools, controls) = (self.toolbar_height(), debug::height(&ctx, &mut self.debug));
+        // The controls are about the file that the keys go to, and so is what they do.
+        let away = self.aim(self.panes.focused()).and_then(|(_, id)| self.docs.iter().find(|d| d.id == id)).or(self.doc()).is_some_and(|d| self.debug.elsewhere(d));
+        let (tools, controls) = (self.toolbar_height(away), debug::height(&ctx, &mut self.debug));
+        // Going from tab to tab nothing slides.
+        let controls = if away { 0.0 } else { controls };
+        let busy = self.debug.active() && !away;
         let (mut strip, room) = room.split_top_bottom_at_y(room.top() + tools.max(controls));
         // Without a toolbar the way to the panels is beside the controls.
-        if tools == 0.0 && has_doc && self.debug.active() {
+        if tools == 0.0 && has_doc && busy {
             let top = Rect::from_min_size(strip.min, vec2(strip.width(), debug::BAR));
             strip.max.x = self.layout_button(&mut child(ui, top, top.with_max_y(top.top() + controls.min(debug::BAR)), "toolbar"), top, &mut actions);
         }
         if tools > 0.0 {
             // The controls of the debugger take its place, or the most of it, and cover it while they come.
             let top = strip.with_max_y(strip.top() + tools);
-            let busy = self.debug.active();
-            let end = self.toolbar(&mut child(ui, top, top, "toolbar"), top, busy && controls <= debug::BAR, &mut actions);
+            let end = self.toolbar(&mut child(ui, top, top, "toolbar"), top, busy && controls <= debug::BAR, away, &mut actions);
             if busy {
                 strip.max.x = end;
             }
@@ -1419,6 +1448,7 @@ pub(super) fn context_menu(resp: &egui::Response, doc: &mut Doc, runs: bool, act
         if runs || doc.follow_target().is_some() {
             m.go.push(t.row(Cmd::Follow));
         }
+        m.go.push(t.row(Cmd::FollowInTab));
         if let Some(line) = line {
             let whom = doc.subject().unwrap_or(line);
             let (refs, other) = t.references(doc, whom, line);

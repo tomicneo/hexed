@@ -102,8 +102,11 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Every test file is a program with a PDB of its own, so what the dependencies put into it adds up.
+# hexed itself keeps all of its debug information, because tests read their own types from it.
 [profile.dev.package."*"]
 opt-level = 3
+debug = "line-tables-only"
 
 [profile.dev]
 opt-level = 1

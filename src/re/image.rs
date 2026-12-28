@@ -51,6 +51,19 @@ pub enum SymbolKind {
     Symbol,
 }
 
+/// `library!name` as its two parts. The name can be missing while it is still typed.
+pub fn qualified(text: &str) -> Option<(&str, &str)> {
+    let (library, name) = text.trim().trim_matches('"').split_once('!')?;
+    let plain = |c: char| c.is_alphanumeric() || "_-.+()".contains(c) || c == ' ' && library.contains('.');
+    // `a!=b` is a question.
+    (!library.is_empty() && library.chars().all(plain) && !name.starts_with(['=', ' '])).then_some((library, name))
+}
+
+/// Whether a module is called so, with or without the ending.
+pub fn is_library(module: &str, name: &str) -> bool {
+    module.eq_ignore_ascii_case(name) || module.rsplit_once('.').is_some_and(|m| m.0.eq_ignore_ascii_case(name))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Symbol {
     /// Readable name; see `raw` for the mangled one.
@@ -210,6 +223,13 @@ impl Image {
     /// The section mapped at `va`, whether or not the file has bytes for it.
     pub fn section_of(&self, va: u64) -> Option<&Section> {
         self.near(&self.index.by_va, |s| s.va, va).iter().find(|s| s.va != 0 && va.checked_sub(s.va).is_some_and(|d| d < s.vsize))
+    }
+
+    /// Whether a library, with or without the ending of its name, has this symbol, or is where an import comes
+    /// from. `own` is what the file is called. In the memory of a program every module is a section.
+    pub fn within(&self, y: &Symbol, own: &str, library: &str) -> bool {
+        let home = || if self.is_memory() { self.section_of(y.va).map_or("", |s| &s.name) } else { own };
+        y.kind == SymbolKind::Import && is_library(&y.detail, library) || is_library(home(), library)
     }
 
     /// Up to where everything behind `offset` is in the same section as it, or in none.

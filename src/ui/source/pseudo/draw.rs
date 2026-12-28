@@ -273,6 +273,9 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, sto
         } else {
             to = page.mark(n, col).and_then(|m| m.at).filter(|va| page.lines.contains(*va)).or_else(|| page.lines.entry(n));
         }
+    } else if resp.middle_clicked() && let Some((Zone::Text, n, col)) = touch.at {
+        s.eye.put((n, col.min(page.text.line(n).len() as u32)), false);
+        actions.push(Action::Run(Cmd::FollowInTab));
     } else if double && page.at_caret(s.eye.caret).is_some_and(|m| matches!(m.means, Means::Variable(_) | Means::Function(_) | Means::Global(_))) {
         s.eye.anchor = None;
         actions.push(Action::Run(Cmd::Rename));
@@ -306,7 +309,8 @@ fn code(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Arc<Page>, sto
     let doc = &app.docs[i];
     let picked = pane::menu(ui, &resp, actions, |t| {
         let mut m = Menu::default();
-        m.go = vec![t.row(Cmd::Follow), t.named(Cmd::Xrefs, "Find references"), t.row(Cmd::Definition), t.named(Cmd::Pseudocode, "Show in the disassembly")];
+        let leads = page.at_caret(s.eye.caret).and_then(|m| keys::leads(doc, page, s.eye.caret.0, m)).is_some();
+        m.go = vec![t.row(Cmd::Follow), t.named(Cmd::FollowInTab, if leads { "Open target in a new tab" } else { "Open in a new tab" }), t.named(Cmd::Xrefs, "Find references"), t.row(Cmd::Definition), t.named(Cmd::Pseudocode, "Show in the disassembly")];
         if runs {
             m.go.push(t.named(Cmd::SamePlace, commands::same_place(doc.live.is_some())));
         }
@@ -362,9 +366,13 @@ fn typing(app: &mut App, ui: &mut Ui, id: Id, s: &mut Shown, page: &Page, spot: 
 // ---------------------------------------------------------------- The title
 
 pub fn title(doc: &Doc, s: &Shown) -> String {
-    let Some(p) = &s.page else { return String::new() };
-    let name = doc.image.as_ref().and_then(|i| i.name_at(p.function)).map_or_else(|| format!("sub_{:X}", p.function), String::from);
-    format!("{name} · written by hexed from the code")
+    function(doc, s).map_or(String::new(), |name| format!("{name} · written by hexed from the code"))
+}
+
+/// The name of the function that is shown.
+pub fn function(doc: &Doc, s: &Shown) -> Option<String> {
+    let va = s.page.as_ref()?.function;
+    Some(doc.image.as_ref().and_then(|i| i.name_at(va)).map_or_else(|| format!("sub_{va:X}"), String::from))
 }
 
 pub fn tools(app: &mut App, ui: &mut Ui, rect: Rect, s: &mut Shown) -> f32 {

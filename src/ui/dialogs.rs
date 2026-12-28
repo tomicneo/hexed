@@ -797,7 +797,7 @@ fn group(c: Cmd) -> usize {
     match c {
         Open | Save | SaveAs | Reload | Close | NextTab | PrevTab => 0,
         Undo | Redo | Copy | CopyAs(_) | CopyOffset | Paste | SelectAll | SaveSelection | Transform | Rewrite | Nop | InvertBranch | ForceBranch | Revert | ExportPatches | ToggleInsert => 1,
-        Palette | Ask | Goto | GotoSymbol | Back | Forward | Follow | Definition | Pseudocode | Graph | CountFromHere | NextSibling | PrevSibling | Find | FindNext | FindPrev | NextDiff | PrevDiff => 2,
+        Palette | Ask | Goto | GotoSymbol | Back | Forward | Follow | FollowInTab | Definition | Pseudocode | Graph | CountFromHere | NextSibling | PrevSibling | Find | FindNext | FindPrev | NextDiff | PrevDiff => 2,
         DebugRun | DebugAttach | DebugPause | DebugStop | DebugDetach | DebugRestart | StepInto | StepOver | StepOut | RunToCursor | ToggleBreakpoint | ShowNext | ToggleDebugPanel | FocusDebugPanel | LogHere | Condition | LookBack | LookAhead | Record | RunUntil
         | WhereFrom | ThisIsInput | GoOnHere | RunOut | RunToNew | FlipBranch | Skip | Hold | KeepValue | Learn | NewRound | Forget | SamePlace | CompareModule | ModuleAsFile | BreakOnWrite
         | BreakOnUse | StopAtThrow | StopAtLoad | StopAtThread | StopAtText | StopAtAll | LogAll => 5,

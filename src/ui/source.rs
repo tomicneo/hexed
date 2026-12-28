@@ -380,6 +380,27 @@ pub fn title(app: &App, p: &Pane) -> String {
     of().unwrap_or_default()
 }
 
+/// The function in a pane with pseudocode, by its name.
+pub fn function(app: &App, p: &Pane) -> Option<String> {
+    let doc = app.file_of(p).and_then(|id| app.docs.iter().find(|d| d.id == id))?;
+    pseudo::function(doc, app.source.pseudo.shown.get(&(p.id, doc.id))?)
+}
+
+/// The texts that follow the active file go to where the program stands, also if they were there before. So does the
+/// one that asks.
+pub fn return_to(app: &mut App) {
+    let Some(id) = app.doc().map(|d| d.id) else { return };
+    let asks = app.views.asking.as_ref().map(|p| p.id);
+    for pane in [Some(View::Source.id()), Some(View::Pseudo.id()), asks].into_iter().flatten() {
+        if let Some(s) = app.source.shown.get_mut(&(pane, id)) {
+            s.return_to();
+        }
+        if let Some(s) = app.source.pseudo.shown.get_mut(&(pane, id)) {
+            s.return_to();
+        }
+    }
+}
+
 /// The pseudocode in a pane of the active file.
 pub fn pseudocode(app: &App, pane: u64) -> Option<&str> {
     Some(&app.source.pseudo.shown.get(&(pane, app.doc()?.id))?.page.as_ref()?.pseudo.text)

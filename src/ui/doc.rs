@@ -74,6 +74,8 @@ pub enum Action {
     PullOut(usize),
     /// Move the cursor there, recording history.
     Goto(u64),
+    /// Open a pane beside the one that asks, which stays at this position and has its own way back.
+    InTab(u64),
     /// Select a range and bring it into view.
     Select(Range<u64>),
     CopyText(String, &'static str),
@@ -109,6 +111,8 @@ pub enum Action {
     Attach(u32),
     /// Look at a running program without debugging it.
     LookAt(u32),
+    /// Show the program that the debugger has, wherever one is.
+    ShowProgram,
     Debug(crate::dbg::Command),
     /// Show an address of the debugged program in its memory document. Without a program, an
     /// address of the open file.
@@ -701,7 +705,7 @@ impl Doc {
     }
 
     /// Whether the listing belongs at a position. Where nothing says what is code, all of it may be.
-    fn runs(&self, pos: u64) -> bool {
+    pub(super) fn runs(&self, pos: u64) -> bool {
         // The image takes a while to learn of memory that was laid out anew.
         if let Some(l) = &self.live {
             return l.layout.region(pos).is_some_and(|r| r.exec);

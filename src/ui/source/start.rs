@@ -110,15 +110,17 @@ pub fn has_main(doc: &Doc) -> bool {
     doc.lines.files.first().is_some_and(|f| ground::whose(f).is_none())
 }
 
-/// F5, F10 and F11 while nothing runs. Returns whether that was all there is to do. A program that is only looked at
-/// is in nobody's way: with another file in front they start that one, which ends the look.
+/// F5, F10 and F11 while nothing runs. Returns whether that was all there is to do. With another program in front they
+/// start that one. A program that is only looked at is in nobody's way, but one that is debugged would end, so
+/// then the dialog asks.
 pub fn press(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
-    if !matches!(cmd, Cmd::DebugRun | Cmd::StepInto | Cmd::StepOver) || app.debug.debugged() || app.debug.look().looks_here(app.doc()) {
+    let ends = app.debug.debugged();
+    if !matches!(cmd, Cmd::DebugRun | Cmd::StepInto | Cmd::StepOver) || ends && !app.elsewhere() || app.debug.look().looks_here(app.doc()) {
         return false;
     }
     let Some(doc) = app.doc().filter(|d| d.live.is_none() && d.image.is_some()) else { return false };
     let Some(path) = doc.buffer.path.clone() else { return false };
-    let known = app.settings.launches.get(&path).cloned();
+    let known = app.settings.launches.get(&path).filter(|_| !ends).cloned();
     match (cmd, known) {
         // The command line has said everything.
         (Cmd::DebugRun, Some(l)) if app.source.named.as_ref().is_some_and(|n| same_path(&n.0, &path)) => app.act(ctx, Action::Launch(l)),

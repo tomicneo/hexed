@@ -536,7 +536,7 @@ impl Panes {
     }
 
     /// Use the arrangement for debugging, or the usual one, which is what debugging starts with.
-    /// Pinned panes come along.
+    /// Pinned panes come along, and into debugging also the texts that one reads.
     pub fn debugging(&mut self, on: bool) {
         if on != self.debugging {
             // What is held belongs to the arrangement that goes.
@@ -545,7 +545,15 @@ impl Panes {
             let a = &mut self.arrangements;
             let debugging = a.debugging.get_or_insert_with(|| a.normal.clone());
             if on {
-                debugging.bring(&a.normal)
+                debugging.bring(&a.normal);
+                // Programs that ran before may have left an arrangement without them. What has the keyboard comes last,
+                // as two of them may have to take turns in one place.
+                let read = |v: &View| a.normal.groups().any(|(_, g)| g.front(|_| true).is_some_and(|p| p.id == v.id()));
+                let mut texts: Vec<View> = [View::Pseudo, View::Source].into_iter().filter(read).collect();
+                texts.sort_by_key(|v| self.focus.values().any(|f| *f == v.id()));
+                for v in texts {
+                    debugging.show(v);
+                }
             } else {
                 a.normal.bring(debugging)
             }
@@ -641,12 +649,34 @@ impl Panes {
         } else {
             self.layout_mut().show(view);
         }
-        self.give(view.id());
-        self.call = self.layout().find(view.id()).map(|f| f.0).filter(|w| *w != self.front());
+        self.bring(view.id());
+    }
+
+    /// Give the keyboard to a pane that is in front of its group, wherever that is.
+    fn bring(&mut self, pane: u64) {
+        self.give(pane);
+        self.call = self.layout().find(pane).map(|f| f.0).filter(|w| *w != self.front());
         // A group without a place in the window is folded into its edge, and comes out for this.
-        let (window, group) = self.layout().find(view.id()).map_or((0, 0), |(w, g)| (w, g.id));
+        let (window, group) = self.layout().find(pane).map_or((0, 0), |(w, g)| (w, g.id));
         if self.seen.get(&window).is_some_and(|s| s.fit.rect(group).is_none()) {
             self.slide(window, Some(group), true);
+        }
+    }
+
+    /// Open another pane of a view as the tab after the pane `beside`, if that shows bytes or code itself. Else it goes
+    /// to where that view has its place.
+    pub fn open_tab(&mut self, beside: u64, view: View, hold: Hold) {
+        let l = self.layout();
+        let reads = |p: &Pane| matches!(p.view, View::Bytes | View::Disassembly | View::Source | View::Pseudo);
+        let id = if l.pane(beside).is_some_and(reads) { beside } else { view.id() };
+        let Some((group, at)) = l.groups().find_map(|(_, g)| Some((g.id, g.panes.iter().position(|p| p.id == id && p.stay != Stay::Out)? + 1))) else { return };
+        let mut new = None;
+        self.edit(|l| {
+            new = l.place(&What::New(view, hold), &Target::Tab { group, at }, 0.0, 0.0);
+            new.is_some()
+        });
+        if let Some(id) = new {
+            self.bring(id);
         }
     }
 

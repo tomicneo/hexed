@@ -137,6 +137,36 @@ fn the_icons_of_the_disassembly_answer() {
     assert!(said(&h).contains("none is known"), "{}", said(&h));
 }
 
+/// What a button brings up it puts away again, wherever that button is.
+#[test]
+fn what_a_button_shows_it_also_hides() {
+    let mut h = blank([1500.0, 900.0]);
+    h.state_mut().add(Buffer::open(&std::env::current_exe().unwrap()).unwrap());
+    settle(&mut h, 40);
+    let ctx = h.ctx.clone();
+    let entry = h.state().doc().unwrap().image.as_ref().map(|i| i.va_to_offset(i.entry.unwrap()).unwrap()).unwrap();
+    h.state_mut().act(&ctx, Action::Goto(entry));
+    settle(&mut h, 40);
+    let open = |h: &H| View::ALL.into_iter().filter(|v| h.state().panes.is_open(*v)).collect::<Vec<_>>();
+    for name in ["Pseudocode", "Side panel", "Inspector and code"] {
+        let before = open(&h);
+        click(&mut h, name);
+        settle(&mut h, 30);
+        assert_ne!(open(&h), before, "{name} does nothing");
+        click(&mut h, name);
+        settle(&mut h, 30);
+        assert_eq!(open(&h), before, "{name} a second time");
+    }
+    // The one above the listing, with the pseudocode beside that.
+    click(&mut h, "Show pseudocode");
+    if open(&h).contains(&View::Disassembly) {
+        click(&mut h, "Hide pseudocode");
+    } else {
+        click(&mut h, "Pseudocode");
+    }
+    assert!(!open(&h).contains(&View::Pseudo) && open(&h).contains(&View::Disassembly), "{:?}", open(&h));
+}
+
 /// A PDB leads to the program beside it.
 #[test]
 fn a_pdb_offers_its_program() {

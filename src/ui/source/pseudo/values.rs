@@ -173,6 +173,13 @@ pub(super) fn card(app: &App, doc: &Doc, page: &Page, there: Option<There>, m: &
             if let Some(v) = n.map(|n| &page.pseudo.variables[n as usize]) {
                 // Of a field that says where what leads to it is, not the field itself.
                 card.notes.extend(v.storage.as_ref().filter(|_| way.is_empty()).and_then(place));
+                // It may have been moved since.
+                if way.is_empty() && let Some((n, t)) = n.zip(there) && let Ok(Kept::Register(r)) = page.flow.kept(&page.pseudo, n, t.va) {
+                    let now = format!("{r:?}").to_lowercase();
+                    if !card.notes.last().is_some_and(|l| l.ends_with(&format!(" {now}"))) {
+                        card.notes.push(format!("now in {now}"));
+                    }
+                }
                 if v.guess {
                     card.notes.push("name and type are a guess".into());
                 }

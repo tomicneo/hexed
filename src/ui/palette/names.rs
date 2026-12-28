@@ -2,10 +2,10 @@
 //!
 //! There can be hundreds of thousands of each, so they are gone through away from the frame. The best few of
 //! every kind come back, and how many more there are.
-use super::{Mode, Scratch, fuzzy, item, item_count, item_name, place, score, shadowed, type_at, type_count};
+use super::{Mode, Scratch, item, item_count, item_name, lit, place, rate, score, shadowed, type_at, type_count};
 use crate::{
     core::jobs::{Job, Token},
-    re::{image::Image, know::Knowledge, strings::Hit},
+    re::{image::{Image, qualified}, know::Knowledge, strings::Hit},
     ui::{
         doc::{Action, Doc},
         panels::common::contains,
@@ -61,6 +61,8 @@ pub struct Part {
 
 /// All that is gone through, for a job.
 pub struct Hay {
+    /// What the file is called.
+    own: String,
     image: Option<Arc<Image>>,
     know: Arc<Knowledge>,
     files: Arc<Vec<String>>,
@@ -78,15 +80,17 @@ pub struct Found {
 
 impl Hay {
     pub fn new(doc: &Doc) -> Self {
-        Self { image: doc.image.clone(), know: doc.know.clone(), files: source::files(doc).clone(), strings: doc.strings.read() }
+        Self { own: doc.name.clone(), image: doc.image.clone(), know: doc.know.clone(), files: source::files(doc).clone(), strings: doc.strings.read() }
     }
 
     fn search(&self, q: &str, token: &Token) -> Found {
         let types = &self.know.types;
         let whole = q.trim();
-        let name = |n: &str, room: &mut Scratch| score(q, n, room).map(|s| if begins(n, whole) { s + FIRST } else { s });
+        let last = qualified(whole).map_or(whole, |n| n.1);
+        let first = |n: &str, s: i32| if begins(n, whole) || begins(n, last) { s + FIRST } else { s };
+        let name = |n: &str, room: &mut Scratch| score(q, n, room).map(|s| first(n, s));
         Found {
-            symbols: self.image.as_deref().map_or_else(Part::default, |i| Part::of(i.sections.len() + i.symbols.len(), 5, token, |n, room| name(item_name(i, n), room))),
+            symbols: self.image.as_deref().map_or_else(Part::default, |i| Part::of(i.sections.len() + i.symbols.len(), 5, token, |n, room| rate(q, i, &self.own, n, room).map(|s| first(item_name(i, n), s)))),
             types: Part::of(type_count(types), 3, token, |n, room| {
                 let (l, d) = type_at(types, n)?;
                 let of = &types.libs[l].defs[d].name;
@@ -170,7 +174,7 @@ pub fn symbol(image: &Image, n: usize, marks: Vec<usize>) -> Option<Name> {
 pub fn parts(found: &Found, doc: &Doc, text: &str) -> Vec<(&'static str, bool, Vec<Name>)> {
     let q = text.to_lowercase();
     let types = &doc.know.types;
-    let marks = |name: &str| fuzzy(&q, name).map_or(vec![], |f| f.1);
+    let marks = |name: &str| lit(&q, name);
     let on = |mode| Leads::On(mode, text.trim().into());
     let symbols = found.symbols.rows(|n| doc.image.as_deref().filter(|_| n < item_count(doc)).and_then(|i| symbol(i, n, marks(item_name(i, n)))), || ("All in Symbols", ph::AT, on(Mode::Symbols)));
     let kinds = found.types.rows(

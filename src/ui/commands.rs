@@ -30,6 +30,8 @@ pub enum Cmd {
     Back,
     Forward,
     Follow,
+    /// The same in another pane, which stays there.
+    FollowInTab,
     Find,
     FindNext,
     FindPrev,
@@ -257,7 +259,8 @@ impl Def {
             KeepValue => &["keep this value", "keep an eye on it", "evaluate"],
             Ask => &["ask", "question", "calculate", "watch"],
             Learn => &["coverage", "trace", "learn while it runs", "stop learning"],
-            ShowNext => &["go to origin", "show next statement"],
+            ShowNext => &["go to origin", "show next statement", "show next instruction", "where is it", "execution point", "instruction pointer", "rip"],
+            FollowInTab => &["follow in new tab", "duplicate tab", "another pseudocode", "another disassembly"],
             Rewrite => &["assemble", "patch"],
             AddNote => &["comment"],
             Rename => &["label"],
@@ -361,6 +364,7 @@ const SINGLE: &[(&str, &str, Cmd)] = &[
     ("Add bookmark", "m", Cmd::Bookmark),
     ("Transform", "t", Cmd::Transform),
     ("Find", "/", Cmd::Find),
+    ("Go to the current instruction", "*", Cmd::ShowNext),
     ("Evaluate", "=", Cmd::Ask),
     ("Where this came from", "w", Cmd::WhereFrom),
     ("Record this function", "r", Cmd::Record),
@@ -449,7 +453,7 @@ pub fn all() -> Vec<Def> {
     let mut add = |cmd, name: &str, icon, key: Option<(Modifiers, Key)>| {
         let global = matches!(cmd, Classes | Assistant | AssistantSetup | AllowOnce | Deny | DebugAttach | Palette | Open | Preferences | Theme | NextTheme | FullLight | Shortcuts | ToggleLeft | ToggleRight | ToggleToolbar);
         // These would take a key away from whoever is typing.
-        let anywhere = !matches!(cmd, Undo | Redo | SelectAll | Back | Forward | NextSibling | PrevSibling | Follow | UniqueSignature | Nop | Transform | Rename | AddNote | ToggleInsert);
+        let anywhere = !matches!(cmd, Undo | Redo | SelectAll | Back | Forward | NextSibling | PrevSibling | Follow | FollowInTab | UniqueSignature | Nop | Transform | Rename | AddNote | ToggleInsert);
         let keys = |k: Option<(Modifiers, Key)>| k.map(|(m, k)| KeyboardShortcut::new(m, k));
         v.push(Def { cmd, name: name.into(), icon, key: keys(key), other: keys(like_x64dbg(cmd).or(key)), global, anywhere, by: owner(cmd) });
     };
@@ -476,6 +480,7 @@ pub fn all() -> Vec<Def> {
     add(Back, "Go back", ph::ARROW_LEFT, Some((ALT, Key::ArrowLeft)));
     add(Forward, "Go forward", ph::ARROW_RIGHT, Some((ALT, Key::ArrowRight)));
     add(Follow, "Follow pointer or branch", ph::ARROW_ELBOW_DOWN_RIGHT, Some((NONE, Key::Enter)));
+    add(FollowInTab, "Open in a new tab", ph::TABS, Some((SHIFT, Key::Enter)));
     add(Find, "Find…", ph::MAGNIFYING_GLASS, Some((CTRL, Key::F)));
     add(FindNext, "Next match", ph::CARET_DOWN, Some((NONE, Key::F3)));
     add(FindPrev, "Previous match", ph::CARET_UP, Some((SHIFT, Key::F3)));
@@ -497,7 +502,7 @@ pub fn all() -> Vec<Def> {
     add(StepOut, "Debug: step out", ph::ARROW_LINE_UP, Some((SHIFT, Key::F11)));
     add(RunToCursor, "Debug: run to cursor", ph::ARROW_LINE_RIGHT, Some((CTRL, Key::F10)));
     add(ToggleBreakpoint, "Toggle breakpoint", ph::RECORD, Some((NONE, Key::F9)));
-    add(ShowNext, "Debug: show next instruction", ph::CROSSHAIR_SIMPLE, None);
+    add(ShowNext, "Debug: go to the current instruction", ph::CROSSHAIR_SIMPLE, Some((ALT, Key::Home)));
     add(ToggleDebugPanel, "Toggle debugger panel", ph::SQUARE_SPLIT_VERTICAL, Some((CTRL, Key::J)));
     add(FocusDebugPanel, "Go to debugger panel", ph::SQUARE_SPLIT_VERTICAL, Some((cs, Key::J)));
     add(Ask, "Evaluate…", ph::EQUALS, Some((cs, Key::A)));

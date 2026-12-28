@@ -2,6 +2,7 @@
 mod desk;
 mod window;
 use eframe::egui::{Context, MouseWheelUnit, Role, TouchPhase, Ui, ViewportId};
+use egui_kittest::kittest::NodeT;
 use hexed::{
     dbg::{Frame, Group, Launch, Reason, Register, Status, Thread},
     ui::{
@@ -611,6 +612,177 @@ fn the_end_of_the_toolbar_stays_where_it_is() {
     assert!(!seen(&h, View::Registers));
 }
 
+/// What the row below the title bar has, by its name or the beginning of it.
+fn tool(h: &H, name: &str) -> Option<Rect> {
+    h.query_all_by_label_contains(name).filter(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(name))).map(|n| n.rect()).find(|r| (42.0..80.0).contains(&r.center().y) && r.left() > 50.0)
+}
+/// Whose row it is: that of the program which is debugged, or that of the file in front.
+fn whose(h: &H) -> (bool, bool) {
+    (tool(h, "Step over").is_some(), tool(h, "Start debugging").is_some())
+}
+const PROGRAMS: (bool, bool) = (true, false);
+const FILES: (bool, bool) = (false, true);
+
+/// `window::game`, stopped, with its memory in front.
+fn game() -> H {
+    let (mut h, _) = window::game::program();
+    h.set_size(vec2(1440.0, 900.0));
+    h.state_mut().debug.state.origin = Some(Begun::Launch(Launch { program: "C:/samples/game.exe".into(), ..Default::default() }));
+    settle(&mut h, 40);
+    assert_eq!(whose(&h), PROGRAMS);
+    h
+}
+/// Go on with another view of the program.
+fn change(h: &mut H, f: impl FnOnce(&mut hexed::dbg::View)) {
+    let s = h.state_mut().debug.state.stand_in.as_mut().unwrap();
+    let mut v = (*s.view).clone();
+    v.revision += 1;
+    f(&mut v);
+    s.view = v.into();
+    settle(h, 40);
+}
+
+/// With another program in front the toolbar and the keys are about that one. The one that is debugged goes on and
+/// can be reached, also when its tab is closed.
+#[test]
+fn the_toolbar_is_about_the_program_in_front() {
+    let mut h = game();
+    h.state_mut().add(own());
+    settle(&mut h, 40);
+    shot(&mut h, "tools-elsewhere");
+    assert_eq!(whose(&h), FILES);
+    let own = h.state().doc().unwrap().buffer.path.clone().unwrap();
+    let asks = |h: &mut H, what: &str| {
+        settle(h, 20);
+        assert!(matches!(&h.state().debug.start, Some(hexed::ui::debug::Start::Launch(l)) if l.program == own), "{what}: {:?}", h.state().debug.start);
+        assert!(h.query_by_label("End the current one and run").is_some(), "{what}");
+        press(h, Key::Escape);
+        settle(h, 20);
+        assert!(h.state().debug.start.is_none() && h.state().program.sent.is_empty(), "{what}: {:?}", h.state().program.sent);
+    };
+    // Also with a start that is known already, since it would end the other one.
+    for known in [false, true] {
+        if known {
+            h.state_mut().settings.launches.insert(own.clone(), Launch { program: own.clone(), ..Default::default() });
+        }
+        for k in [Key::F5, Key::F10, Key::F11] {
+            press(&mut h, k);
+            asks(&mut h, &format!("{k:?}, {known}"));
+        }
+        let start = tool(&h, "Start debugging").unwrap().center();
+        tap(&mut h, start);
+        asks(&mut h, "the button");
+    }
+
+    // The way back, by its tab and by what the toolbar says of it.
+    act(&mut h, Action::Activate(0));
+    assert_eq!(whose(&h), PROGRAMS);
+    act(&mut h, Action::Activate(1));
+    assert_eq!(whose(&h), FILES);
+    let there = tool(&h, "Show game.exe: Stopped after a step").expect("what the other one does").center();
+    tap(&mut h, there);
+    assert_eq!((h.state().active, whose(&h)), (0, PROGRAMS));
+
+    // Its tab is closed, and opens again for whoever wants to see it.
+    act(&mut h, Action::CloseTab(0));
+    assert_eq!((h.state().docs.len(), whose(&h)), (1, FILES));
+    assert!(h.state().debug.debugged(), "closing a tab ends nothing");
+    let there = tool(&h, "Show game.exe").unwrap().center();
+    tap(&mut h, there);
+    assert!(h.state().doc().unwrap().live.is_some());
+    assert_eq!(whose(&h), PROGRAMS);
+    press(&mut h, Key::F5);
+    assert!(matches!(h.state().program.sent[..], [hexed::dbg::Command::Continue]), "{:?}", h.state().program.sent);
+
+    // How it ended is said as well, until nobody wants to know.
+    change(&mut h, |v| (v.status, v.modules, v.regions, v.registers) = (Status::Exited(3), [].into(), [].into(), vec![]));
+    assert_eq!((h.state().docs.len(), whose(&h)), (1, FILES));
+    assert!(tool(&h, "Show game.exe: Exited with code 3").is_some());
+    let close = tool(&h, "Close the debugger").unwrap().center();
+    tap(&mut h, close);
+    settle(&mut h, 40);
+    assert!(!h.state().debug.active() && tool(&h, "Show game.exe").is_none());
+    assert_eq!(whose(&h), FILES);
+}
+
+/// What is part of the program, may become part of it, or cannot run at all leaves the controls where they are.
+#[test]
+fn files_of_the_program_leave_its_controls_there() {
+    let mut h = game();
+    h.state_mut().add(file(0x11));
+    settle(&mut h, 40);
+    assert_eq!(whose(&h), PROGRAMS, "no program");
+
+    // A library that is not loaded yet, in which one wants to stop.
+    let mut bytes = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    let nt = u32::from_le_bytes(bytes[0x3C..0x40].try_into().unwrap()) as usize;
+    bytes[nt + 23] |= 0x20;
+    h.state_mut().add(Buffer::from_vec(bytes));
+    settle(&mut h, 40);
+    assert_eq!(whose(&h), PROGRAMS, "a library");
+
+    // A program that was taken out of memory and is on no disk yet.
+    h.state_mut().add(Buffer::from_vec(std::fs::read(std::env::current_exe().unwrap()).unwrap()));
+    settle(&mut h, 40);
+    assert_eq!(whose(&h), PROGRAMS, "without a path");
+
+    h.state_mut().add(own());
+    settle(&mut h, 40);
+    assert_eq!(whose(&h), FILES);
+    let path = h.state().doc().unwrap().buffer.path.clone().unwrap();
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    let module = hexed::dbg::Module { name, path: path.clone(), base: 0x7FF0_0000_0000, size: 0x10_0000, build: None };
+    change(&mut h, |v| v.modules = v.modules.iter().cloned().chain([module]).collect());
+    assert_eq!(whose(&h), PROGRAMS, "loaded into it");
+    // It has ended, and is the file in front.
+    change(&mut h, |v| (v.status, v.modules, v.regions, v.program) = (Status::Exited(0), [].into(), [].into(), path));
+    assert!(tool(&h, "Run again").is_some() && tool(&h, "Start debugging").is_none());
+}
+
+/// Whoever has put the toolbar away still sees whom the keys are about, and gets rid of it again.
+#[test]
+fn without_a_toolbar_the_other_program_is_still_named() {
+    let mut h = game();
+    act(&mut h, Action::Run(Cmd::ToggleToolbar));
+    assert_eq!(whose(&h), PROGRAMS);
+    h.state_mut().add(own());
+    settle(&mut h, 40);
+    assert_eq!(whose(&h), FILES);
+    assert!(tool(&h, "Show game.exe").is_some());
+    for width in [1440.0, 1000.0, 760.0, 520.0] {
+        h.set_size(vec2(width, 700.0));
+        settle(&mut h, 40);
+        shot(&mut h, &format!("tools-elsewhere-{width}"));
+        let all: Vec<_> = h.get_all_by_role(Role::Button).map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect())).filter(|b| b.1.top() >= 42.0 && b.1.bottom() <= 78.0 && b.1.left() >= 50.0).collect();
+        assert!(all.iter().any(|b| b.0.starts_with("Show game.exe")), "{width}: {all:?}");
+        for (i, a) in all.iter().enumerate() {
+            assert!(a.1.right() <= width && all[..i].iter().all(|b| !b.1.shrink(0.5).intersects(a.1.shrink(0.5))), "{width}: {a:?} in {all:?}");
+        }
+    }
+    h.set_size(vec2(1440.0, 900.0));
+    act(&mut h, Action::Run(Cmd::DebugStop));
+    assert!(matches!(h.state().program.sent[..], [hexed::dbg::Command::Stop]));
+    change(&mut h, |v| (v.status, v.modules, v.regions) = (Status::Exited(1), [].into(), [].into()));
+    let close = tool(&h, "Close the debugger").unwrap().center();
+    tap(&mut h, close);
+    settle(&mut h, 40);
+    assert_eq!(whose(&h), (false, false));
+}
+
+/// While the program runs it stands nowhere, and what helps is offered.
+#[test]
+fn a_running_program_is_paused_first() {
+    let mut h = blank([1440.0, 900.0]);
+    h.state_mut().add(file(1));
+    start(h.state_mut(), Status::Running);
+    h.run_steps(40);
+    let at = h.get_by_label_contains("Go to the current instruction").rect().center();
+    tap(&mut h, at);
+    h.run_steps(20);
+    assert_eq!(h.state().messages().last().copied(), Some("Pause the program first"));
+    assert!(h.query_by_label("Pause it").is_some(), "nothing is offered");
+}
+
 /// The popup of the toolbar says which of the two arrangements it changes, and can make them one.
 #[test]
 fn a_layout_is_for_one_of_two_situations() {
@@ -820,8 +992,14 @@ fn a_program_comes_and_goes_while_panes_are_moved() {
         assert!(!seen(&h, View::Registers));
         assert_eq!(h.state().panes.arrangements.normal.main, everyday, "what is moved while debugging stays there");
     }
-    // One that cannot start leaves the everyday arrangement, with the reason above it.
+    // One that cannot start leaves the everyday arrangement, with the reason above it. Another file in front only
+    // says that it could not.
     start(h.state_mut(), Status::Failed("Access is denied.".into()));
+    settle(&mut h, 60);
+    shot(&mut h, "failed-elsewhere");
+    assert!(h.query_by_label("Try again").is_none() && tool(&h, "Show crackme.exe: Could not start").is_some());
+    let path = doc(&h).buffer.path.clone().unwrap();
+    change(&mut h, |v| v.program = path);
     settle(&mut h, 60);
     shot(&mut h, "failed");
     assert!(h.query_by_label("Try again").is_some() && !seen(&h, View::Registers));
@@ -1043,7 +1221,6 @@ fn go_to(h: &mut H, at: &str) {
 }
 /// Everything that says something, and where.
 fn labels(h: &H) -> Vec<(String, Rect)> {
-    use egui_kittest::kittest::NodeT;
     h.root().children_recursive().filter_map(|n| Some((n.accesskit_node().label()?, n.rect()))).collect()
 }
 

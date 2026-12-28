@@ -34,7 +34,7 @@ use crate::{
     dbg::{Breakpoint, Command, Place, Then, Trigger, moment::{self, When}},
     re::{
         eval::Naming,
-        image::{Image, SymbolKind},
+        image::{Image, SymbolKind, qualified},
         links,
         sym::Source,
         types::{Kind, Mark, Type, Types, parse, read},
@@ -298,6 +298,21 @@ fn best<T: Send>(found: &mut Vec<T>, key: impl Fn(&T) -> (i32, usize)) {
 /// Only the name, since a search asks for every one of them.
 fn item_name(img: &Image, i: usize) -> &str {
     img.sections.get(i).map_or_else(|| &*img.symbols[i - img.sections.len()].name, |s| &s.name)
+}
+
+/// How well a section or symbol matches, by its name alone or as `library!name`.
+fn rate(q: &str, img: &Image, own: &str, i: usize, room: &mut Scratch) -> Option<i32> {
+    let name = item_name(img, i);
+    score(q, name, room).or_else(|| {
+        let (library, q) = qualified(q)?;
+        let y = img.symbols.get(i.checked_sub(img.sections.len())?)?;
+        score(q, name, room).filter(|_| img.within(y, own, library))
+    })
+}
+
+/// What to light up in a name that matches.
+fn lit(q: &str, name: &str) -> Vec<usize> {
+    fuzzy(q, name).or_else(|| fuzzy(qualified(q)?.1, name)).map_or(vec![], |f| f.1)
 }
 
 fn item(img: &Image, i: usize) -> Option<Item<'_>> {
@@ -628,9 +643,12 @@ impl Palette {
                 let step = key(Key::ArrowDown) as isize - key(Key::ArrowUp) as isize;
                 self.selected = (self.selected.min(all.len() - 1) as isize + step).rem_euclid(all.len() as isize) as usize;
             }
-            if key(Key::Enter) > 0 && let Some(off) = all.get(self.selected).map(|r| r.at).or_else(|| evaluate(doc?, look, &self.query).ok()) {
-                actions.push(Action::Goto(off));
-                self.close(ctx);
+            if key(Key::Enter) > 0 && let Some(doc) = doc {
+                let to = all.get(self.selected).map(|r| r.at).or_else(|| evaluate(doc, look, &self.query).ok()).map(Action::Goto);
+                if let Some(a) = to.or_else(|| Some(lead(doc, look, session::function(doc, look, &self.query)?.ok()?.va))) {
+                    actions.push(a);
+                    self.close(ctx);
+                }
             }
             return;
         }
@@ -831,12 +849,13 @@ impl Palette {
             Mode::Symbols if blank => (0..count.min(MAX_SHOWN)).map(|i| (0, (i, vec![]))).collect(),
             Mode::Symbols => match doc.and_then(|d| d.image.as_deref()) {
                 Some(img) => {
+                    let own = doc.map_or("", |d| &d.name);
                     // There can be hundreds of thousands, so what to light up is only
                     // worked out for those that will be shown.
-                    let mut all: Vec<(i32, usize)> = (0..count).into_par_iter().map_init(Scratch::default, |room, i| Some((score(&q, item_name(img, i), room)?, i))).flatten_iter().collect();
+                    let mut all: Vec<(i32, usize)> = (0..count).into_par_iter().map_init(Scratch::default, |room, i| Some((rate(&q, img, own, i, room)?, i))).flatten_iter().collect();
                     matched = Some(all.len());
                     best(&mut all, |&(s, i)| (-s, i));
-                    all.into_iter().filter_map(|(s, i)| Some((s, (i, fuzzy(&q, item_name(img, i))?.1)))).collect()
+                    all.into_iter().map(|(s, i)| (s, (i, lit(&q, item_name(img, i))))).collect()
                 }
                 None => vec![],
             },
@@ -967,8 +986,10 @@ impl Palette {
         other.into_iter().for_each(|p| self.part(p.0, p.2));
         if self.hits.is_empty() {
             let text = self.query.trim().to_string();
+            let why = session::function(doc, look, &text).and_then(Result::err).map(|e| Name { name: e, icon: ph::INFO, ..Default::default() });
             // Strings may still come.
             self.part(if found.strings.is_some() { NOTHING } else { IN_BYTES }, vec![Name { name: "Search the bytes for this text".into(), icon: ph::MAGNIFYING_GLASS, leads: Leads::To(Action::FindText(text)), ..Default::default() }]);
+            why.into_iter().for_each(|n| self.line(n));
         }
         if found.strings.is_none() {
             self.names.waits = doc.strings.job.is_some() || doc.strings.read().is_some();
@@ -1457,12 +1478,24 @@ impl Palette {
             return self.read_as(ui, &all, actions);
         }
         let result = evaluate(doc, look, &self.query);
+        // A function of a library can be outside of this file.
+        let function = if result.is_err() { session::function(doc, look, &self.query) } else { None };
         let height = anim::smooth(ui.ctx(), Id::unique("palette-height"), 96.0, 34.0);
         let (area, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
         let p = ui.painter_at(area);
         let x = area.left() + 18.0;
         match result {
+            Err(_) if let Some(Ok(f)) = &function => {
+                let name = format!("Go to {}", f.really.as_deref().unwrap_or(self.query.trim()));
+                text_at(ui, pos2(x, area.top() + 24.0), &name, theme::ui(13.5), TEXT(), area.width() - 36.0);
+                resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    actions.push(lead(doc, look, f.va));
+                    self.open = false;
+                }
+            }
             Err(e) => {
+                let e = function.and_then(Result::err).unwrap_or(e);
                 let e = if e.is_empty() { "Keep typing".to_string() } else { sentence(&e) };
                 text_at(ui, pos2(x, area.top() + 24.0), &e, theme::ui(13.5), WARN(), area.width() - 36.0);
                 resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &e));
@@ -1505,10 +1538,22 @@ struct Reading {
     place: String,
 }
 
-/// The place that a text is the address of, where it looks like one. In several ways of reading it "Go to" lets
-/// one choose.
+/// Go to a place as the program counts, or the file if none runs. If it is not in this document it is in the memory
+/// of the program.
+pub(super) fn lead(doc: &Doc, look: &Look, va: u64) -> Action {
+    offset_of(doc, &Asking::new(doc, look), va).map_or(Action::GotoAddress(va), Action::Goto)
+}
+
+/// The place that a text is the address of, where it looks like one, or that has this name in the running program.
+/// In several ways of reading it "Go to" lets one choose.
 fn address(doc: &Doc, look: &Look, text: &str) -> Option<Name> {
     let q = text.trim();
+    if qualified(q).is_some() {
+        // Without a program it is among the symbols.
+        let f = session::function(doc, look, q)?.ok().filter(|_| !look.on(doc).modules.is_empty())?;
+        let kind = f.really.unwrap_or_else(|| "in the running program".into());
+        return Some(Name { name: format!("Go to {q}"), icon: ph::ARROW_BEND_DOWN_RIGHT, kind, leads: Leads::To(lead(doc, look, f.va)), ..Default::default() });
+    }
     let looks = q.starts_with(|c: char| c.is_ascii_digit()) || q.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("va:"));
     let at = looks.then(|| evaluate(doc, look, q).ok()).flatten()?;
     let ways = readings(doc, look, q, false).len();

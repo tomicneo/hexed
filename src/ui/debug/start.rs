@@ -130,6 +130,12 @@ pub fn can_run(head: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a file that starts with these bytes is a DLL.
+pub(super) fn is_library(head: &[u8]) -> bool {
+    let nt = head.get(0x3C..0x40).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    head.starts_with(b"MZ") && nt.and_then(|n| head.get(n.checked_add(23)?)).is_some_and(|b| b & 0x20 != 0)
+}
+
 fn check(path: &Path) -> Result<Option<Vec<String>>, String> {
     let read = |most: u64| {
         let mut b = vec![];
@@ -140,8 +146,7 @@ fn check(path: &Path) -> Result<Option<Vec<String>>, String> {
         _ => "The file could not be read. Another program may be using it.",
     })?;
     can_run(&head)?;
-    let nt = u32::from_le_bytes(head[0x3C..0x40].try_into().unwrap()) as usize;
-    if head[nt + 23] & 0x20 == 0 {
+    if !is_library(&head) {
         return Ok(None);
     }
     let functions = read(LARGEST).map(|b| functions(&b)).unwrap_or_default();

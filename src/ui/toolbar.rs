@@ -6,11 +6,12 @@ use super::{
     debug,
     doc::{Action, Doc},
     panes::{Choice, Kind, View, zoom},
-    source,
+    moments, source,
     theme::{self, *},
+    themes::Mark,
     widgets::*,
 };
-use crate::re::image::Arch;
+use crate::{dbg::Status, re::image::Arch};
 use eframe::egui::{Align2, Color32, Id, Popup, Rect, Response, RichText, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 
 pub const HEIGHT: f32 = debug::BAR;
@@ -95,11 +96,11 @@ fn ready(app: &App, cmd: Cmd) -> Result<(), &'static str> {
         Columns(n) if n == app.settings.columns => Err("The bytes are shown that way already"),
         Back if d.disasm.light.back.is_empty() => Err("There is nothing to go back to"),
         Forward if d.disasm.light.forward.is_empty() => Err("There is nothing to go forward to"),
-        Bookmark | CountFromHere | Nop | Rewrite | SelectAll | InvertBranch | ForceBranch | Signature | UniqueSignature | InterpretAs | Follow | Find | Goto if d.is_empty() => Err(EMPTY),
+        Bookmark | CountFromHere | Nop | Rewrite | SelectAll | InvertBranch | ForceBranch | Signature | UniqueSignature | InterpretAs | Follow | FollowInTab | Find | Goto if d.is_empty() => Err(EMPTY),
         Nop | Rewrite if d.insn_at(d.focus().start).is_none() => Err("There is no instruction here"),
         Pseudocode if !source::has_pseudocode(d) => Err(no_code(d)),
         // What else speaks against running a program is said where it is started.
-        DebugRun if d.live.is_none() && !app.debug.debugged() => match () {
+        DebugRun if d.live.is_none() && (!app.debug.debugged() || app.elsewhere()) => match () {
             _ if is_pdb(d) => Err("A PDB cannot run. Open the program it belongs to"),
             _ if d.buffer.path.is_none() => Err("Save this file first. Only programs on disk can run"),
             _ if !matches!(&*d.buffer.view().slice(0..2), b"MZ") => Err("This is not a Windows program, so there is nothing to run"),
@@ -107,6 +108,11 @@ fn ready(app: &App, cmd: Cmd) -> Result<(), &'static str> {
         },
         _ => Ok(()),
     }
+}
+
+/// What a button for something that is shown or not does. Its command alone would only ever bring up the pseudocode.
+fn switch(cmd: Cmd, on: bool) -> Action {
+    if cmd == Cmd::Pseudocode && on { Action::Toggle(View::Pseudo) } else { Action::Run(cmd) }
 }
 
 impl App {
@@ -133,9 +139,10 @@ impl App {
         }
     }
 
-    /// How much of the window the bar takes.
-    pub(super) fn toolbar_height(&self) -> f32 {
-        if self.settings.toolbar && !self.docs.is_empty() { HEIGHT } else { 0.0 }
+    /// How much of the window the bar takes. `away` as for `toolbar`: then it is there also for whoever has put it
+    /// away, as the controls of the debugger are.
+    pub(super) fn toolbar_height(&self, away: bool) -> f32 {
+        if (self.settings.toolbar || away) && !self.docs.is_empty() { HEIGHT } else { 0.0 }
     }
 
     /// What can be shown or not, with its button and whether it is there.
@@ -163,8 +170,9 @@ impl App {
     }
 
     /// `busy`: the controls of the debugger are in its place, and only its right end stays: as much of it as leaves
-    /// them the room to say why the program stopped. Returns where that begins.
-    pub(super) fn toolbar(&mut self, ui: &mut Ui, rect: Rect, busy: bool, actions: &mut Vec<Action>) -> f32 {
+    /// them the room to say why the program stopped. Returns where that begins. `away`: the debugger has another
+    /// program than the one in front, and the bar says what that one does.
+    pub(super) fn toolbar(&mut self, ui: &mut Ui, rect: Rect, busy: bool, away: bool, actions: &mut Vec<Action>) -> f32 {
         use Cmd::*;
         let back = ui.interact(rect, Id::unique("toolbar"), Sense::CLICK);
         ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, LINE()));
@@ -173,7 +181,7 @@ impl App {
             let at = Rect::from_min_size(pos2(x, y - BUTTON / 2.0), vec2(BUTTON, BUTTON));
             let color = if on { LINK() } else { mix(DIM(), TEXT(), 0.4) };
             if tool(ui, at, Id::unique(("toolbar", name)), glyph, name, Some(cmd), self.usable(cmd), color).clicked() {
-                actions.push(Action::Run(cmd));
+                actions.push(switch(cmd, on));
             }
         };
         let line = |ui: &Ui, x: f32| ui.painter().vline(x + GAP / 2.0, y - 8.0..=y + 8.0, Stroke::new(1.0, LINE_STRONG()));
@@ -239,6 +247,12 @@ impl App {
             if wide { &[] } else { &around },
             &[(Xrefs, ph::GIT_BRANCH, "Find references to here"), (InterpretAs, ph::SHAPES, "Read as a type…"), (Bookmark, ph::BOOKMARK_SIMPLE, "Bookmark"), compare],
         ];
+        // At least its mark has room, and the words get what the buttons leave.
+        let other = if away { self.debug.view() } else { None };
+        let end = right - GAP;
+        if let Some(v) = &other {
+            right -= BUTTON + GAP + if v.alive() { 0.0 } else { BUTTON };
+        }
         for (n, group) in groups.into_iter().filter(|g| !g.is_empty()).enumerate() {
             // Those that find no room are in the palette, as everything is.
             if x + GAP + group.len() as f32 * BUTTON > right - GAP {
@@ -253,20 +267,62 @@ impl App {
                 x += BUTTON;
             }
         }
-        Popup::context_menu(&back).show(|ui| {
-            ui.set_width(200.0);
-            if menu_item(ui, ph::EYE_SLASH, "Hide the toolbar", &keys_for(ToggleToolbar)) {
-                run = Some(ToggleToolbar);
-            }
-        });
+        if let Some(v) = other {
+            line(ui, x);
+            self.other(ui, Rect::from_x_y_ranges(x + GAP..=end, rect.y_range()), &v, actions);
+        }
+        // Without the setting it is only there for the other program, and goes with that.
+        if self.settings.toolbar {
+            Popup::context_menu(&back).show(|ui| {
+                ui.set_width(200.0);
+                if menu_item(ui, ph::EYE_SLASH, "Hide the toolbar", &keys_for(ToggleToolbar)) {
+                    run = Some(ToggleToolbar);
+                }
+            });
+        }
         actions.extend(run.map(Action::Run).into_iter().chain(picked));
         rect.right()
+    }
+
+    /// What the program does that the debugger has while another one is in front, as the way there. Once it has ended
+    /// that can be put away.
+    fn other(&self, ui: &mut Ui, rect: Rect, v: &crate::dbg::View, actions: &mut Vec<Action>) {
+        let y = rect.center().y;
+        let mut right = rect.right();
+        if !v.alive() {
+            right -= BUTTON;
+            let at = Rect::from_min_size(pos2(right, y - BUTTON / 2.0), vec2(BUTTON, BUTTON));
+            if tool(ui, at, Id::unique("toolbar-other-close"), ph::X, "Close the debugger", None, Ok(()), DIM()).clicked() {
+                actions.push(Action::Run(Cmd::DebugStop));
+            }
+        }
+        let name = v.program.file_name().unwrap_or_default().to_string_lossy();
+        let (does, mood) = debug::describe(v, self.debug.state.attached());
+        let does = match v.status {
+            Status::Running if v.looks => "Only looked at".into(),
+            Status::Exited(_) if self.debug.state.ended == Some(v.pid) => "Stopped by you".into(),
+            _ => does,
+        };
+        let says = format!("{name}: {does}");
+        let room = right - rect.left() - 30.0;
+        let words = (room > 50.0).then(|| galley(ui, &says, medium(12.0), Color32::PLACEHOLDER, room));
+        let at = Rect::from_min_size(pos2(rect.left(), y - BUTTON / 2.0), vec2(words.as_ref().map_or(BUTTON, |g| g.size().x + 30.0), BUTTON));
+        let (r, t) = hit(ui, at, Id::unique("toolbar-other"), &format!("Show {says}"));
+        ui.painter().rect_filled(at, 7.0, fade(HOVER(), t));
+        let since = ui.input(|i| i.time) - moments::state(ui.ctx()).1;
+        world().mark(ui.painter(), pos2(at.left() + 14.0, y), Mark::State(mood, since as f32));
+        if let Some(g) = words {
+            ui.painter().galley_with_override_text_color(pos2(at.left() + 24.0, y - g.size().y / 2.0), g, mix(DIM(), TEXT(), t));
+        }
+        if r.on_hover_text(format!("{says}\nClick to show it")).clicked() {
+            actions.push(Action::ShowProgram);
+        }
     }
 
     /// What is shown, and the layouts, below the button for both.
     fn layouts(&self, ui: &Ui, button: &Response, views: &[(Cmd, &'static str, &'static str, bool)]) -> Option<Action> {
         // Panels first, then single views.
-        let mut rows: Vec<(Action, &str, String, bool)> = views.iter().map(|v| (Action::Run(v.0), v.2, keys_for(v.0), v.3)).collect();
+        let mut rows: Vec<(Action, &str, String, bool)> = views.iter().map(|v| (switch(v.0, v.3), v.2, keys_for(v.0), v.3)).collect();
         rows.rotate_left(1);
         let map = self.views.map;
         rows.push((Action::Shown(View::Map, !map), "File map", String::new(), map));

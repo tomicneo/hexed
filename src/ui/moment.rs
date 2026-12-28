@@ -229,7 +229,7 @@ fn walk_to(r: &Recording, n: usize, cmd: Cmd, row: Option<u64>, stops: &[u64]) -
 /// While a step of a recording is shown, the step keys walk in it. Called before anything else takes them.
 pub fn walk(app: &mut App, ctx: &Context, cmd: Cmd) -> bool {
     let When::Step(n) = app.debug.past.when else { return false };
-    if !matches!(cmd, Cmd::StepInto | Cmd::StepOver | Cmd::StepOut | Cmd::RunToCursor | Cmd::DebugRun) {
+    if app.elsewhere() || !matches!(cmd, Cmd::StepInto | Cmd::StepOver | Cmd::StepOut | Cmd::RunToCursor | Cmd::DebugRun) {
         return false;
     }
     let Some(r) = app.debug.told.recording.clone() else { return false };

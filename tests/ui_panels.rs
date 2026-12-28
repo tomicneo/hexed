@@ -617,7 +617,9 @@ fn notes_and_breakpoints_are_listed_before_a_start() {
     assert_eq!(all(&h), 4);
     h.get_by_label("Breakpoint Any exception");
     h.get_by_label("Breakpoint kernel32.dll!CreateFileW");
-    let first = doc(&mut h).image.as_ref().unwrap().locate(code.va + 0x40).unwrap();
+    // Which function this is changes with every build of this file. Where a line begins, it goes by that.
+    let line = doc(&mut h).waiting.iter().find(|b| b.condition == "rcx == 5").unwrap().line.clone();
+    let first = line.map_or_else(|| doc(&mut h).image.as_ref().unwrap().locate(code.va + 0x40).unwrap(), |l| hexed::ui::source::short(&l.path, l.line));
     press(&mut h, &format!("Breakpoint {first}"));
     assert_eq!(doc(&mut h).view.cursor, at(0x40));
     press(&mut h, "Condition…");

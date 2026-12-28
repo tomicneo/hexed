@@ -730,7 +730,8 @@ fn exact_id() -> Id {
 }
 
 /// Its controls in the title. Returns where they begin.
-pub(super) fn disassembly_tools(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings: &mut Settings, actions: &mut Vec<Action>) -> f32 {
+/// `written`: whether the pseudocode can be seen.
+pub(super) fn disassembly_tools(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings: &mut Settings, written: bool, actions: &mut Vec<Action>) -> f32 {
     let bytes_id = bytes_id();
     let mut show_bytes = ui.data(|d| d.get_temp(bytes_id)).unwrap_or(false);
     let mut tools = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
@@ -758,10 +759,13 @@ pub(super) fn disassembly_tools(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings
     if tools.available_width() > name + 96.0 && icon_toggle(&mut tools, ph::GRAPH, if settings.graph { "Show as a list  Space" } else { "Show as a graph  Space" }, 26.0, settings.graph).clicked() {
         actions.push(Action::Run(Cmd::Graph));
     }
-    if tools.available_width() > name + 126.0 && icon_button(&mut tools, ph::BRACKETS_CURLY, "Show pseudocode", 26.0).clicked() {
-        actions.push(Action::Run(Cmd::Pseudocode));
+    // It has to stay where it was clicked to be clicked again, though the pane may have become narrower by that.
+    if tools.available_width() > name + if written { 30.0 } else { 126.0 } && icon_toggle(&mut tools, ph::BRACKETS_CURLY, if written { "Hide pseudocode" } else { "Show pseudocode" }, 26.0, written).clicked() {
+        actions.push(if written { Action::Toggle(View::Pseudo) } else { Action::Run(Cmd::Pseudocode) });
     }
-    arch_chip(&mut tools, doc);
+    if !written || tools.available_width() > name + 60.0 {
+        arch_chip(&mut tools, doc);
+    }
     tools.min_rect().left()
 }
 
@@ -861,6 +865,11 @@ fn function(doc: &Doc, at: u64) -> Range<u64> {
         Some(start..end.unwrap_or(all.end))
     };
     doc.image.as_deref().and_then(within).unwrap_or(0..doc.len())
+}
+
+/// Bring the position of the listing into sight again, wherever that was scrolled to.
+pub(super) fn return_to(doc: &mut Doc) {
+    doc.disasm.scroll_to = in_listing(&doc.disasm.insns, doc.code());
 }
 
 /// Go to an instruction in the listing, which is loaded around it if it is not there.
@@ -1499,6 +1508,9 @@ impl<'a> Rows<'a> {
         if both.secondary_clicked() {
             *select = Some((i.offset, true));
         }
+        if both.middle_clicked() {
+            actions.push(Action::InTab(goes.unwrap_or(i.offset)));
+        }
         let menu = Menu { doc, look, i, target: goes, next: look.phase == Phase::Stopped && ip.is_none() && next, keep: row.remark.as_ref().and_then(|r| r.keep.as_ref()), code: *code };
         if let Some((l, p, found)) = &touched {
             let about = match found {
@@ -1807,6 +1819,7 @@ fn insn_menu(ui: &mut Ui, m: &Menu, actions: &mut Vec<Action>) {
     if let Some(off) = m.target {
         to.go.push(t.act(Cmd::Follow, "Follow target", Action::Goto(off)));
     }
+    to.go.push(t.act(Cmd::FollowInTab, if m.target.is_some() { "Open target in a new tab" } else { "Open in a new tab" }, Action::InTab(m.target.unwrap_or(i.offset))));
     let (refs, other) = t.references(doc, whom, i.va);
     to.go.push(refs);
     if m.code && doc.image.is_some() {
@@ -1823,7 +1836,8 @@ fn insn_menu(ui: &mut Ui, m: &Menu, actions: &mut Vec<Action>) {
     if !m.code {
         to.know.push(t.row(Cmd::InterpretAs));
     }
-    to.know.extend([t.row(Cmd::Bookmark), t.row(Cmd::Explain)]);
+    to.know.push(t.row(Cmd::Bookmark));
+    let explain = to.know.len();
     if let Some(k) = m.keep {
         to.know.push(menus::item(ph::CHECK, "Keep as note", Action::KeepNote(i.va, k.clone())));
     }
@@ -1841,8 +1855,13 @@ fn insn_menu(ui: &mut Ui, m: &Menu, actions: &mut Vec<Action>) {
         to.stop.push(t.row(if i.flow == Flow::Cond { Cmd::FlipBranch } else { Cmd::Skip }));
     }
 
+    // Where the menu would get too long for these two, their keys are still there.
+    if to.go.len() + to.know.len() + to.stop.len() < 11 {
+        to.know.insert(explain, t.row(Cmd::Explain));
+    } else {
+        to.more.push(t.row(Cmd::Explain));
+    }
     if m.look.moment.is_some() {
-        // Where the menu would get too long for it, its key is still there.
         let all = to.go.len() + to.know.len() + to.stop.len();
         if all < 11 { &mut to.know } else { &mut to.more }.push(t.row(Cmd::WhereFrom));
     }

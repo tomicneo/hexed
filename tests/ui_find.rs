@@ -421,3 +421,40 @@ fn the_menus_agree_and_fit() {
         }
     }
 }
+
+/// Without a program, a function of a library is where the file keeps its address, and one of the file is in it.
+#[test]
+fn a_library_before_the_name_narrows_what_is_found() {
+    let mut h = with(&["HeapAlloc_of_mine"]);
+    let (slot, own) = {
+        let i = doc(&h).image.as_ref().unwrap();
+        let slot = i.symbols.iter().find(|s| s.name == "HeapAlloc" && s.detail.eq_ignore_ascii_case("kernel32.dll")).unwrap();
+        (i.va_to_offset(slot.va).unwrap(), doc(&h).name.clone())
+    };
+    for text in ["kernel32.dll!HeapAlloc", "KERNEL32!heapalloc"] {
+        open(&mut h, text);
+        press(&mut h, Key::Enter);
+        settle(&mut h, 20);
+        assert_eq!(doc(&h).view.cursor, slot, "{text}: {:?}", h.state().messages());
+        h.state_mut().act(&egui::Context::default(), Action::Goto(0));
+    }
+    let to = at(&h, "HeapAlloc_of_mine");
+    open(&mut h, &format!("{own}!HeapAlloc_of"));
+    assert_eq!(chosen(&h), "HeapAlloc_of_mine");
+    press(&mut h, Key::Enter);
+    assert_eq!(doc(&h).view.cursor, to);
+
+    bring(&mut h, Panel::Symbols);
+    settle(&mut h, 20);
+    for (text, names) in [("kernel32.dll!heapall", &["HeapAlloc"][..]), ("kernel32!heapalloc", &["HeapAlloc"]), ("user32.dll!heapalloc", &[])] {
+        h.ctx.memory_mut(|m| m.request_focus(Id::unique("symbol-filter")));
+        h.step();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        typed(&mut h, text);
+        settle(&mut h, 10);
+        let s = &doc(&h).symbols;
+        let all: Vec<_> = s.shown.iter().map(|i| &*s.image.as_ref().unwrap().symbols[*i as usize].name).collect();
+        assert_eq!(all, names, "{text}");
+    }
+    shot(&mut h, "find-library");
+}

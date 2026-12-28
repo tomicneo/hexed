@@ -17,7 +17,7 @@ fn at_function(of: std::ops::Range<usize>) -> (H, Graph) {
     let text = d.image.as_ref().unwrap().sections.iter().find(|s| s.exec).unwrap().range();
     let g = (0..4000u64)
         .filter_map(|k| Graph::read(d.buffer.view(), d.image.as_ref(), d.mode(), text.start + (text.end - text.start) / 4000 * k).ok())
-        .find(|g| of.contains(&g.blocks.len()) && g.blocks[0].insns.len() > 4 && g.blocks[0].out.len() == 2 && g.blocks.iter().enumerate().any(|(n, b)| b.out.iter().any(|o| o.0 <= n && o.1 != Way::Case)))
+        .find(|g| of.contains(&g.blocks.len()) && (5..=12).contains(&g.blocks[0].insns.len()) && g.blocks[0].out.len() == 2 && g.blocks.iter().enumerate().any(|(n, b)| b.out.iter().any(|o| o.0 <= n && o.1 != Way::Case)))
         .expect("a function with a loop");
     h.state_mut().act(&egui::Context::default(), Action::Panes(Do::Apply(Preset::Code)));
     settle(&mut h, 40);
@@ -144,7 +144,7 @@ fn a_line_leads_to_an_instruction_at_either_end() {
     settle(&mut h, 60);
     let first = &g.blocks[g.first];
     let row = |h: &H, i: &hexed::re::disasm::Insn| h.query_all_by_label_contains(&format!("{:X} ", i.va)).map(|n| n.rect()).find(|r| r.width() > 60.0);
-    let below = row(&h, first.insns.last().unwrap()).unwrap();
+    let below = row(&h, first.insns.last().unwrap()).unwrap_or_else(|| panic!("the end of the first box, with {} instructions, is out of sight", first.insns.len()));
     let lower = first.out.iter().filter_map(|o| row(&h, &g.blocks[o.0].insns[0])).filter(|r| r.top() > below.bottom()).min_by(|a, b| a.top().total_cmp(&b.top())).expect("the next box");
     // Close to the lower box the upper one is farther, and the other way round.
     let (jump, begins) = (first.insns.last().unwrap().offset, |at: u64| g.blocks.iter().any(|b| b.insns[0].offset == at));

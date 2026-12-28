@@ -311,6 +311,35 @@ fn a_text_says_where_things_are() {
     }
 }
 
+/// A variable that is set in one register and lives in another is in that one once it was moved there, and before that
+/// nobody takes what is still in it for the variable. The text knows it by a third or one of these.
+#[test]
+fn a_variable_is_where_it_was_moved_to() {
+    let Some(f) = build("pseudo_ui", 64) else { return };
+    let book = Book::new(&f.path, false, &Project::default());
+    let (at, known) = (book.exports["kept_over"], book.known());
+    let p = book.pseudo("kept_over");
+    let mut code = vec![0; (known.end(at) - at) as usize];
+    let len = known.bytes(at, &mut code);
+    let insns: Vec<_> = iced_x86::Decoder::with_ip(64, &code[..len], at, 0).into_iter().take_while(|i| !i.is_invalid()).collect();
+    let after = insns.iter().position(|i| i.is_call_near()).unwrap() + 1;
+    let (moved, compared) = (&insns[after], insns.iter().rfind(|i| i.mnemonic() == iced_x86::Mnemonic::Cmp && i.op_kind(1) != iced_x86::OpKind::Register).unwrap());
+    assert!(moved.mnemonic() == iced_x86::Mnemonic::Mov && moved.op1_register() == iced_x86::Register::EAX && moved.op0_register() == compared.op0_register(), "{moved} {compared}");
+    let place = p.text.find(" != 3").unwrap_or_else(|| panic!("{}", p.text));
+    let Some(Means::Variable(var)) = p.marks.iter().find(|m| m.range.end as usize == place).map(|m| m.means.clone()) else { panic!("{}", p.text) };
+    let flow = Flow::new(&p, at, known.end(at), &known);
+    let is = |va: u64| flow.kept(&p, var, va);
+    // On return it is copied once more, and is in both.
+    let (lasts, result) = (Ok(Kept::Register(moved.op0_register())), Ok(Kept::Register(moved.op1_register())));
+    let copied = insns.iter().any(|i| i.ip() > moved.ip() && i.ip() < compared.ip() && i.mnemonic() == iced_x86::Mnemonic::Mov && i.op1_register() == moved.op0_register() && i.op0_register() == iced_x86::Register::EAX);
+    assert!(is(compared.ip()) == lasts || copied && is(compared.ip()) == result, "{:?}\n{}", is(compared.ip()), p.text);
+    // As long as the calls in the loop run, only one of them lasts.
+    let again = insns.iter().filter(|i| i.is_call_near()).nth(1).unwrap();
+    assert_eq!([again.ip(), again.next_ip()].map(is), [lasts; 2], "{}", p.text);
+    // What a call has just returned is not yet where the old value still is.
+    assert_eq!([insns[after - 1].ip(), moved.ip()].map(is), [lasts, result], "{}", p.text);
+}
+
 #[test]
 fn every_token_has_its_meaning() {
     for (bits, f) in fixtures() {
@@ -1019,4 +1048,25 @@ fn boxes_of_real_functions() {
         let (x, y) = (sum(&|d| d.2 as f64), sum(&|d| d.3 as f64));
         println!("{name}: {} functions, {} boxes, {a:.2} s without and {b:.2} s with them ({:+.1} %), {:.0} and {:.0} KB", done.len(), sum(&|d| d.4 as f64), (b / a - 1.0) * 100.0, x / 1024.0, y / 1024.0);
     }
+}
+/// The text says nothing of the instructions that a branch leads to where they only get a call ready. They are on the
+/// way all the same.
+#[test]
+fn a_variable_is_known_behind_code_that_the_text_leaves_out() {
+    let Some(f) = build("pseudo_ui", 64) else { return };
+    let book = Book::new(&f.path, false, &Project::default());
+    let (at, known) = (book.exports["kept_behind"], book.known());
+    let p = book.pseudo("kept_behind");
+    let mut code = vec![0; (known.end(at) - at) as usize];
+    let len = known.bytes(at, &mut code);
+    let insns: Vec<_> = iced_x86::Decoder::with_ip(64, &code[..len], at, 0).into_iter().take_while(|i| !i.is_invalid()).collect();
+    let compared = insns.iter().rfind(|i| i.mnemonic() == iced_x86::Mnemonic::Cmp && i.op_kind(1) != iced_x86::OpKind::Register && i.immediate(1) == 3 && i.ip() > insns[0].ip()).unwrap();
+    let place = p.text.find(" != 3").unwrap_or_else(|| panic!("{}", p.text));
+    let Some(Means::Variable(var)) = p.marks.iter().find(|m| m.range.end as usize == place).map(|m| m.means.clone()) else { panic!("{}", p.text) };
+    let all: Vec<_> = insns.iter().map(|i| format!("{:X} {i}", i.ip())).collect();
+    let there = Flow::new(&p, at, known.end(at), &known).kept(&p, var, compared.ip());
+    // What is returned may have been copied to another one just before, and is in both then.
+    let copy = insns.iter().rfind(|i| i.ip() < compared.ip() && i.mnemonic() == iced_x86::Mnemonic::Mov && i.op1_register() == compared.op0_register());
+    let right = [Some(compared.op0_register()), copy.map(|i| i.op0_register())];
+    assert!(right.iter().flatten().any(|r| there == Ok(Kept::Register(*r))), "{there:?} at {compared}\n{}\n{}", p.text, all.join("\n"));
 }

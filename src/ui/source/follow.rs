@@ -291,6 +291,11 @@ impl Shown {
         }
     }
 
+    /// Look for the position and the stop once more.
+    pub fn return_to(&mut self) {
+        (self.place, self.stop, self.goal) = (None, None, None);
+    }
+
     /// What was asked for holds until the position or the stop is another one than this.
     pub fn stands(&mut self, place: u64, stop: Option<Stop>) {
         (self.place, self.stop) = (Some(place), stop);

@@ -23,7 +23,7 @@ mod draw;
 pub mod keys;
 mod values;
 
-pub(super) use draw::{show, title, tools};
+pub(super) use draw::{function, show, title, tools};
 
 /// Texts of functions that were left, for the way back.
 const KEPT: usize = 24;
@@ -274,6 +274,11 @@ impl Shown {
     /// The same function as another pane shows, to begin with.
     pub fn like(other: &Shown) -> Self {
         Self { page: other.page.clone(), whole: other.whole.clone(), function: other.function, made: other.made, ..Default::default() }
+    }
+
+    /// Look for the position and the stop once more.
+    pub fn return_to(&mut self) {
+        (self.place, self.stop) = (None, None);
     }
 
     /// Whether to say that something takes its time.

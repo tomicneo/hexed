@@ -8,7 +8,7 @@ use super::{
     doc::{Action, Doc},
     learn,
     look::{Look, Phase},
-    moment as past, panes,
+    moment as past, panes, session,
     settings::Settings,
     unpack,
 };
@@ -406,6 +406,27 @@ impl Debugger {
     /// Whether the run bar belongs on screen.
     pub fn active(&self) -> bool {
         self.session.is_some() || self.state.stand_in.is_some()
+    }
+
+    /// Whether a document is another program than the one that the debugger has or looks at, so that running it means
+    /// starting it. Until it is known what belongs to that one nothing is.
+    pub fn elsewhere(&self, doc: &Doc) -> bool {
+        let Some(v) = self.view().filter(|v| !v.program.as_os_str().is_empty()) else { return false };
+        let head = doc.buffer.view().slice(0..1 << 12);
+        if doc.live.is_some() || self.memory_doc == Some(doc.id) || doc.image.is_none() && !head.starts_with(b"MZ") {
+            return false;
+        }
+        // What was taken out of the program's memory is no file yet, and only files can run.
+        if doc.buffer.path.as_ref().is_none_or(|p| session::same_path(p, &v.program)) {
+            return false;
+        }
+        match v.status {
+            // Whoever wanted to attach reads here why that did not work.
+            Status::Failed(_) => !self.state.attached(),
+            // A library may still be loaded, and breakpoints in it wait for that.
+            _ if v.alive() => !v.modules.is_empty() && !start::is_library(&head) && !Space::of(doc, None).is_some_and(|s| v.modules.iter().any(|m| s.is(m))),
+            _ => true,
+        }
     }
 
     /// Whether there is a program to show something of. One that could not start is none.

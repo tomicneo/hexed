@@ -738,6 +738,43 @@ fn the_program_goes_by_line() {
     assert!(w.shows("The program can only go on in the function it is in"));
 }
 
+/// Who reads the source and starts the program goes on reading there, also if programs ran before without it.
+#[test]
+fn the_source_stays_when_a_program_starts() {
+    let f = &*PLAIN;
+    let mut w = Window::new(f);
+    // Programs that ran before left an arrangement of their own, without the source.
+    w.act(Action::Panes(Do::Close));
+    let open = |w: &Window| w.h.state().panes.is_open(Shown::Source);
+    assert!(!open(&w));
+    w.launch(f);
+    // Once to end it, if it has not, and once to put the debugger away.
+    for _ in 0..2 {
+        if w.h.state().debug.shows() {
+            w.act(Action::Run(Cmd::DebugStop));
+            w.until("it has ended", |w| w.h.state().debug.view().is_none_or(|v| !v.alive()));
+            w.settle();
+        }
+    }
+    assert!(!w.h.state().debug.shows() && !open(&w));
+
+    w.act(Action::Reveal(Shown::Source));
+    w.settle();
+    let call = w.show_line("call");
+    w.click_line(call);
+    w.key(NONE, Key::F9);
+    assert_eq!(w.points().len(), 1);
+    w.launch(f);
+    w.shot("carried");
+    assert!(open(&w), "the source is gone");
+    assert_eq!(w.arrow(), call);
+    // One who closes it then does not get it back by the next step.
+    w.act(Action::Toggle(Shown::Source));
+    w.settle();
+    w.next(NONE, Key::F10);
+    assert!(!open(&w));
+}
+
 /// In the listing a variable leads to what it holds and to where it lies, also in rows the program is not
 /// at, and the code stays where it is.
 #[test]
@@ -1471,6 +1508,69 @@ fn the_menu_has_the_order_of_the_others() {
         let places: Vec<_> = ["Find references", "Rename", "Add note", "Add bookmark", "Explain", "Breakpoint", "Copy"].iter().filter_map(|o| all.iter().position(|a| a.starts_with(o))).collect();
         assert!(places.len() >= 3 && places.is_sorted() && all.len() <= 14, "{all:?}");
         assert!(w.h.get_by_label("Copy address").rect().bottom() <= size[1]);
+        w.key(NONE, Key::Escape);
+        w.key(NONE, Key::Escape);
+    }
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetModuleHandleA(name: *const std::ffi::c_char) -> *const std::ffi::c_void;
+    fn GetProcAddress(module: *const std::ffi::c_void, name: *const std::ffi::c_char) -> *const std::ffi::c_void;
+}
+
+/// `library!function` leads to where Windows says that the function is, from "Find anything" and from the filter of
+/// the names, whichever file is in front. Many a function of kernel32 is really one of another library.
+#[test]
+fn functions_are_found_by_the_name_of_their_library() {
+    let f = &*PLAIN;
+    let mut w = Window::new(f);
+    let call = w.show_line("call");
+    w.click_line(call);
+    w.key(NONE, Key::F9);
+    w.launch(f);
+    // The libraries of Windows are at one place in all programs.
+    let real = |library: &std::ffi::CStr, name: &std::ffi::CStr| unsafe { GetProcAddress(GetModuleHandleA(library.as_ptr()), name.as_ptr()) as u64 };
+    let (heap, write) = (real(c"kernel32.dll", c"HeapAlloc"), real(c"ntdll.dll", c"NtWriteFile"));
+    assert!(real(c"ntdll.dll", c"RtlAllocateHeap") == heap && write != 0);
+    let file = w.h.state().docs.iter().position(|d| d.live.is_none()).unwrap();
+    let at = |w: &Window| w.doc().live.as_ref().and_then(|_| w.doc().va(w.doc().view.cursor));
+    for (text, to) in [("kernel32.dll!HeapAlloc", heap), ("KERNEL32!heapalloc", heap), ("ntdll.dll!NtWriteFile", write)] {
+        for palette in [true, false] {
+            for from_file in [true, false] {
+                w.act(Action::GotoAddress(w.view().ip().unwrap()));
+                if from_file {
+                    w.act(Action::Activate(file));
+                }
+                w.settle();
+                assert_ne!(at(&w), Some(to));
+                if palette {
+                    w.act(Action::Run(Cmd::Palette));
+                } else {
+                    window::bring(&mut w.h, Panel::Symbols);
+                    w.settle();
+                    w.h.ctx.memory_mut(|m| m.request_focus(eframe::egui::Id::unique("symbol-filter")));
+                }
+                w.settle();
+                w.h.key_press_modifiers(CTRL, Key::A);
+                w.h.event(Event::Text(text.into()));
+                w.settle();
+                if text.contains("HeapAlloc") {
+                    w.shot(&format!("library-{}-{}", if palette { "find" } else { "symbols" }, if from_file { "file" } else { "memory" }));
+                }
+                w.key(NONE, Key::Enter);
+                assert_eq!(at(&w), Some(to), "{text}, palette {palette}, from the file {from_file}: {:?}", w.h.state().messages());
+            }
+        }
+    }
+    // What is not there is said.
+    for (text, why) in [("never.dll!Anything", "never.dll is not loaded"), ("kernel32.dll!NoSuchThing", "kernel32.dll has no function called NoSuchThing")] {
+        w.act(Action::Run(Cmd::Palette));
+        w.settle();
+        w.h.event(Event::Text(text.into()));
+        w.settle();
+        w.shot(if text.starts_with('n') { "library-missing" } else { "library-without" });
+        assert!(w.h.query_all_by_label_contains(why).next().is_some(), "{text}");
         w.key(NONE, Key::Escape);
         w.key(NONE, Key::Escape);
     }

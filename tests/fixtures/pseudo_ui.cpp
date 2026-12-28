@@ -70,11 +70,36 @@ API int by_table(int which, int n) {
     return out + 1;
 }
 
+// What a call returns stays in a register that the calls after it keep.
+API int kept_over(int n) {
+    int good = 0;
+    if (n > 3) good = half(n, 1);
+    for (int i = 0; i < 3; i++) mix(i, i < good ? 2 : 3);
+    if (good != 3) sink = good;
+    return good;
+}
+
+// The same behind a branch that begins with nothing but what the next call is given.
+API int kept_behind(int n) {
+    int good = 0;
+    if (n > 64) {
+        mix(1, 1);
+    } else {
+        good = half(9, 1);
+        for (int i = 0; i < 3; i++) mix(i, i < good ? 2 : 3);
+        if (good != 3) sink = good;
+    }
+    mix(2, 2);
+    return good;
+}
+
 int main() {
     Player* hidden = (Player*)find_export(GetModuleHandleW(0), "player");
     int all = hidden ? total_of(hidden, 5) : 0;
     all += mix(all, 6);
     all += run_written(all & 0xFF, 2);
     all += by_table(2, all);
+    all += kept_over(12);
+    all += kept_behind(12);
     return all & 0x7F;
 }

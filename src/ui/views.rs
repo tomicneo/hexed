@@ -59,6 +59,10 @@ pub struct Views {
     asker: Option<(Pane, u64)>,
     /// The file that is lent stays the active one.
     keep: bool,
+    /// The pane for which something is carried out just now.
+    pub(super) asking: Option<Pane>,
+    /// Whether the pseudocode can be seen. While the panes are drawn they cannot be asked.
+    written: bool,
     /// Which views of each kind a toggle put away, the front one first.
     away: [Vec<View>; 4],
     /// Where each listing is, for its title.
@@ -349,6 +353,21 @@ impl App {
         self.views.keep = true;
     }
 
+    /// Open a position of the active file in a pane of its own, as the tab after the one that asks: code as that one
+    /// shows it, and anything else as bytes.
+    pub(super) fn open_tab(&mut self, at: u64) {
+        let from = self.views.asking.clone().or_else(|| self.panes.focused().cloned()).unwrap_or_else(|| follower(View::Bytes));
+        let Some(d) = self.doc() else { return };
+        let view = match from.view {
+            View::Bytes => View::Bytes,
+            _ if d.image.is_none() || !d.runs(at) => View::Bytes,
+            v @ (View::Pseudo | View::Source) => v,
+            _ => View::Disassembly,
+        };
+        let hold = Hold::Place(doc_ref(d), d.live.as_ref().and_then(|l| l.layout.address(at)).unwrap_or(at));
+        self.arrange(move |p, _| p.open_tab(from.id, view, hold));
+    }
+
     /// Bring what the pins say about files up to date, and forget the places of panes that are gone.
     pub(super) fn tend_panes(&mut self, ctx: &Context) {
         classes::tend(self, ctx);
@@ -473,17 +492,25 @@ impl App {
         ctx.request_repaint();
     }
 
-    fn one(&mut self, ctx: &Context, Asked { pane, doc, clicked, action }: Asked) {
+    fn one(&mut self, ctx: &Context, asked: Asked) {
+        self.views.asking = Some(asked.pane.clone());
+        self.one_of(ctx, asked);
+        self.views.asking = None;
+    }
+
+    fn one_of(&mut self, ctx: &Context, Asked { pane, doc, clicked, action }: Asked) {
         // The bytes that follow go there, unless the pane has a cursor of its own that was meant.
         let follow = jump(&action) && !(has_own(&pane) && (!clicked || pane.view == View::Bytes));
         if whole(&action) || self.at(doc).is_none() {
             self.act(ctx, action);
         } else if follow {
+            // Whoever asks in the code where the program stands is shown that there.
+            let reads = matches!(action, Action::Run(Cmd::ShowNext)) && matches!(pane.view, View::Disassembly | View::Source | View::Pseudo);
             self.active = self.at(doc).unwrap_or(self.active);
             self.act(ctx, action);
             // As the caret is where the eye goes next, so are the keys, unless the same click opened a field.
             let field = ctx.memory(|m| m.focused()).is_some_and(|f| !self.is_grid(f));
-            let stays = pane.view == View::Disassembly && self.docs[self.active].rows.keyed == Some(panes::salted(&pane, dock::listing_id));
+            let stays = reads || pane.view == View::Disassembly && self.docs[self.active].rows.keyed == Some(panes::salted(&pane, dock::listing_id));
             if pane.view != View::Bytes && !field && !stays {
                 self.arrange(|p, _| p.rest());
             }
@@ -724,6 +751,7 @@ impl App {
     /// Everything between the rail and the status line.
     pub(super) fn body(&mut self, ui: &mut Ui, rect: Rect) {
         self.views.drawn.clear();
+        self.views.written = self.panes.is_open(View::Pseudo);
         self.panes.interface = self.settings.interface;
         let mut area = rect;
         if self.docs.is_empty() {
@@ -775,6 +803,9 @@ impl Host for App {
         let doc = self.file_of(p).and_then(|id| Some(&self.docs[self.at(id)?]));
         // What it is pinned to tells it from the others.
         let short = match (&p.hold, doc) {
+            // One can go on from there, and then it is about another function. Where no code is, the address says more.
+            (Hold::Place(..), Some(_)) if p.view == View::Pseudo && let Some(name) = source::function(self, p) => name,
+            (Hold::Place(..), Some(_)) if p.view == View::Disassembly && let Some(note) = self.views.notes.get(&p.id).filter(|n| !n.is_empty() && !n.ends_with("(not code)") && *n != "outside any section") => note.clone(),
             (Hold::Place(_, at), Some(d)) => {
                 let va = if d.live.is_some() { Some(*at) } else { d.va(*at) };
                 va.and_then(|va| d.image.as_ref()?.locate(va)).unwrap_or_else(|| format!("{:X}", va.unwrap_or(*at)))
@@ -800,7 +831,7 @@ impl Host for App {
         };
         let count = p.view.tab().map_or(0, |t| debug::count(&self.debug, t));
         let detail = match p.view {
-            View::Source | View::Pseudo => Some(source::title(self, p)),
+            View::Source | View::Pseudo => Some(source::title(self, p)).map(|t| t.strip_prefix(&format!("{short} · ")).map(String::from).unwrap_or(t)),
             // Where that is, as the place itself may have no name of its own.
             _ if p.hold == Hold::Leads => doc.and_then(trail::end),
             _ => None,
@@ -868,7 +899,7 @@ impl Host for App {
         let mut asked = vec![];
         let tools = |app: &mut App| match (p.view, &mut app.docs[app.active]) {
             (View::Inspector, d) => dock::inspector_tools(ui, rect, d),
-            (View::Disassembly, d) => dock::disassembly_tools(ui, rect, d, &mut app.settings, &mut asked),
+            (View::Disassembly, d) => dock::disassembly_tools(ui, rect, d, &mut app.settings, app.views.written, &mut asked),
             _ => source::tools(app, ui, rect, p),
         };
         let left = self.file_of(p).and_then(|id| self.lend(p, id, tools));

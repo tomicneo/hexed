@@ -135,7 +135,7 @@ pub fn act(app: &mut App, ctx: &Context, action: Action) {
         Probe::Learn if app.debug.learn.on => {}
         Probe::Learn => app.run(ctx, Cmd::Learn),
         // Started first, it is offered again where the program begins.
-        Probe::RunToNew if !app.debug.debugged() => app.run(ctx, Cmd::DebugRun),
+        Probe::RunToNew if !app.debug.debugged() || app.elsewhere() => app.run(ctx, Cmd::DebugRun),
         Probe::RunToNew => app.run(ctx, Cmd::RunToNew),
         Probe::CompareModule => app.run(ctx, Cmd::CompareModule),
         Probe::Input(r) => app.act(ctx, Action::Input(r)),

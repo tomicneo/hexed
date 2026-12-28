@@ -667,6 +667,178 @@ fn the_arrow_is_dragged() {
     assert!(w.view().stopped() && w.view().stop >= stop);
 }
 
+impl Window {
+    /// All panes with their titles that show code, the front one of each group marked.
+    fn code(&self) -> Vec<(u64, Shown, bool, String)> {
+        let l = self.h.state().panes.layout();
+        let of = |g: &hexed::ui::panes::tree::Group| {
+            let front = g.front(|_| true).map(|p| p.id);
+            g.here().filter(|p| matches!(p.view, Shown::Pseudo | Shown::Disassembly)).map(|p| (p.id, p.view, front == Some(p.id), hexed::ui::panes::Host::title(self.h.state(), p).short)).collect::<Vec<_>>()
+        };
+        l.groups().flat_map(|(_, g)| of(g)).collect()
+    }
+    fn focused(&self) -> u64 {
+        self.h.state().panes.focused().unwrap().id
+    }
+    /// The start of a function that is not exported.
+    fn go_named(&mut self, name: &str) {
+        let i = self.doc().image.clone().unwrap();
+        let va = i.symbols.iter().find(|s| s.name == name).unwrap().va;
+        self.act(Action::Goto(i.va_to_offset(va).unwrap()));
+        self.settle();
+    }
+}
+
+/// A function opens in a tab of its own, in which one goes on and back, and the one before stays as it was.
+#[test]
+fn functions_open_in_tabs_of_their_own() {
+    let mut w = Window::at(&FIXTURE, "find_export");
+    w.go_named("main");
+    let first = w.code();
+    let here = w.doc().code();
+    let p = w.word("total_of(", "total_of");
+    w.click(p, NONE);
+    let caret = w.doc().code();
+    w.key(Modifiers::SHIFT, Key::Enter);
+    w.shot("tab");
+    let (now, new) = (w.code(), w.focused());
+    assert_eq!(now.len(), first.len() + 1, "{now:?}");
+    let it = now.iter().find(|p| p.0 == new).unwrap();
+    assert!(it.1 == Shown::Pseudo && it.2 && it.3.starts_with("total_of"), "{now:?}");
+    assert!(w.text().contains("scores"), "{}", w.text());
+    let l = w.h.state().panes.layout();
+    assert_eq!(l.find(new).unwrap().1.id, l.find(Shown::Pseudo.id()).unwrap().1.id, "beside the one that it came from");
+    // The other one and the position are where they were.
+    assert!(w.title().starts_with("main") && w.doc().code() == caret, "{} {here:X}", w.title());
+
+    // Another with the middle button, from the first.
+    w.act(Action::Reveal(Shown::Pseudo));
+    w.settle();
+    let p = w.word("mix(", "mix");
+    w.h.hover_at(p);
+    w.h.step();
+    for pressed in [true, false] {
+        w.h.event(Event::PointerButton { pos: p, button: PointerButton::Middle, pressed, modifiers: NONE });
+        w.h.step();
+    }
+    w.settle();
+    let third = w.focused();
+    assert!(third != new && w.code().iter().any(|p| p.0 == third && p.3.starts_with("mix")), "{:?}", w.code());
+    assert_eq!(w.code().len(), first.len() + 2);
+
+    // Where nothing leads anywhere, the function itself: and there one goes on without touching the first.
+    w.act(Action::Reveal(Shown::Pseudo));
+    w.settle();
+    let p = w.word("return ", "return");
+    w.click(p, NONE);
+    w.key(Modifiers::SHIFT, Key::Enter);
+    let fourth = w.focused();
+    let name = |w: &Window| w.code().into_iter().find(|p| p.0 == fourth).unwrap().3;
+    assert!(name(&w).starts_with("main"), "{:?}", w.code());
+    let p = w.word("run_written(", "run_written");
+    w.click(p, CTRL);
+    assert!(name(&w).starts_with("run_written") && w.title().starts_with("main"), "{:?}", w.code());
+    w.shot("tabs");
+    w.key(Modifiers::ALT, Key::ArrowLeft);
+    assert!(name(&w).starts_with("main"), "{:?}", w.code());
+}
+
+/// The same for the listing, and what is no code opens as bytes.
+#[test]
+fn places_of_the_listing_open_in_tabs() {
+    let mut w = Window::new(&FIXTURE);
+    w.go_named("main");
+    w.act(Action::Reveal(Shown::Disassembly));
+    w.settle();
+    let d = w.doc();
+    let to = d.image.as_ref().unwrap().va_to_offset(d.image.as_ref().unwrap().base + FIXTURE.exports["mix"]).unwrap();
+    let call = d.disasm.insns.iter().find(|i| i.target.and_then(|t| d.image.as_ref()?.va_to_offset(t)) == Some(to)).expect("no call of mix").offset;
+    w.act(Action::Goto(call));
+    w.act(Action::Reveal(Shown::Disassembly));
+    w.settle();
+    w.key(Modifiers::SHIFT, Key::Enter);
+    w.shot("tab-listing");
+    let (new, code) = (w.focused(), w.code());
+    assert!(code.iter().any(|p| p.0 == new && p.1 == Shown::Disassembly && p.2 && p.3.starts_with("mix")), "{code:?}");
+    assert_eq!(w.doc().code(), call, "the first one stays");
+
+    let data = w.doc().image.as_ref().unwrap().base + FIXTURE.exports["player"];
+    let at = w.doc().image.as_ref().unwrap().va_to_offset(data).unwrap();
+    w.act(Action::InTab(at));
+    w.settle();
+    let p = w.h.state().panes.focused().unwrap().clone();
+    assert!(p.view == Shown::Bytes && p.id != Shown::Bytes.id(), "{p:?}");
+}
+
+/// Wherever one has gone or scrolled, one button leads back to where the program stands.
+#[test]
+fn one_gets_back_to_where_the_program_stands() {
+    let mut w = Window::at(&FIXTURE, "mix");
+    let p = w.word("iVar2 = iVar2 + 1", "iVar2 + 1");
+    w.click(p, NONE);
+    w.key(NONE, Key::F9);
+    w.launch(&FIXTURE);
+    w.act(Action::Run(Cmd::Pseudocode));
+    w.settle();
+    let ip = w.view().ip().unwrap();
+    let stands = |w: &Window| w.doc().va(w.doc().code()) == Some(ip) && w.lines().iter().any(|l| l.2.contains("; next"));
+    assert!(stands(&w), "{}", w.text());
+    let button = |w: &Window| w.h.get_by_label_contains("Go to the current instruction").rect().center();
+
+    // From another function.
+    w.go(&FIXTURE, "find_export");
+    assert!(!stands(&w));
+    assert!(!w.text().contains("; ") && !w.painted().contains("rounds = "), "values of another function\n{}", w.text());
+    w.shot("astray");
+    let at = button(&w);
+    w.click(at, NONE);
+    assert!(stands(&w), "{}", w.text());
+
+    // By the key too, and where only the text was scrolled.
+    w.h.set_size(vec2(1700.0, 380.0));
+    w.settle();
+    w.shot("low");
+    let at = button(&w);
+    w.click(at, NONE);
+    assert!(stands(&w), "{}", w.text());
+    let within = w.line("; next").1.center();
+    w.h.hover_at(within);
+    for way in [1.0, -1.0] {
+        for _ in 0..12 {
+            w.h.event(Event::MouseWheel { unit: eframe::egui::MouseWheelUnit::Line, delta: vec2(0.0, 5.0 * way), modifiers: NONE, phase: eframe::egui::TouchPhase::Move, source: eframe::egui::MouseWheelSource::Wheel });
+            w.h.step();
+        }
+        w.h.run_steps(30);
+        if !stands(&w) {
+            break;
+        }
+    }
+    assert!(!stands(&w) && w.doc().va(w.doc().code()) == Some(ip), "it was not scrolled away\n{}", w.text());
+    w.key(Modifiers::ALT, Key::Home);
+    assert!(stands(&w), "{}", w.text());
+}
+
+/// What a call returned is moved to a register that lasts, and is known there from then on, but not before.
+#[test]
+fn results_that_are_kept_over_calls_are_shown() {
+    let mut w = Window::at(&BARE, "kept_over");
+    let text = w.text();
+    let line = text.lines().find(|l| l.contains("!= 3")).unwrap_or_else(|| panic!("{text}")).to_string();
+    let name = line.split(" != 3").next().unwrap().rsplit(['(', ' ']).next().unwrap().to_string();
+    let p = w.line("!= 3").1;
+    w.click(pos2(p.left() + 9.0, p.center().y), NONE);
+    w.launch(&BARE);
+    assert!(matches!(w.view().status, Status::Stopped(Reason::Breakpoint(_))), "{:?}", w.view().status);
+    w.act(Action::Run(Cmd::Pseudocode));
+    w.settle();
+    w.shot("kept-over");
+    assert!(w.arrow().1.contains("!= 3") && w.arrow().1.contains(&format!("{name} = 5")), "{}", w.text());
+    let p = w.word("!= 3", &name);
+    w.hover(p);
+    w.shot("kept-over-card");
+    assert!(!w.painted().contains("may hold something else"), "{}", w.painted());
+}
+
 /// What stands in the menu that is open, from top to bottom.
 fn entries(h: &H) -> Vec<String> {
     let one = h.get_by_label("Breakpoint").rect();

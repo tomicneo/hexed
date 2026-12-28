@@ -6,7 +6,7 @@ use crate::{
     dbg::{Place, Then, Trigger},
     re::{
         evidence,
-        image::{Image, Symbol, SymbolKind},
+        image::{Image, Symbol, SymbolKind, qualified},
         know,
         sym::{DebugState, Source},
     },
@@ -18,6 +18,7 @@ use crate::{
         doc::{Action, Doc},
         learn,
         look::{Look, Phase},
+        palette, session,
         settings::Settings,
         panes::{self, View},
         theme::{self, *},
@@ -52,6 +53,14 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, _settings: &mut Settings, a
         return;
     }
 
+    let function = function(ui, doc, look);
+    if let Some(Ok(f)) = &function
+        && ui.memory(|m| m.has_focus(panes::id("symbol-filter")))
+        && ui.data(|d| d.get_temp::<usize>(picked_id("symbol-filter"))).is_none()
+        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+    {
+        actions.push(palette::lead(doc, look, f.va));
+    }
     let picked = keyboard(ui, "symbol-filter", doc.symbols.shown.len());
     let known = known(ui, doc, look);
     let s = &mut doc.symbols;
@@ -60,12 +69,18 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, _settings: &mut Settings, a
     segmented(ui, "kind", &[(0usize, "All"), (1, "Imports"), (2, "Exports"), (3, "Local")], &mut s.kind);
     let ran = ran_filter(ui, look, &known);
     refresh(ui, doc, &img, ran, &known);
+    if let Some(Ok(f)) = &function {
+        exact(ui, doc, look, f, actions);
+    }
     count(ui, doc);
 
     // Drawn from the image the list was made for, so a newer one never mislabels a row.
     let Some(img) = doc.symbols.image.clone() else { return };
     let s = &doc.symbols;
     if s.shown.is_empty() {
+        if matches!(function, Some(Ok(_))) {
+            return;
+        }
         let what = ["symbols", "imports", "exports", "local symbols"][s.kind];
         if s.job.is_none() {
             if ran != Ran::Any && s.filter.trim().is_empty() {
@@ -78,7 +93,8 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, _settings: &mut Settings, a
             } else if s.filter.trim().is_empty() {
                 empty(ui, ph::FUNCTION, &format!("No {what}"), "");
             } else {
-                empty(ui, ph::FUNNEL_SIMPLE, "Nothing matches", &format!("No {what} contain “{}”.", s.filter.trim()));
+                let why = function.and_then(Result::err).map(|e| e + ".");
+                empty(ui, ph::FUNNEL_SIMPLE, "Nothing matches", &why.unwrap_or_else(|| format!("No {what} contain “{}”.", s.filter.trim())));
             }
         }
         return;
@@ -182,16 +198,52 @@ fn steps(ui: &mut Ui, download: bool, choose: &str, actions: &mut Vec<Action>) {
 // ------------------------------------------------------------------ The list
 
 /// Which names pass the filter: by address, those that only repeat their address last.
-fn select(img: &Image, filter: &str, kind: Option<SymbolKind>, source: Option<Source>, only: Option<&[u64]>, token: &jobs::Token) -> Vec<u32> {
+/// What `library!function` in the filter leads to while a program runs. The list has only names of this file, or those
+/// that lie where they are called so.
+fn function(ui: &Ui, doc: &Doc, look: &Look) -> Option<Result<session::Function, String>> {
+    let text = &doc.symbols.filter;
+    qualified(text)?;
+    // Names are looked up among all there are, which is too much for every frame.
+    let of = (text.clone(), doc.id, doc.revision, look.now.map(|v| (v.pid, v.stop, v.modules.len())), look.moment.is_some());
+    let id = Id::unique("symbol-function");
+    type Of = (String, u64, u64, Option<(u32, u64, usize)>, bool);
+    let kept: Option<(Of, Option<Result<session::Function, String>>)> = ui.data(|d| d.get_temp(id));
+    if let Some((k, f)) = kept && k == of {
+        return f;
+    }
+    // Without a program it is in the list, if anywhere.
+    let f = session::function(doc, look, text).filter(|f| f.is_err() || !look.on(doc).modules.is_empty());
+    ui.data_mut(|d| d.insert_temp(id, (of, f.clone())));
+    f
+}
+
+/// The row for it, above all others.
+fn exact(ui: &mut Ui, doc: &Doc, look: &Look, f: &session::Function, actions: &mut Vec<Action>) {
+    let text = doc.symbols.filter.trim();
+    ui.add_space(6.0);
+    let (rect, resp) = named_row(ui, ROW, false, &format!("Go to {text}"));
+    let (l, r) = (rect.left() + PAD, rect.right() - PAD);
+    text_at(ui, pos2(l, rect.top() + 12.0), text, mono(12.0), TEXT(), r - l);
+    let b = rect.top() + 27.0;
+    ui.painter().text(pos2(l, b), Align2::LEFT_CENTER, ph::ARROW_BEND_DOWN_RIGHT, icon(10.5), LINK());
+    let about = f.really.as_ref().map_or("in the running program".into(), |to| format!("leads to {to}"));
+    text_at(ui, pos2(l + 15.0, b), &about, theme::ui(11.0), DIM(), r - l - 15.0);
+    if resp.clicked() {
+        actions.push(palette::lead(doc, look, f.va));
+    }
+}
+
+fn select(img: &Image, own: &str, filter: &str, kind: Option<SymbolKind>, source: Option<Source>, only: Option<&[u64]>, token: &jobs::Token) -> Vec<u32> {
     let q = filter.trim().to_ascii_lowercase();
     // Something that reads as an address also finds what is at that address.
     let va = (q.len() >= 4).then(|| u64::from_str_radix(q.trim_start_matches("0x"), 16).ok()).flatten();
+    let part = qualified(&q);
     let hit = |i: &u32| {
         let y = &img.symbols[*i as usize];
         kind.is_none_or(|k| k == y.kind)
             && source.is_none_or(|s| s == y.source)
             && only.is_none_or(|o| o.binary_search(&y.va).is_ok())
-            && (q.is_empty() || contains(&y.name, &q) || contains(&y.detail, &q) || y.raw.as_ref().is_some_and(|r| contains(r, &q)) || (va == Some(y.va) && y.va != 0))
+            && (q.is_empty() || contains(&y.name, &q) || contains(&y.detail, &q) || y.raw.as_ref().is_some_and(|r| contains(r, &q)) || part.is_some_and(|(library, name)| contains(&y.name, name) && img.within(y, own, library)) || (va == Some(y.va) && y.va != 0))
             && !token.cancelled()
     };
     let (mut named, rest): (Vec<u32>, Vec<u32>) = (0..img.symbols.len() as u32).into_par_iter().filter(hit).partition(|&i| {
@@ -238,12 +290,12 @@ fn refresh(ui: &Ui, doc: &mut Doc, img: &Arc<Image>, ran: Ran, known: &Arc<Known
     if s.shown_for.as_ref() != Some(&key) {
         s.shown_for = Some(key);
         let kind = [None, Some(SymbolKind::Import), Some(SymbolKind::Export), Some(SymbolKind::Symbol)][s.kind];
-        let (img, q, source, known) = (img.clone(), s.filter.clone(), s.source, known.clone());
+        let (img, own, q, source, known) = (img.clone(), doc.name.clone(), s.filter.clone(), s.source, known.clone());
         let work = move |t: &jobs::Token| {
             let n = tally(&img);
             let only = known.only(ran);
             let img = only.map_or(img.clone(), |o| with_nameless(&img, o));
-            let v = select(&img, &q, kind, source, only, t);
+            let v = select(&img, &own, &q, kind, source, only, t);
             (img, v, n)
         };
         if doc.image.as_ref().is_some_and(|i| i.symbols.len() < AT_ONCE) {
@@ -641,6 +693,11 @@ pub(super) fn symbol(ui: &mut Ui, doc: &mut Doc, look: &Look, img: &Image, y: &S
     }
     menu(&resp, |ui| {
         ui.set_width(230.0);
+        if let Some(o) = img.va_to_offset(y.va).filter(|_| y.va != 0)
+            && menu_item(ui, ph::TABS, "Open in a new tab", "")
+        {
+            actions.push(Action::InTab(o));
+        }
         ui.add_enabled_ui(y.va != 0, |ui| {
             if menu_item(ui, ph::GIT_BRANCH, "Find references", &commands::menu_keys(Cmd::Xrefs)) {
                 actions.push(Action::FindRefs(y.va));

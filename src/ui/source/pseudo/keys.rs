@@ -112,6 +112,18 @@ pub fn does(app: &mut App, ctx: &Context, s: &mut Shown, cmd: Cmd) -> bool {
             (s.eye.anchor, s.eye.caret) = (Some((all.start, 0)), (all.end - 1, page.text.line(all.end - 1).len() as u32));
         }
         Cmd::Follow | Cmd::Definition => follow(app, ctx, s, &page, at_caret.as_ref(), cmd == Cmd::Definition),
+        Cmd::FollowInTab => {
+            // Without anything to follow the statement itself stays open there.
+            let own = || at_caret.as_ref().and_then(|m| m.at).or_else(|| entry(&page, line)).unwrap_or(page.function);
+            let to = app.doc().and_then(|d| {
+                let va = at_caret.as_ref().and_then(|m| leads(d, &page, line, m)).unwrap_or_else(own);
+                d.image.as_ref()?.va_to_offset(va)
+            });
+            match to {
+                Some(at) => app.act(ctx, Action::InTab(at)),
+                None => app.say(ctx, OUTSIDE, true),
+            }
+        }
         Cmd::Rename => rename(app, ctx, s, &page, at_caret.as_ref()),
         Cmd::InterpretAs => return retype(app, ctx, s, &page, at_caret.as_ref()),
         Cmd::Xrefs => match at_caret.as_ref().map(|m| (&m.means, m)) {
@@ -211,6 +223,18 @@ fn toggle(app: &mut App, ctx: &Context, page: &Page, line: u32) {
 
 // ---------------------------------------------------------------- Following
 
+const OUTSIDE: &str = "This lies outside of what is open here";
+
+/// The address that a part of the text leads to.
+pub(super) fn leads(doc: &Doc, page: &Page, line: u32, m: &Mark) -> Option<u64> {
+    match m.means {
+        Means::Function(va) | Means::Global(va) | Means::Label(va) => Some(va),
+        Means::Constant(n) if doc.image.as_ref().is_some_and(|i| i.va_to_offset(n).is_some()) => Some(n),
+        Means::Type(_) => None,
+        _ => went(doc, page, line, Some(m.at?)),
+    }
+}
+
 /// Go to what the part at the caret means.
 fn follow(app: &mut App, ctx: &Context, s: &mut Shown, page: &Page, m: Option<&Mark>, definition: bool) {
     let Some(d) = app.doc() else { return };
@@ -231,7 +255,7 @@ fn follow(app: &mut App, ctx: &Context, s: &mut Shown, page: &Page, m: Option<&M
     match (to, ty) {
         (Some(va), _) if !definition || went.is_none() => match d.image.as_ref().and_then(|i| i.va_to_offset(va)) {
             Some(at) => app.act(ctx, Action::Goto(at)),
-            None => app.say(ctx, "This lies outside of what is open here", true),
+            None => app.say(ctx, OUTSIDE, true),
         },
         (_, Some(ty)) => app.act(ctx, Action::Definition(Of::Type(ty))),
         _ => {

@@ -9,6 +9,7 @@ use super::{
     debug::{self, Origin, Space},
     dialogs::Dialog,
     doc::{Action, Doc, Point, Wait},
+    dock,
     learn, live,
     look::Look,
     palette::Prompt,
@@ -17,13 +18,13 @@ use super::{
 };
 use crate::{
     core::ask::{Ask, Func, Mistake, Named, Scope, Template, Value},
-    dbg::{Access, Breakpoint, Command, Entry, Launch, Lowered, Module, Place, Session, Status, Then, Trigger, View, What, moment::When},
+    dbg::{Access, Breakpoint, Command, Entry, Launch, Lowered, Module, Place, Session, Status, Then, Trigger, View, What, exports::{self, Exports}, moment::When},
     re::{
         call::{self, Conv},
         disasm::Flow,
         eval::{self, Goes, Naming},
         evidence::{self, Evidence},
-        image::{Arch, Image, SymbolKind},
+        image::{Arch, Image, SymbolKind, is_library, qualified},
         know::Project,
         links,
         sym::Options,
@@ -31,7 +32,7 @@ use crate::{
     },
 };
 use eframe::egui::Context;
-use std::{borrow::Cow, cell::Cell, collections::{BTreeMap, HashMap}, ops::Range, path::{Path, PathBuf}, sync::Arc};
+use std::{borrow::Cow, cell::{Cell, RefCell}, collections::{BTreeMap, HashMap}, ops::Range, path::{Path, PathBuf}, rc::Rc, sync::Arc};
 
 /// What the app remembers about the program being debugged.
 #[derive(Default)]
@@ -39,7 +40,7 @@ pub struct Program {
     /// Whether its memory was shown already. A closed tab comes back only when asked for.
     shown: bool,
     /// Stop, thread and instruction that were followed last.
-    seen: Option<(u64, u32, u64)>,
+    pub(super) seen: Option<(u64, u32, u64)>,
     /// The debugger has just come to a program that was looked at, which nobody wants to be taken away from.
     joined: bool,
     /// Document to return to when the program ends.
@@ -822,15 +823,18 @@ fn named(n: &str, ev: &Evidence, own: &str, kept: &[String], var: &dyn Fn(&str) 
         return Some(Named::Field { offset, size });
     }
     let image = ev.image;
-    // A module goes by its name with or without the ending.
-    let same = |m: &str, n: &str| m.eq_ignore_ascii_case(n) || m.rsplit_once('.').is_some_and(|m| m.0.eq_ignore_ascii_case(n));
-    let module = |n: &str| ev.modules.iter().find(|m| same(&m.name, n)).map(|m| (m.name.clone(), m.base, m.size));
+    let module = |n: &str| ev.modules.iter().find(|m| is_library(&m.name, n)).map(|m| (m.name.clone(), m.base, m.size));
     // Before it runs, only the file itself is known.
-    let file = |n: &str| image.filter(|_| ev.modules.is_empty() && same(own, n)).map(|i| (own.to_string(), i.base, u64::MAX - i.base));
+    let file = |n: &str| image.filter(|_| ev.modules.is_empty() && is_library(own, n)).map(|i| (own.to_string(), i.base, u64::MAX - i.base));
     let (within, symbol) = match n.split_once('!') {
         Some((m, s)) => (Some(module(m).or_else(|| file(m))?), s),
         None => (None, n),
     };
+    // What the library itself says comes first. Many a function of kernel32 is really one of another library, and
+    // the slot by which kernel32 finds that one has the name as well.
+    if let Some((va, m)) = exported(n, ev).and_then(|va| Some((va, ev.modules.iter().find(|m| va.checked_sub(m.base).is_some_and(|d| d < m.size))?))) {
+        return Some(Named::In { module: m.name.clone(), rva: va - m.base });
+    }
     let at = |s: &crate::re::image::Symbol| s.va.wrapping_add(ev.slide);
     let there = |va: u64| within.as_ref().is_none_or(|m| va.checked_sub(m.1).is_some_and(|d| d < m.2));
     // The slot that an import is called through has the name of the function too.
@@ -853,6 +857,85 @@ fn named(n: &str, ev: &Evidence, own: &str, kept: &[String], var: &dyn Fn(&str) 
     }
     let image = image?;
     Some(place(image.offset_to_va(image.resolve(n)?)?.wrapping_add(ev.slide)))
+}
+
+/// Where the running program has `library!function`, by the tables of its modules.
+fn exported(text: &str, ev: &Evidence) -> Option<u64> {
+    let (library, name) = qualified(text)?;
+    let m = ev.modules.iter().find(|m| is_library(&m.name, library))?;
+    tables(ev, |of| {
+        let name = of(m.base).spelled(name)?;
+        exports::find(ev.modules, of, &m.name, &name).ok().flatten()
+    })
+}
+
+/// Look into what the modules offer. Each table is read once for a stop, since names are looked up in every frame.
+fn tables<R>(ev: &Evidence, look: impl FnOnce(&mut dyn FnMut(u64) -> Rc<Exports>) -> Option<R>) -> Option<R> {
+    type Kept = ((u32, u64, Vec<u64>), HashMap<u64, Rc<Exports>>);
+    thread_local!(static KEPT: RefCell<Kept> = RefCell::default());
+    let m = ev.moment?;
+    let of = (m.view.pid, m.view.stop, ev.modules.iter().map(|m| m.base).collect());
+    KEPT.with_borrow_mut(|kept| {
+        if kept.0 != of {
+            *kept = (of, HashMap::new());
+        }
+        look(&mut |base| {
+            if let Some(e) = kept.1.get(&base) {
+                return e.clone();
+            }
+            let e = Rc::new(Exports::read(&|rva, out| m.memory.read(base.wrapping_add(rva), out)));
+            // What could not be read may be there the next time.
+            if !e.is_empty() {
+                kept.1.insert(base, e.clone());
+            }
+            e
+        })
+    })
+}
+
+/// Where `library!function` leads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Function {
+    /// As the program counts, or the file if none runs.
+    pub va: u64,
+    /// What it is called where it really is, if that is another library.
+    pub really: Option<String>,
+}
+
+/// The place of a text that reads `library!function`, or a sentence on why there is none. `None` for any other text.
+pub fn function(doc: &Doc, look: &Look, text: &str) -> Option<Result<Function, String>> {
+    let (library, name) = qualified(text).filter(|n| !n.1.is_empty())?;
+    let asking = Asking::new(doc, look);
+    let (modules, image) = (asking.ev.modules, asking.ev.image);
+    let nothing = || format!("{library} has no function called {name}");
+    let named = asking.names(&format!("{library}!{name}"));
+    if modules.is_empty() {
+        let own = match named {
+            Some(Named::In { rva, .. }) => image.map(|i| i.base.wrapping_add(rva)),
+            Some(Named::Number(va)) => Some(va),
+            _ => None,
+        };
+        // A file has at least the place where the loader writes the address of the function.
+        let slot = || image?.symbols.iter().find(|s| s.kind == SymbolKind::Import && s.va != 0 && s.name.eq_ignore_ascii_case(name) && is_library(&s.detail, library)).map(|s| s.va);
+        return Some(match own.or_else(slot) {
+            Some(va) => Ok(Function { va, really: None }),
+            None if is_library(&doc.name, library) => Err(nothing()),
+            None => Err(format!("What {library} has can be found while a program runs that uses it")),
+        });
+    }
+    let Some(m) = modules.iter().find(|m| is_library(&m.name, library)) else { return Some(Err(format!("{library} is not loaded"))) };
+    let there = match named {
+        Some(Named::In { module, rva }) => modules.iter().find(|m| m.name == module).map(|m| (m, rva)),
+        _ => None,
+    };
+    let Some((home, rva)) = there else {
+        return Some(Err(if asking.ev.moment.is_none() { format!("Pause the program to see what {library} has") } else { nothing() }));
+    };
+    let really = (home.base != m.base).then(|| {
+        let name = tables(&asking.ev, |of| of(home.base).name(u32::try_from(rva).ok()?));
+        name.map_or_else(|| home.name.clone(), |n| format!("{}!{n}", home.name))
+    });
+    Some(Ok(Function { va: home.base + rva, really }))
 }
 
 /// Offset and size of a field such as `Player.pos.x` or `Player.slots[3]`. What is larger than a
@@ -1447,6 +1530,35 @@ impl App {
                 self.debug.memory_doc = Some(id);
             }
             Err(e) => self.say(ctx, format!("Could not show the program's memory: {e}"), true),
+        }
+    }
+
+    /// Go to the instruction that the program stands at, also in views that have it already and were scrolled away.
+    pub(super) fn return_to(&mut self, ctx: &Context, ip: u64) {
+        // An outer call that was looked at is not where it stands.
+        if let Some(m) = &mut self.debug.told.moment {
+            m.frame = 0;
+        }
+        self.act(ctx, Action::GotoAddress(ip));
+        source::return_to(self);
+        if let Some(d) = self.docs.get_mut(self.active) {
+            dock::return_to(d);
+        }
+    }
+
+    /// Bring up the program that the debugger has: its memory or its file, whichever is open, and else the one that
+    /// can be opened.
+    pub(super) fn show_program(&mut self, ctx: &Context) {
+        let Some(v) = self.debug.view() else { return };
+        let memory = self.docs.iter().position(|d| Some(d.id) == self.debug.memory_doc);
+        let file = || self.docs.iter().position(|d| d.buffer.path.as_ref().is_some_and(|p| same_path(p, &v.program)));
+        match memory.or_else(file) {
+            Some(i) => self.act(ctx, Action::Activate(i)),
+            None if v.alive() && !v.regions.is_empty() => {
+                self.show_memory(&v, ctx);
+                self.arrange(|p, _| p.rest());
+            }
+            None => self.act(ctx, Action::Open(v.program.clone())),
         }
     }
 
