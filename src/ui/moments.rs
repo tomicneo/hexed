@@ -84,6 +84,8 @@ struct Memory {
     state: State,
     since: f64,
     count: u64,
+    /// Nothing is shown of what the program does that is being debugged.
+    calm: bool,
 }
 
 fn memory(ctx: &Context) -> Arc<Mutex<Memory>> {
@@ -132,11 +134,11 @@ pub fn shown(ctx: &Context, what: Moment) -> f32 {
     t.max(0.0)
 }
 
-/// What the program does, and since when.
+/// What the program does, and since when, for the themes. Without animations while debugging they are told of none.
 pub fn state(ctx: &Context) -> (State, f64) {
     let m = memory(ctx);
     let m = m.lock().unwrap();
-    (m.state, m.since)
+    if m.calm { (State::None, -1e3) } else { (m.state, m.since) }
 }
 
 fn state_of(s: &Status) -> State {
@@ -170,11 +172,15 @@ pub fn look(app: &App, ctx: &Context) {
     let now = ctx.input(|i| i.time);
     let m = memory(ctx);
     let mut m = m.lock().unwrap();
+    m.calm = !app.settings.debug_motion;
     if m.before == after {
         return;
     }
     let before = std::mem::replace(&mut m.before, after.clone());
     let mut new = vec![];
+    // Its memory opens because it was started, and is read, moved to and learned from because it stopped.
+    let turned = (&after.status, after.stop) != (&before.status, before.stop);
+    let calm = m.calm && (turned || doc.is_some_and(|d| d.live.is_some()));
     if after.doc.is_some() && after.doc != before.doc {
         new.push(Moment::Open(after.read as u8 as f32));
     } else if after.doc.is_some() {
@@ -194,12 +200,16 @@ pub fn look(app: &App, ctx: &Context) {
             new.push(Moment::Search(p));
         }
     }
-    if (&after.status, after.stop) != (&before.status, before.stop) {
+    if calm {
+        // Where somebody goes, and what they look for, is theirs.
+        new.retain(|w| !turned && matches!(w, Moment::Jump | Moment::Search(_) | Moment::Edit));
+    }
+    if turned {
         let state = state_of(&after.status);
         if state != m.state {
             (m.state, m.since) = (state, now);
         }
-        new.extend(match &after.status {
+        let shown = match &after.status {
             Status::Starting => None,
             Status::Running => Some(Moment::Run),
             Status::Stopped(Reason::Step) => Some(Moment::Step),
@@ -209,7 +219,8 @@ pub fn look(app: &App, ctx: &Context) {
             Status::Exited(_) => Some(Moment::Exit),
             Status::Detached => None,
             Status::Failed(_) => Some(Moment::Fail),
-        });
+        };
+        new.extend(shown.filter(|_| !m.calm));
     }
     if anim::reduced() || new.is_empty() {
         return;

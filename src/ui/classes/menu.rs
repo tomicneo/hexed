@@ -55,8 +55,7 @@ pub fn row(resp: &Response, row: &Row, s: &mut Pane, types: &Types, hint: Option
             let mut why = refused(t.0, row, s, types);
             if t.0 == Do::Take && s.selected.len() < 2 {
                 match hint {
-                    // As long as it is, it would be cut there.
-                    Some(h) => label = format!("Take {}{}", h.chars().take(24).collect::<String>(), if h.chars().count() > 24 { "…" } else { "" }).into(),
+                    Some(h) => label = format!("Take {h}").into(),
                     None => why = why.or(Some("Nobody can tell what these bytes are")),
                 }
             }

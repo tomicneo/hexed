@@ -327,7 +327,7 @@ pub fn status(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings: &mut Settings, p
     let mut x = rect.left() + 16.0;
     let limit = right_end - 14.0 - picked.as_ref().map_or(0.0, |g| g.size().x + 18.0);
     let mut item = |ui: &Ui, key: &str, text: String, font: egui::FontId, color, tip: &str, copy: Option<String>, actions: &mut Vec<Action>| {
-        let g = galley(ui, &text, font, color, limit - x);
+        let g = galley(ui, &text, font, color, (limit - x).min(MOST));
         // Part of an address says nothing, nor do a few letters of a name.
         if g.elided && (copy.is_some() || limit - x < 60.0) {
             return;
@@ -350,7 +350,6 @@ pub fn status(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings: &mut Settings, p
         if let Some(va) = img.offset_to_va(at) {
             item(ui, "va", format!("{va:X}"), mono(12.0), if live { LINK() } else { DIM() }, "Copy virtual address", Some(format!("{va:X}")), actions);
             if let Some(n) = img.locate(va) {
-                let n = if n.chars().count() > 38 { n.chars().take(37).chain(['…']).collect() } else { n };
                 item(ui, "name", n, small.clone(), DIM(), "", None, actions);
             }
         }
@@ -392,6 +391,9 @@ pub fn status(ui: &mut Ui, rect: Rect, doc: &mut Doc, settings: &mut Settings, p
         }
     }
 }
+
+/// So wide is each thing that the bar at the bottom says about the place, so that none pushes the others away.
+const MOST: f32 = 250.0;
 
 /// Something a message has to offer.
 #[derive(Clone)]

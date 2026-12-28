@@ -432,9 +432,7 @@ fn explain(resp: Response, m: &Mark) -> Response {
         ui.set_max_width(420.0);
         let mut say = |text: String, font, c| {
             if !text.is_empty() {
-                let g = galley(ui, &text, font, c, 410.0);
-                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                ui.painter().galley(r.min, g, c);
+                passage(ui, &text, font, c, 410.0);
             }
         };
         say(m.name.clone(), crate::ui::theme::ui(12.0), TEXT());

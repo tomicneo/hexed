@@ -73,7 +73,7 @@ pub fn region_at(view: &View, va: u64) -> Option<&Region> {
     view.regions.get(i).filter(|r| r.range.contains(&va))
 }
 
-/// Longest string shown, in characters.
+/// Characters of a text that are read at first.
 const LONG: usize = 60;
 
 impl Eyes<'_> {
@@ -153,7 +153,10 @@ impl Eyes<'_> {
 
     /// Text starting at `va`, in either of the encodings Windows uses.
     pub fn text(&self, va: u64) -> Option<String> {
-        let (s, more) = text(&|va, out| self.read(va, out), va, LONG)?;
+        let read = |long| text(&|va, out| self.read(va, out), va, long);
+        let (s, more) = read(LONG)?;
+        // More of the memory is only asked for where the text goes on, since not all of it may be there yet.
+        let (s, more) = if more { read(crate::re::phrase::WHOLE).unwrap_or((s, more)) } else { (s, more) };
         Some(format!("\"{}{}\"", s.replace(['\t', '\n', '\r'], " "), if more { "…" } else { "" }))
     }
 

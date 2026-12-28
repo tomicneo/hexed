@@ -113,16 +113,19 @@ pub fn disassemble(snap: &Snapshot, image: Option<&Arc<Image>>, mode: Mode, star
         for i in &mut out {
             i.label = img.name_at(i.va).map(Into::into);
             let data = i.target.filter(|_| !matches!(i.flow, Flow::Jump | Flow::Cond));
-            i.comment = data.and_then(|t| img.va_to_offset(t)).and_then(|o| peek_string(snap, o, img.section_at(o).is_some_and(|s| s.exec)));
+            i.comment = data.and_then(|t| img.va_to_offset(t)).and_then(|o| string_at(snap, o, img.section_at(o).is_some_and(|s| s.exec), SHORT));
         }
     }
     out
 }
 
-/// A string literal at `offset`, if there plausibly is one. Among code more is asked of it, since many
+/// Characters of a text beside an instruction.
+const SHORT: usize = 64;
+
+/// A string literal at `offset`, if there plausibly is one, up to `most` characters of it. Among code more is asked of it, since many
 /// instructions happen to read as letters.
-fn peek_string(snap: &Snapshot, offset: u64, code: bool) -> Option<String> {
-    let b = snap.slice(offset..offset + 128);
+pub fn string_at(snap: &Snapshot, offset: u64, code: bool, most: usize) -> Option<String> {
+    let b = snap.slice(offset..offset + 2 * most as u64);
     let ok = |c: u8| (0x20..0x7F).contains(&c) || matches!(c, b'\n' | b'\t' | b'\r');
     let narrow: String = b.iter().take_while(|&&c| ok(c)).map(|&c| c as char).collect();
     let wide: String = b.chunks_exact(2).take_while(|c| c[1] == 0 && ok(c[0])).map(|c| c[0] as char).collect();
@@ -132,7 +135,7 @@ fn peek_string(snap: &Snapshot, offset: u64, code: bool) -> Option<String> {
     if long < 4 || code && (long < 6 || long < b.len() / 2 && !ends) {
         return None;
     }
-    Some(if s.chars().count() > 64 { s.chars().take(63).chain(['…']).collect() } else { s })
+    Some(if s.chars().count() > most { s.chars().take(most - 1).chain(['…']).collect() } else { s })
 }
 
 /// How instructions are written everywhere. `eval` finds its operands in this text and `assemble`

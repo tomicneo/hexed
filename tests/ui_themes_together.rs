@@ -266,6 +266,66 @@ fn themes_change_in_the_middle_of_debugging() {
     end(&mut h);
 }
 
+/// Whoever does not want the animations while debugging sees none in any theme, from the start to the end, and all
+/// others are still there.
+#[test]
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn debugging_can_go_without_animations() {
+    let mut h = window("hexed", [1280.0, 800.0]);
+    command(&mut h, Cmd::Preferences);
+    settle(&mut h, 30);
+    h.get_by_label("Animations while debugging").scroll_to_me();
+    settle(&mut h, 20);
+    h.get_by_label("Animations while debugging").click();
+    settle(&mut h, 20);
+    assert!(!h.state().settings.debug_motion);
+    h.key_press(Key::Escape);
+    settle(&mut h, 30);
+    h.state_mut().add(Buffer::open(&common::WIDE.path).unwrap());
+    settle(&mut h, 120);
+
+    // Every frame from here on.
+    let still = |h: &mut H, done: &dyn Fn(&hexed::dbg::View) -> bool| {
+        let since = Instant::now();
+        // To set the breakpoint one has gone somewhere, which is still shown.
+        let before: Vec<_> = moments::alive(&h.ctx).into_iter().filter(|m| m.what == Moment::Jump).map(|m| m.number).collect();
+        let mut after = 0;
+        while after < 60 {
+            h.step();
+            let seen: Vec<_> = moments::alive(&h.ctx).into_iter().filter(|m| !before.contains(&m.number)).map(|m| m.what).collect();
+            assert!(seen.is_empty(), "{seen:?}");
+            assert_eq!(moments::state(&h.ctx).0, moments::State::None);
+            match h.state().debug.view().is_some_and(|v| done(&v)) {
+                true => after += 1,
+                false => std::thread::sleep(Duration::from_millis(2)),
+            }
+            assert!(since.elapsed() < common::LIMIT, "{:?}", h.state().messages());
+        }
+    };
+    begin(&mut h, Some("counted"), "calls");
+    still(&mut h, &|v| v.stopped());
+    for key in keys() {
+        h.state_mut().settings.theme = key.into();
+        h.run_steps(60);
+        let stop = h.state().debug.view().unwrap().stop;
+        command(&mut h, Cmd::StepInto);
+        still(&mut h, &|v| v.stop > stop && v.stopped());
+    }
+    // What else happens is shown as before, and so is debugging once it is wanted again.
+    let ctx = h.ctx.clone();
+    moments::tell(&ctx, Moment::Save);
+    assert_eq!(moments::alive(&ctx).len(), 1);
+    h.state_mut().settings.debug_motion = true;
+    h.run_steps(100);
+    assert_eq!(moments::state(&h.ctx).0, moments::State::Stopped);
+    let stop = h.state().debug.view().unwrap().stop;
+    command(&mut h, Cmd::StepInto);
+    until(&mut h, |v| v.stop > stop && v.stopped());
+    h.step();
+    assert!(moments::alive(&h.ctx).iter().any(|m| m.what == Moment::Step));
+    end(&mut h);
+}
+
 // ------------------------------------------------------------------ Switching
 
 /// What the interface looks like does not depend on what was there before.

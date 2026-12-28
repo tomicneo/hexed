@@ -5,6 +5,7 @@ use super::{
     anim,
     app::App,
     card,
+    cut,
     commands::{self, Cmd},
     debug,
     doc::{Action, Doc},
@@ -396,6 +397,9 @@ fn operand_row(ui: &mut Ui, doc: &Doc, look: &Look, i: &Insn, n: usize, o: Optio
     }));
 }
 
+/// So much at the end of a row with something cut in it brings out the rest.
+const DOTS: f32 = 48.0;
+
 /// Whether the card of this may be open: the pointer is on it, or on its way to a link on the card.
 fn near(resp: &egui::Response) -> bool {
     resp.hovered() || resp.is_tooltip_open()
@@ -412,18 +416,11 @@ fn beside(ui: &Ui, calm: &remark::Calm, resp: &egui::Response, lines: &[Vec<Word
     tip.gap(12.0).width(CARD).show(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for (n, line) in lines.iter().enumerate() {
-            let (r, _) = ui.allocate_exact_size(vec2(width(ui, line, 11.5).min(CARD), 18.0), Sense::hover());
-            if let Some(l) = phrase(ui, resp.id.with(("card", n)), r.left_center(), line, 11.5, CARD) {
+            if let Some(l) = phrases(ui, resp.id.with(("card", n)), line, 11.5, CARD) {
                 actions.push(look::follow(l));
             }
         }
     });
-}
-
-/// How wide `phrase` draws these words if nothing is in the way.
-fn width(ui: &Ui, words: &[Word], size: f32) -> f32 {
-    let code = |t| matches!(t, Tone::Name | Tone::Number | Tone::Text);
-    words.iter().map(|w| galley(ui, &w.text, if code(w.tone) { mono(size) } else { theme::ui(size) }, TEXT(), f32::INFINITY).size().x).sum()
 }
 
 /// The same bytes read as signed say nothing new unless the sign bit is set.
@@ -566,11 +563,7 @@ fn meaning(ui: &mut Ui, doc: &Doc, k: Kind, raw: &[u8], x: f32, rect: Rect, acti
 fn preview(ui: &mut Ui, doc: &Doc, va: u64, to: u64) {
     ui.set_max_width(420.0);
     ui.spacing_mut().item_spacing.y = 2.0;
-    let line = |ui: &mut Ui, text: &str, font: egui::FontId, color: Color32| {
-        let g = galley(ui, text, font, color, 410.0);
-        let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-        ui.painter().galley(r.min, g, color);
-    };
+    let line = |ui: &mut Ui, text: &str, font: egui::FontId, color: Color32| passage(ui, text, font, color, 410.0);
     let img = doc.image.as_ref();
     let name = img.and_then(|i| i.locate(va)).unwrap_or_else(|| format!("{va:X}"));
     line(ui, &name, mono(12.0), TEXT());
@@ -1275,6 +1268,8 @@ struct Rows<'a> {
     select: Option<(u64, bool)>,
     hot: Option<u64>,
     unlit: bool,
+    /// What has no room in the row that the pointer is on: the row, where that text begins, and all of it.
+    cut: Option<(Rect, f32, LayoutJob)>,
     hover: &'a mut Option<Range<u64>>,
     actions: &'a mut Vec<Action>,
 }
@@ -1303,6 +1298,7 @@ impl<'a> Rows<'a> {
             select: None,
             hot: None,
             unlit: false,
+            cut: None,
             doc,
             look,
             ev,
@@ -1333,7 +1329,12 @@ impl<'a> Rows<'a> {
     fn heading(&mut self, ui: &mut Ui, i: &Insn, rect: Rect) {
         let text_x = rect.left() + self.gutter + 7.0;
         let name = i.label.as_deref().unwrap_or_default();
-        let edge = text_at(ui, pos2(text_x, rect.center().y + 1.0), name, medium(11.5), LINK(), rect.right() - text_x);
+        let g = galley(ui, name, medium(11.5), LINK(), rect.right() - text_x);
+        if g.elided && ui.rect_contains_pointer(rect) {
+            self.cut = Some((rect, text_x, LayoutJob::simple_singleline(name.into(), medium(11.5), LINK())));
+        }
+        let edge = text_x + g.size().x;
+        ui.painter().galley(pos2(text_x, rect.center().y + 1.0 - g.size().y / 2.0), g, LINK());
         label(ui, self.doc, i, Rect::from_min_max(pos2(text_x - 4.0, rect.top()), pos2(edge + 4.0, rect.bottom())), &mut self.select, &mut self.hot, self.actions);
     }
 
@@ -1342,7 +1343,14 @@ impl<'a> Rows<'a> {
         let (text_x, y, right) = (rect.left() + self.gutter + 7.0, rect.center().y, rect.right());
         let Some(l) = source::line_at(self.doc, i.va) else { return };
         let x = text_at(ui, pos2(text_x, y), &l.short(), self.small.clone(), LINE_STRONG(), right - text_x);
-        text_at(ui, pos2(x + 10.0, y), l.text.trim(), self.small.clone(), FAINT(), right - x - 10.0);
+        let g = galley(ui, l.text.trim(), self.small.clone(), FAINT(), right - x - 10.0);
+        let cut = g.elided;
+        ui.painter().galley(pos2(x + 10.0, y - g.size().y / 2.0), g, FAINT());
+        if cut && ui.rect_contains_pointer(rect) {
+            let mut job = LayoutJob::simple_singleline(l.short() + "  ", self.small.clone(), DIM());
+            job.append(l.text.trim(), 0.0, TextFormat::simple(self.small.clone(), DIM()));
+            self.cut = Some((rect, text_x, job));
+        }
         let resp = ui.interact(rect.with_min_x(text_x), panes::id(("insn-line", self.doc.id, i.offset)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, l.short()));
         if resp.hovered() {
@@ -1355,7 +1363,7 @@ impl<'a> Rows<'a> {
 
     fn insn(&mut self, ui: &mut Ui, i: &Insn, rect: Rect) {
         let (then, next) = (self.then(i), self.is_next(i));
-        let Rows { doc, look, ev, selected, rows, calm, current, ip, round, code, keys, show_bytes, fit, digits, small, cw, sw, gutter, addr_w, bytes_w, select, hot, unlit, hover, actions } = self;
+        let Rows { doc, look, ev, selected, rows, calm, current, ip, round, code, keys, show_bytes, fit, digits, small, cw, sw, gutter, addr_w, bytes_w, select, hot, unlit, cut, hover, actions } = self;
         let around = |va: u64| doc.image.as_ref().and_then(|i| remark::began(i, va));
         let (y, right, text_x) = (rect.center().y, rect.right(), rect.left() + *gutter + 7.0);
         let id = panes::id(("insn", doc.id, i.offset));
@@ -1468,23 +1476,45 @@ impl<'a> Rows<'a> {
             let kind = if padding(i) { theme::Role::FAINT } else { kind_of(*tok, i.flow) };
             job.append(s, 0.0, TextFormat::simple(mono_in((world().spec().token)(kind), 12.0), dim(role(kind))));
         }
+        let mut code_job = job.clone();
         job.wrap = TextWrapping::truncate_at_width(right - x - 4.0);
         let g = ui.painter().layout_job(job);
+        let mut hidden = g.elided.then(|| (right - DOTS, x));
         let end = x + g.size().x;
         ui.painter().galley(pos2(x, y - g.size().y / 2.0), g, TEXT());
         if tint.input {
             ui.painter().hline(x..=end, rect.bottom() - 2.5, Stroke::new(1.0, DIM()));
         }
-        // A few letters of a remark say nothing. The card has all of it.
+        // A few letters of a remark say nothing, so there are only dots then.
         if let Some(r) = row.remark.as_ref().filter(|r| !r.words.is_empty()) {
-            let from = end + 10.0;
+            let (from, room) = (end + 10.0, right - end - 14.0);
             let chars = r.words.iter().map(|w| w.text.chars().count()).sum::<usize>().min(12);
-            if right - from - 4.0 >= chars as f32 * *sw
-                && let Some(l) = phrase(ui, id.with("remark"), pos2(from, y), &r.words, 11.0, right - from - 4.0)
-            {
-                actions.push(look::follow(l));
+            let over = ui.rect_contains_pointer(rect);
+            if room >= chars as f32 * *sw {
+                if let Some(l) = phrase(ui, id.with("remark"), pos2(from, y), &r.words, 11.0, room) {
+                    actions.push(look::follow(l));
+                }
+                if over && phrase_width(ui, &r.words, 11.0) > room {
+                    (hidden, code_job) = (Some((from, from)), cut::job(&r.words, 11.0));
+                }
+            } else {
+                if room >= *sw {
+                    ui.painter().text(pos2(from, y), Align2::LEFT_CENTER, "…", small.clone(), FAINT());
+                }
+                if over {
+                    hidden = Some((from.min(right - DOTS), x));
+                    code_job.append("  ", 0.0, TextFormat::simple(small.clone(), DIM()));
+                    cut::join(&mut code_job, &cut::job(&r.words, 11.0));
+                }
             }
         }
+        // Whoever points at what is cut wants to read that, and no card comes over it.
+        let rests = calm.pointer.is_some() && ui.input(|i| i.pointer.latest_pos()) == calm.pointer;
+        let unfolds = hidden.filter(|h| !rests && !resp.context_menu_opened() && ui.rect_contains_pointer(rect.with_min_x(h.0)));
+        if let Some((_, from)) = unfolds {
+            *cut = Some((rect, from, code_job));
+        }
+        let unfolds = unfolds.is_some();
 
         let (mut follow, mut previewed) = (false, false);
         // Wherever in the row it is, the other button opens the menu.
@@ -1514,10 +1544,11 @@ impl<'a> Rows<'a> {
                         *select = Some((i.offset, true));
                     }
                     // What it holds is said by its card.
-                    previewed = holds.is_none();
+                    previewed = holds.is_none() && !unfolds;
                     let l = if previewed { l.on_hover_ui(|ui| preview(ui, doc, *va, *off)) } else { l };
                     touched = Some((l, p, Some(f)));
                 }
+                None if unfolds => both = both.union(l),
                 None => both = both.union(l.on_hover_ui(|ui| preview(ui, doc, *va, *off))),
             }
         }
@@ -1554,7 +1585,7 @@ impl<'a> Rows<'a> {
         let menu = Menu { doc, look, i, target: goes, next: look.phase == Phase::Stopped && ip.is_none() && next, keep: row.remark.as_ref().and_then(|r| r.keep.as_ref()), code: *code };
         if let Some((l, p, found)) = &touched {
             let about = match found {
-                _ if previewed => vec![],
+                _ if previewed || unfolds => vec![],
                 Some(f) => card::held(selected, p, f),
                 None => card::of(ev, i, None),
             };
@@ -1567,9 +1598,16 @@ impl<'a> Rows<'a> {
                 None => insn_menu(ui, &menu, actions),
             }));
         }
-        let about = if near(&resp) { card::of(ev, i, None) } else { vec![] };
+        let about = if near(&resp) && !unfolds { card::of(ev, i, None) } else { vec![] };
         beside(ui, calm, &resp, &about, actions);
         zoom::steady(ui.ctx(), || both.context_menu(|ui| insn_menu(ui, &menu, actions)));
+    }
+
+    /// Once all rows are there, since it lies over them.
+    fn unfold(&mut self, ui: &Ui) {
+        if let Some((row, from, job)) = self.cut.take() {
+            cut::unfold(ui, ui.clip_rect(), row, from, job);
+        }
     }
 
     fn done(self) -> Done {
@@ -1640,6 +1678,7 @@ fn listing(ui: &mut Ui, doc: &mut Doc, look: &Look, show_bytes: bool, show_lines
     let mut reached_end = false;
 
     let out = area.show_rows(ui, LINE_H, lines.len(), |ui, visible| {
+        cut::still(ui, ui.clip_rect());
         first = visible.start;
         reached_end = visible.end + 20 >= lines.len();
         let left = ui.max_rect().left();
@@ -1682,6 +1721,7 @@ fn listing(ui: &mut Ui, doc: &mut Doc, look: &Look, show_bytes: bool, show_lines
                 Line::Insn(i) => rows.insn(ui, &insns[i], rect),
             }
         }
+        rows.unfold(ui);
         // Also where it is scrolled out of sight, so that it keeps the text and the keyboard.
         if rows.rows.rewrite.as_ref().is_some_and(|r| r.pane == Some(rewrite_id())) {
             let x = left + gutter + 1.0 + rows.addr_w + rows.bytes_w;
@@ -1745,8 +1785,8 @@ fn rewrite(ui: &mut Ui, doc: &Doc, rows: &mut remark::State, insns: &[Insn], rec
     };
     // The text that was there is no mistake, whatever becomes of it.
     if let Some((text, c)) = note.filter(|_| r.text != insns[at].text() || r.told) {
-        let g = galley(ui, &text, theme::ui(11.0), c, rect.width() - 12.0);
-        let hint = Rect::from_min_size(rect.left_bottom(), vec2(g.size().x + 12.0, LINE_H));
+        let g = cut::lines(ui, LayoutJob::simple_singleline(text, theme::ui(11.0), c), rect.width() - 12.0);
+        let hint = Rect::from_min_size(rect.left_bottom(), g.size() + vec2(12.0, 6.0));
         ui.painter().rect_filled(hint, 5.0, HOVER());
         ui.painter().galley(pos2(hint.left() + 6.0, hint.center().y - g.size().y / 2.0), g, c);
     }

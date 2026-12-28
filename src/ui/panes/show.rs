@@ -1193,6 +1193,13 @@ fn short_at(ui: &Ui, pos: Pos2, t: &Title, font: FontId, color: Color32, width: 
         ui.painter().text(pos, Align2::LEFT_CENTER, t.icon, icon(13.0), color);
     }
     // Shortened in the middle, as names begin alike and offsets are at the end.
+    let whole = galley(ui, &t.short, font.clone(), color, f32::INFINITY);
+    let line = Rect::from_center_size(pos + vec2(mark + (width - mark) / 2.0, 0.0), vec2(width - mark, whole.size().y));
+    if let Some(by) = crate::ui::cut::passing(ui, line, &t.short, || whole.size().x) {
+        let clip = ui.clip_rect().intersect(line);
+        ui.painter().with_clip_rect(clip).galley(line.min - vec2(by, 0.0), whole, color);
+        return line.right();
+    }
     let all: Vec<char> = t.short.chars().collect();
     let mut text = t.short.clone();
     for n in (2..all.len()).rev() {

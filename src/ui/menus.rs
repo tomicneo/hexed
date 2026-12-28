@@ -12,8 +12,6 @@ use eframe::egui::{ScrollArea, Ui};
 
 /// So much of the window stays free above and below a menu.
 const AIR: f32 = 28.0;
-/// Characters of a name in a menu.
-const NAME: usize = 22;
 
 pub enum Item {
     Row { icon: &'static str, label: String, keys: String, act: Does },
@@ -64,7 +62,7 @@ impl Table {
 
     /// Take back a type that the user has set here, if there is one.
     pub fn untype(&self, doc: &Doc) -> Option<Item> {
-        Some(self.named(Cmd::Untype, &format!("Remove type {}", short(&title(doc.own_type()?)))))
+        Some(self.named(Cmd::Untype, &format!("Remove type {}", title(doc.own_type()?))))
     }
 
     /// Where the bytes at the cursor lead, and for code what it is called and that the disassembly shows it.
@@ -111,8 +109,7 @@ impl Table {
 
     pub fn rename(&self, doc: &Doc, whom: u64, line: u64) -> Item {
         let label = match name(doc, whom) {
-            // A long name ends with one already.
-            Some(n) => format!("Rename {}…", n.trim_end_matches('…')),
+            Some(n) => format!("Rename {n}…"),
             None if whom != line => format!("Name {whom:X}…"),
             None => "Name this address…".into(),
         };
@@ -133,11 +130,7 @@ pub fn sub(icon: &'static str, label: &'static str, all: Vec<Item>) -> Item {
 }
 
 fn name(doc: &Doc, va: u64) -> Option<String> {
-    doc.image.as_ref()?.name_at(va).map(short)
-}
-
-fn short(name: &str) -> String {
-    if name.chars().count() > NAME { name.chars().take(NAME - 1).chain(['…']).collect() } else { name.into() }
+    doc.image.as_ref()?.name_at(va).map(Into::into)
 }
 
 /// What a place is called in a menu or a message: its name, else its address.

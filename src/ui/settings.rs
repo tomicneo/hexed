@@ -29,6 +29,8 @@ pub struct Settings {
     /// The user's own themes. A string of its own for the same reason as `panes`.
     pub themes: String,
     pub reduce_motion: bool,
+    /// The theme shows when a program that is debugged starts, stops, crashes or ends.
+    pub debug_motion: bool,
     /// The bar with the most used commands below the title bar.
     pub toolbar: bool,
     /// The mouse pointer is hexed's triangle and not that of Windows.
@@ -98,6 +100,7 @@ impl Default for Settings {
             theme: super::themes::ALL[0].spec().key.into(),
             themes: String::new(),
             reduce_motion: false,
+            debug_motion: true,
             toolbar: true,
             own_pointer: true,
             full_light: false,

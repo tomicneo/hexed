@@ -7,6 +7,8 @@ pub struct Word {
     pub text: String,
     pub tone: Tone,
     pub link: Option<Link>,
+    /// All of it, where `text` is only how it begins.
+    pub all: Option<String>,
 }
 
 /// What a word is, from which the window picks its colour.
@@ -39,12 +41,22 @@ pub enum Link {
 
 impl Word {
     pub fn new(text: impl Into<String>, tone: Tone) -> Self {
-        Self { text: text.into(), tone, link: None }
+        Self { text: text.into(), tone, link: None, all: None }
+    }
+    /// With all of what it is the beginning of, if that is more.
+    pub fn of(self, all: Option<String>) -> Self {
+        Self { all: all.filter(|a| *a != self.text), ..self }
+    }
+    pub fn whole(&self) -> &str {
+        self.all.as_deref().unwrap_or(&self.text)
     }
     pub fn to(self, link: Link) -> Self {
         Self { link: Some(link), ..self }
     }
 }
+
+/// So much of a text of the program is kept for whoever wants to see all of it.
+pub const WHOLE: usize = 1000;
 
 /// Without links, for logs, the clipboard and screen readers.
 pub fn plain(words: &[Word]) -> String {

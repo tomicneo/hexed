@@ -20,7 +20,7 @@ use crate::{
 };
 use eframe::egui::{
     self, Align2, Id, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2,
-    text::{Galley, LayoutJob, TextWrapping},
+    text::{Galley, LayoutJob},
     vec2,
 };
 use std::{ops::Range, sync::Arc};
@@ -263,8 +263,7 @@ impl Laid {
     fn new(ui: &Ui, c: &Card, width: f32) -> Self {
         let width = width - 2.0 * PAD;
         let title = galley(ui, &c.title, medium(12.5), TEXT(), width - 34.0);
-        let mut job = LayoutJob::simple(c.detail.clone(), theme::ui(12.0), DIM(), width);
-        job.wrap = TextWrapping { max_width: width, max_rows: 3, ..Default::default() };
+        let job = LayoutJob::simple(c.detail.clone(), theme::ui(12.0), DIM(), width);
         let detail = ui.painter().layout_job(job);
         let links = if c.buttons.is_empty() { 0.0 } else { 24.0 };
         let body = if c.detail.is_empty() { 0.0 } else { detail.size().y + 2.0 };

@@ -13,7 +13,7 @@ use crate::{
         types::{Env, Origin, read},
     },
 };
-use eframe::egui::{Color32, FontId, Sense, Ui, vec2};
+use eframe::egui::{Color32, FontId, Ui};
 use iced_x86::Register;
 
 struct Line {
@@ -79,9 +79,7 @@ pub fn show(ui: &mut Ui, doc: &Doc, at: u64) {
     ui.spacing_mut().item_spacing.y = 3.0;
     ui.set_max_width(420.0);
     for l in about(doc, at) {
-        let g = galley(ui, &l.text, l.font, l.color, 410.0);
-        let (r, _) = ui.allocate_exact_size(vec2(g.size().x, g.size().y), Sense::hover());
-        ui.painter().galley(r.min, g, l.color);
+        passage(ui, &l.text, l.font, l.color, 410.0);
     }
 }
 

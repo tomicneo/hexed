@@ -76,8 +76,7 @@ fn top(app: &mut App, ui: &mut Ui, rect: Rect) {
     let c = &app.assistant.config;
     let who = c.service().map_or("No service".into(), |s| if s.model.is_empty() { s.name.clone() } else { s.model.clone() });
     let room = rect.width() - 170.0;
-    let who = short(&u, &format!("{who}  {}", ph::CARET_DOWN), room);
-    let resp = chip(&mut u, &who, false, "Who answers");
+    let resp = chip_within(&mut u, &format!("{who}  {}", ph::CARET_DOWN), false, "Who answers", room.max(60.0));
     let mut set = false;
     zoom::steady(u.ctx(), || {
         Popup::menu(&resp).show(|ui| {
@@ -133,22 +132,6 @@ fn top(app: &mut App, ui: &mut Ui, rect: Rect) {
         super::anew(app);
         enter(app);
     }
-}
-
-fn short(ui: &Ui, text: &str, width: f32) -> String {
-    let fits = |t: &str| galley(ui, t, medium(11.0), TEXT(), f32::INFINITY).size().x <= width.max(60.0);
-    if fits(text) {
-        return text.into();
-    }
-    let mut n = text.chars().count();
-    while n > 4 {
-        n -= 1;
-        let t: String = text.chars().take(n).chain(['…']).collect();
-        if fits(&t) {
-            return t;
-        }
-    }
-    "…".into()
 }
 
 // ---------------------------------------------------------------- Below

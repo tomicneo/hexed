@@ -8,7 +8,7 @@ use crate::{core::inspect, re::types::{Def, Kind, Prim, Type, Types, read}};
 use std::collections::HashSet;
 
 /// Letters of a text that are read.
-const LETTERS: u64 = 200;
+const LETTERS: u64 = 1000;
 /// Parts of a list or tree that are visited.
 const NODES: usize = 10_000;
 /// No program holds more.

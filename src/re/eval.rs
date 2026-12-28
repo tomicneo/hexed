@@ -3,7 +3,7 @@
 use super::{
     call::{self, Form, Sig},
     disasm::formatter,
-    phrase::{Link, Tone, Word},
+    phrase::{Link, Tone, WHOLE, Word},
 };
 use crate::dbg::moment;
 use iced_x86::{
@@ -521,7 +521,7 @@ impl Operand {
         let text = self.name.as_ref().filter(|_| self.address.is_some()).unwrap_or(&self.text);
         // The size in front is for the assembler.
         let text = text.rfind(" ptr ").map_or(text.as_str(), |n| &text[n + 5..]);
-        Word { text: text.into(), tone: Tone::Name, link: self.address.map(Link::Address) }
+        Word { text: text.into(), tone: Tone::Name, link: self.address.map(Link::Address), all: None }
     }
 
     fn fixed(&self, i: &Instruction, k: u32) -> bool {
@@ -700,6 +700,9 @@ fn outcome(i: &Instruction, bits: u32, operands: &[Operand], with: &dyn Values) 
     Some((Some(i.op0_register()).filter(|_| i.op0_kind() == OpKind::Register), v))
 }
 
+/// Characters of a text in a sentence.
+const LONG: usize = 60;
+
 /// Puts one instruction into words.
 struct Say<'a> {
     i: &'a Instruction,
@@ -726,7 +729,9 @@ impl Say<'_> {
             return number;
         }
         if let Some((t, more)) = moment::text(&|va, out| self.with.read(va, out), v, 40) {
-            return Word::new(format!("\"{t}{}\"", if more { "…" } else { "" }), Tone::Text).to(Link::Address(v));
+            let say = |(t, more): (String, bool)| format!("\"{t}{}\"", if more { "…" } else { "" });
+            let all = if more { moment::text(&|va, out| self.with.read(va, out), v, WHOLE).map(say) } else { None };
+            return Word::new(say((t, more)), Tone::Text).to(Link::Address(v)).of(all);
         }
         self.know.name(v).map_or(number, |n| Word::new(n, Tone::Name)).to(Link::Address(v))
     }
@@ -737,7 +742,7 @@ impl Say<'_> {
         let import = || self.operands.first().and_then(|o| o.address).filter(|a| Some(*a) != to);
         let Some(sig) = to.and_then(|a| self.know.sig(a)).or_else(|| self.know.sig(import()?)) else { return (vec![], vec![]) };
         let (mut words, mut operands) = (vec![quiet("(")], vec![]);
-        let params = call::arguments(&sig, self.bits, &|n, form| self.text(call::argument(n, Some(&sig), entry, self.with, self.bits)?, form));
+        let params = call::arguments(&sig, self.bits, &|n, form| self.text(call::argument(n, Some(&sig), entry, self.with, self.bits)?, form, LONG));
         let size = (self.bits / 8) as u8;
         let of = |n: usize| call::argument(n, Some(&sig), entry, self.with, self.bits);
         for (n, arg) in params.iter().enumerate().filter(|(_, a)| !a.goes_on()) {
@@ -752,7 +757,12 @@ impl Say<'_> {
             let high = params.get(n + 1).filter(|p| p.goes_on()).and_then(|_| of(n + 1));
             let value = of(n).map(|v| high.map_or(v, |h| h << 32 | v));
             let unknown = if matches!(arg.form, Form::Float(_)) { "a number" } else { "…" };
-            words.push(value.map_or(quiet(unknown), |v| call::shown(v, &arg.form, self.text(v, &arg.form).filter(|_| !arg.out).as_deref())));
+            let said = |v: u64, long: usize| call::shown(v, &arg.form, self.text(v, &arg.form, long).filter(|_| !arg.out).as_deref());
+            words.push(value.map_or(quiet(unknown), |v| {
+                let w = said(v, LONG);
+                let all = w.text.ends_with("…\"").then(|| said(v, WHOLE).text);
+                w.of(all)
+            }));
             let (text, base) = match call::home(n, Some(&sig), self.bits) {
                 call::Home::Register(r) => (format!("{r:?}").to_lowercase(), None),
                 call::Home::Stack(by) => {
@@ -769,23 +779,22 @@ impl Say<'_> {
         (words, operands)
     }
 
-    /// The text at an address that a function takes for one, however short.
-    fn text(&self, at: u64, form: &Form) -> Option<String> {
-        const LONG: usize = 60;
-        let mut b = vec![0; 2 * LONG + 2];
+    /// The text at an address that a function takes for one, however short, up to `long` characters of it.
+    fn text(&self, at: u64, form: &Form, long: usize) -> Option<String> {
+        let mut b = vec![0; 2 * long + 2];
         let n = if at > 0xFFFF { self.with.read(at, &mut b) } else { 0 };
         b.truncate(n);
         let units: Vec<u16> = match form {
             Form::Text => b.iter().map(|&c| c.into()).collect(),
             Form::Wide => b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect(),
-            Form::Any | Form::To(_) => return moment::text(&|va, out| self.with.read(va, out), at, LONG).map(|t| t.0 + if t.1 { "…" } else { "" }),
+            Form::Any | Form::To(_) => return moment::text(&|va, out| self.with.read(va, out), at, long).map(|t| t.0 + if t.1 { "…" } else { "" }),
             _ => return None,
         };
         let end = units.iter().position(|c| *c == 0);
-        let text = String::from_utf16(&units[..end.unwrap_or(units.len()).min(LONG)]).ok().filter(|_| !units.is_empty())?;
+        let text = String::from_utf16(&units[..end.unwrap_or(units.len()).min(long)]).ok().filter(|_| !units.is_empty())?;
         // What is not one, or in an encoding that nobody knows here, is shown by its address.
         let plain = |c: char| if c.is_control() { matches!(c, '\t' | '\n' | '\r') } else { c.is_ascii() || form == &Form::Wide };
-        text.chars().all(plain).then(|| text + if end.is_none_or(|e| e > LONG) { "…" } else { "" })
+        text.chars().all(plain).then(|| text + if end.is_none_or(|e| e > long) { "…" } else { "" })
     }
 
     /// Why it cannot work, if that can be told beforehand. `surely`: the memory it uses in any case.

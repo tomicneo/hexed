@@ -663,6 +663,10 @@ fn appearance(ui: &mut Ui, s: &mut Settings) {
         stepper(ui, &mut s.interface, (*whole.start(), *whole.end(), 0.05), ("Smaller interface", "Larger interface"), |v| format!("{:.0} %", v * 100.0))
     });
     switch(ui, "Reduce motion", &mut s.reduce_motion);
+    // Without any motion there is none of these either.
+    if !s.reduce_motion {
+        switch(ui, "Animations while debugging", &mut s.debug_motion);
+    }
     switch(ui, "Mouse pointer of hexed", &mut s.own_pointer);
 }
 

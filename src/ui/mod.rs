@@ -7,6 +7,7 @@ pub mod change;
 pub mod chrome;
 pub mod classes;
 pub mod commands;
+pub mod cut;
 pub mod debug;
 pub mod dialogs;
 pub mod doc;

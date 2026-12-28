@@ -3,6 +3,7 @@ use crate::{
     re::source::{Ink, Text},
     ui::{
         anim,
+        cut,
         theme::{self, *},
         themes::{Here, Mark, Wash, Weight},
         widgets::{accent_rect, bring, galley, plural},
@@ -198,9 +199,17 @@ pub(super) enum Arrow {
 #[derive(Clone, Default)]
 pub(super) struct Value {
     pub text: String,
+    /// All of it, if `text` is only how it begins.
+    pub whole: Option<String>,
     /// It is another one than at the stop before, and how much that still glows.
     pub changed: bool,
     pub glow: f32,
+}
+
+impl Value {
+    pub fn whole(&self) -> &str {
+        self.whole.as_deref().unwrap_or(&self.text)
+    }
 }
 
 /// What stands beside a line.
@@ -231,7 +240,7 @@ impl Beside {
     fn said(&self, n: u32, line: &str) -> String {
         let mut out = format!("Line {n}: {line}");
         for v in &self.values {
-            out += &format!("; {}", v.text);
+            out += &format!("; {}", v.whole());
         }
         match self.arrow.filter(|_| !self.rest) {
             Some(Arrow::Next) => out += "; next",
@@ -653,6 +662,8 @@ pub(super) fn paint(ui: &mut Ui, id: Id, text: &Text, eye: &mut Eye, rows: &[Row
     let focus = resp.has_focus();
     let selection = eye.selection();
     let (mut value, mut caret, mut spot) = (None, None, None);
+    let mut unfolds = None;
+    cut::still(ui, clip);
     for ((at, line), b) in rows.iter().zip(lines).zip(sides) {
         let (n, text_x) = (at.n, at.x);
         let row = at.rect.translate(vec2(0.0, at.by));
@@ -706,6 +717,10 @@ pub(super) fn paint(ui: &mut Ui, id: Id, text: &Text, eye: &mut Eye, rows: &[Row
         if let Some(x) = slot {
             let width = value_width(ui, &b.values, &small);
             values(ui, &on, pos2(x, y), row.right() - 8.0, &b.values, &small);
+            let hides = covered.is_some() || x + width > row.right() - 8.0 || b.values.iter().any(|v| v.whole.is_some());
+            if hides && resp.hovered() && eye.drag.is_none() && zone.is_some_and(|z| z.0 == Zone::Value && z.1 == n) {
+                unfolds = Some((row, x, covered.and_then(|_| text.line(n).get(line.all.keep as usize..)).unwrap_or_default().trim(), &b.values));
+            }
             if n == eye.caret.0 {
                 let left = (x - 6.0).min(row.right() - 94.0).max(row.left());
                 value = Some(Rect::from_min_max(pos2(left, row.top()), pos2((x + width + 40.0).clamp(left + 90.0, (row.right() - 4.0).max(left + 90.0)), row.bottom())));
@@ -726,12 +741,26 @@ pub(super) fn paint(ui: &mut Ui, id: Id, text: &Text, eye: &mut Eye, rows: &[Row
             arrow(ui, row, Arrow::Then, 1.0);
         }
     }
+    // Over the lines, so once they are all there. Each value has a line of its own.
+    if let Some((row, x, comment, all)) = unfolds {
+        let comment = (!comment.is_empty()).then(|| (comment, COMMENT()));
+        let mut job = LayoutJob::default();
+        for (s, c) in comment.into_iter().chain(all.iter().map(|v| (v.whole(), if v.changed { mix(DIM(), MOVED(), 0.75) } else { mix(DIM(), TEXT(), 0.6) }))) {
+            job.append(if job.is_empty() { "" } else { "\n" }, 0.0, TextFormat::simple(small.clone(), c));
+            job.append(s, 0.0, TextFormat::simple(small.clone(), c));
+        }
+        cut::unfold(ui, clip.with_min_x(clip.left() + gutter - 4.0), row, x, job);
+    }
     let dragged = resp.drag_stopped() || eye.selection().is_some();
     Touch { resp, at: zone, value, caret, spot, dragged, moved, beyond }
 }
 
 fn value_width(ui: &Ui, all: &[Value], font: &FontId) -> f32 {
     all.iter().map(|v| ui.painter().layout_no_wrap(v.text.clone(), font.clone(), DIM()).size().x + 12.0).sum::<f32>() - 12.0
+}
+
+fn galley_dots(on: &eframe::egui::Painter, at: Pos2, font: &FontId) {
+    on.text(at, Align2::LEFT_CENTER, "…", font.clone(), FAINT());
 }
 
 /// Up to `right`, where what does not fit ends in dots.
@@ -744,6 +773,7 @@ fn values(ui: &Ui, on: &eframe::egui::Painter, at: Pos2, right: f32, all: &[Valu
         let g = galley(ui, &v.text, font.clone(), if v.changed { mix(DIM(), MOVED(), 0.75) } else { mix(FAINT(), DIM(), 0.6) }, right - x);
         // The first letters of it say nothing.
         if g.elided && right - x < 60.0 {
+            galley_dots(on, pos2(x, at.y), font);
             break;
         }
         let w = g.size().x;

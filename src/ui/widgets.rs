@@ -1,10 +1,10 @@
 //! Small painted controls shared by every panel.
 use super::{
-    anim, stage,
+    anim, cut, stage,
     theme::*,
     themes::{Here, Plate, corners},
 };
-use crate::re::phrase::{self, Link, Word};
+use crate::re::phrase::{self, Link, Word, plain};
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, FontId, Galley, Id, Key, Layout, Mesh, ModalResponse, Painter, Pos2, Rangef, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui,
     Vec2, WidgetInfo, Role, pos2,
@@ -119,24 +119,26 @@ pub fn text_at(ui: &Ui, pos: Pos2, text: &str, font: FontId, color: Color32, wid
 
 /// One line of words from `left`, cut at `width`. Returns the link that was clicked, for `look::follow`.
 pub fn phrase<'a>(ui: &Ui, id: Id, left: Pos2, words: &'a [Word], size: f32, width: f32) -> Option<&'a Link> {
-    let mut x = left.x;
+    let line = Rect::from_min_size(left - vec2(0.0, size / 2.0), vec2(width.max(0.0), size));
+    // As a whole, so that the words behind the cut come past as well.
+    let moved = cut::passing(ui, line, plain(words), || phrase_width(ui, words, size));
+    let clip = if moved.is_some() { ui.clip_rect().intersect(Rect::from_x_y_ranges(line.x_range(), ui.clip_rect().y_range())) } else { ui.clip_rect() };
+    let mut x = left.x - moved.unwrap_or(0.0);
     let mut hit = None;
     for (i, w) in words.iter().enumerate() {
-        let room = left.x + width - x;
+        let room = if moved.is_some() { f32::INFINITY } else { left.x + width - x };
         if room < size {
             break;
         }
-        let color = match w.tone {
-            phrase::Tone::Plain | phrase::Tone::Text => mix(DIM(), TEXT(), 0.6),
-            phrase::Tone::Quiet => DIM(),
-            phrase::Tone::Name => LINK(),
-            phrase::Tone::Number => NUMBER(),
-            phrase::Tone::Bad => ERROR(),
-        };
-        let code = matches!(w.tone, phrase::Tone::Name | phrase::Tone::Number | phrase::Tone::Text);
-        let g = galley(ui, &w.text, if code { mono(size) } else { aside(size) }, color, room);
-        let r = Rect::from_min_size(pos2(x, left.y - g.size().y / 2.0), g.size());
-        ui.painter().galley(r.min, g, color);
+        let (font, color) = ink(w.tone, size);
+        let g = galley(ui, if moved.is_some() { w.whole() } else { &w.text }, font, color, room);
+        let whole = Rect::from_min_size(pos2(x, left.y - g.size().y / 2.0), g.size());
+        ui.painter().with_clip_rect(clip).galley(whole.min, g, color);
+        let r = whole.intersect(clip);
+        x = whole.right();
+        if !r.is_positive() {
+            continue;
+        }
         if let Some(l) = &w.link {
             let resp = ui.interact(r, id.with(i), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, &w.text));
@@ -147,9 +149,66 @@ pub fn phrase<'a>(ui: &Ui, id: Id, left: Pos2, words: &'a [Word], size: f32, wid
                 hit = Some(l);
             }
         }
-        x = r.right();
     }
     hit
+}
+
+/// The letters and the colour of a word.
+pub fn ink(tone: phrase::Tone, size: f32) -> (FontId, Color32) {
+    use phrase::Tone::*;
+    let color = match tone {
+        Plain | Text => mix(DIM(), TEXT(), 0.6),
+        Quiet => DIM(),
+        Name => LINK(),
+        Number => NUMBER(),
+        Bad => ERROR(),
+    };
+    (if matches!(tone, Name | Number | Text) { mono(size) } else { aside(size) }, color)
+}
+
+/// How wide `phrase` draws all of these words if nothing is in the way.
+pub fn phrase_width(ui: &Ui, words: &[Word], size: f32) -> f32 {
+    words.iter().map(|w| galley(ui, w.whole(), ink(w.tone, size).0, Color32::PLACEHOLDER, f32::INFINITY).size().x).sum()
+}
+
+/// All of the words, broken into lines where they reach `width`. Takes the room it needs, and returns the link that
+/// was clicked.
+pub fn phrases<'a>(ui: &mut Ui, id: Id, words: &'a [Word], size: f32, width: f32) -> Option<&'a Link> {
+    let g = cut::lines(ui, cut::job(words, size), width);
+    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x, g.size().y + 4.0), Sense::hover());
+    let from = rect.min + vec2(0.0, 2.0);
+    let mut hit = None;
+    let mut at = 0;
+    for (i, w) in words.iter().enumerate() {
+        let span = at..at + w.whole().chars().count();
+        at = span.end;
+        let Some(l) = &w.link else { continue };
+        // One piece in every line that it is on.
+        let mut nth = 0;
+        for (n, row) in g.rows.iter().enumerate() {
+            let own = row.glyphs.iter().enumerate().filter(|(k, _)| span.contains(&(nth + k))).map(|(_, g)| g.pos.x..g.pos.x + g.advance_width).reduce(|a, b| a.start..b.end);
+            nth += row.glyphs.len();
+            let Some(x) = own else { continue };
+            let r = Rect::from_min_max(from + row.pos.to_vec2() + vec2(x.start, 0.0), from + row.pos.to_vec2() + vec2(x.end, row.size.y));
+            let resp = ui.interact(r, id.with((i, n)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, w.whole()));
+            if resp.hovered() || resp.has_focus() {
+                ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, ink(w.tone, size).1));
+            }
+            if resp.clicked() {
+                hit = Some(l);
+            }
+        }
+    }
+    ui.painter().galley(from, g, TEXT());
+    hit
+}
+
+/// A text of a card, which has the room for all of it, in as many lines as that takes.
+pub fn passage(ui: &mut Ui, text: &str, font: FontId, color: Color32, width: f32) {
+    let g = cut::lines(ui, LayoutJob::simple_singleline(text.replace(['\n', '\r', '\t'], " "), font, color), width);
+    let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+    ui.painter().galley(r.min, g, color);
 }
 
 /// What a theme does with a dialog or the palette while it opens, and over it.
@@ -210,7 +269,12 @@ pub fn button(ui: &mut Ui, label: &str, tone: Tone) -> Response {
 
 /// A compact toggle or status chip.
 pub fn chip(ui: &mut Ui, label: &str, on: bool, tip: &str) -> Response {
-    let g = ui.painter().layout_no_wrap(label.into(), ui_font_small(), DIM());
+    chip_within(ui, label, on, tip, f32::INFINITY)
+}
+
+/// The same, with its label cut at `width`.
+pub fn chip_within(ui: &mut Ui, label: &str, on: bool, tip: &str, width: f32) -> Response {
+    let g = galley(ui, label, ui_font_small(), DIM(), width);
     let (rect, resp) = ui.allocate_exact_size(g.size() + vec2(14.0, 7.0), Sense::click());
     let h = anim::hover(ui.ctx(), resp.id, resp.hovered());
     let o = anim::toggle(ui.ctx(), resp.id.with("on"), on, 0.15);

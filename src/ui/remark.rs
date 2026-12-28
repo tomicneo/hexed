@@ -6,11 +6,11 @@ use crate::{
     dbg::{Entry, What, journal, moment::When},
     re::{
         call::{self, Conv},
-        disasm::{Flow, Insn, Mode, Tok, x86_target},
+        disasm::{self, Flow, Insn, Mode, Tok, x86_target},
         eval::{self, Goes, Naming},
         evidence::Evidence,
         image::{Arch, Image},
-        phrase::{Link, Tone, Word, plain},
+        phrase::{Link, Tone, WHOLE, Word, plain},
         seen::{Code, Data, Kinds, Seen, To, Use},
         shape,
         types::{Type, read, win32},
@@ -457,10 +457,16 @@ pub fn of(ev: &Evidence, i: &Insn, next: bool) -> Option<Remark> {
                 say = w;
             }
             // Code that happens to read as letters is no text.
-            None => say.extend(i.comment.as_ref().filter(|_| !next && i.flow != Flow::Call).map(|c| Word::new(c, Tone::Text))),
+            None => say.extend(i.comment.as_ref().filter(|_| !next && i.flow != Flow::Call).map(|c| Word::new(c, Tone::Text).of(whole(ev, i, c)))),
         }
     }
     (!say.is_empty() || !more.is_empty()).then_some(Remark { words: say, more, keep })
+}
+
+/// The text that an instruction leads to, if its comment is only how that begins.
+fn whole(ev: &Evidence, i: &Insn, comment: &str) -> Option<String> {
+    let at = ev.image?.va_to_offset(i.target?).filter(|_| comment.ends_with('…'))?;
+    disasm::string_at(ev.snap, at, false, WHOLE)
 }
 
 /// What this instruction did last up to the step that is looked at. What it did only later is on the card: beside
@@ -567,8 +573,11 @@ pub(super) fn leads(ev: &Evidence, v: u64) -> Option<Word> {
     if let Some(n) = ev.image.and_then(|i| i.name_at(v.wrapping_sub(ev.slide))) {
         return to(n.into(), Tone::Name);
     }
-    if let Some((s, more)) = ev.moment.and_then(|m| crate::dbg::moment::text(&|va, out| eval::Values::read(m, va, out), v, 60)) {
-        return to(format!("{s:?}{}", if more { "…" } else { "" }), Tone::Text);
+    let read = |long| ev.moment.and_then(|m| crate::dbg::moment::text(&|va, out| eval::Values::read(m, va, out), v, long));
+    if let Some((s, more)) = read(60) {
+        let say = |(s, more): (String, bool)| format!("{s:?}{}", if more { "…" } else { "" });
+        let all = if more { read(WHOLE).map(say) } else { None };
+        return to(say((s, more)), Tone::Text).map(|w| w.of(all));
     }
     ev.name(v).and_then(|n| to(n, Tone::Name))
 }

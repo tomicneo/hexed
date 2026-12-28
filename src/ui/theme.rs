@@ -356,6 +356,7 @@ pub fn icon(size: f32) -> FontId {
 pub fn install(ctx: &Context) {
     faces::install(ctx);
     ctx.add_plugin(super::themes::corners::Cutter);
+    super::cut::install(ctx);
     super::pointer::install(ctx);
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
     let s = skin::first();

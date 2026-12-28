@@ -164,6 +164,7 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, show_bytes: bool, walked: b
     }
 
     // ---- The boxes
+    cut::still(ui, clip);
     for (b, block) in s.graph.blocks.iter().enumerate() {
         let Some(r) = sight.frame(ui, b, mine == Some(b)) else { continue };
         // The rows keep clear of the frame.
@@ -186,6 +187,7 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, look: &Look, show_bytes: bool, walked: b
         }
     }
 
+    rows.unfold(ui);
     sight.map(ui, mine, next.map(|n| n.0));
     let len = |at: u64| s.graph.find(at).map(|(b, i)| s.graph.blocks[b].insns[i].len);
     rows.done().give(ui, doc, len);

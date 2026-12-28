@@ -8,7 +8,7 @@ const MOST: usize = 4;
 const FLOOR: f32 = 0.7;
 
 /// The longest title that still reads as one.
-const TITLE: usize = 72;
+const TITLE: usize = 400;
 
 /// Build shared tables off the UI thread.
 pub fn warm() {
@@ -244,7 +244,7 @@ mod tests {
     #[test]
     fn long_names_are_cut() {
         let mut i = insight("layout.import", 0..8, 0.9);
-        i.title = "é".repeat(300);
+        i.title = "é".repeat(TITLE + 100);
         assert_eq!(tidy(i).title.chars().count(), TITLE);
     }
 }

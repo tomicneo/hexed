@@ -24,10 +24,11 @@ use crate::{
         panels::types::caret,
         panes,
         theme::*,
+        cut,
         widgets::{galley, icon_button, ph},
     },
 };
-use eframe::egui::{Color32, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
+use eframe::egui::{Color32, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, text::LayoutJob, vec2};
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 /// Characters of one value behind a line.
@@ -486,13 +487,14 @@ impl Cells {
         let on: Vec<&Member> = s.def.on(line).collect();
         let mut out = vec![];
         for m in &on {
-            let text = self.fields.entry((m.path.clone(), m.offset)).or_insert_with(|| field(doc, s, m).map(|v| cut(&v)).unwrap_or_default()).clone();
+            let text = self.fields.entry((m.path.clone(), m.offset)).or_insert_with(|| field(doc, s, m).unwrap_or_default()).clone();
             if text.is_empty() {
                 continue;
             }
             let at = base + m.offset as u64;
             let changed = (at..at + (m.size as u64).min(64)).any(|b| doc.changed(b));
-            out.push(Value { text: if on.len() > 1 { format!("{} {text}", m.path.rsplit('.').next().unwrap_or(&m.path)) } else { text }, changed, glow: if changed { glow } else { 0.0 } });
+            let before = if on.len() > 1 { format!("{} ", m.path.rsplit('.').next().unwrap_or(&m.path)) } else { String::new() };
+            out.push(value(&before, &text, changed, glow));
         }
         out
     }
@@ -521,7 +523,6 @@ impl Cells {
                 let Some(v) = here.variables().find(|v| v.name == name) else { continue };
                 seen.push(&v.name);
                 if let Some(value) = here.of(v).ok().and_then(|t| here.text(&t)) {
-                    let value = cut(&value);
                     self.now.2.insert(v.name.clone(), value.clone());
                     let on = self.lines.entry(n).or_default();
                     if on.len() < MANY {
@@ -553,7 +554,6 @@ impl Cells {
         self.lines.clear();
         self.turn(function, key.0);
         for (line, name, value) in find() {
-            let value = cut(&value);
             self.now.2.insert(name.clone(), value.clone());
             let on = self.lines.entry(line).or_default();
             if on.len() < MANY {
@@ -566,7 +566,7 @@ impl Cells {
         let all = self.lines.get(&line).map_or(&[][..], |v| v);
         all.iter().map(|(name, v)| {
             let changed = self.was.get(name).is_some_and(|w| w != v);
-            Value { text: format!("{name} = {v}"), changed, glow: if changed { glow } else { 0.0 } }
+            value(&format!("{name} = "), v, changed, glow)
         }).collect()
     }
 
@@ -590,12 +590,14 @@ impl Cells {
     }
 }
 
-fn cut(s: &str) -> String {
+/// A value behind a line, short, and all of it for whoever points at it.
+fn value(before: &str, s: &str, changed: bool, glow: f32) -> Value {
     let s = s.replace(['\n', '\r', '\t'], " ");
-    match s.char_indices().nth(SHORT) {
-        Some((i, _)) => format!("{}…", s[..i].trim_end()),
-        None => s,
-    }
+    let (text, whole) = match s.char_indices().nth(SHORT) {
+        Some((i, _)) => (format!("{before}{}…", s[..i].trim_end()), Some(format!("{before}{s}"))),
+        None => (format!("{before}{s}"), None),
+    };
+    Value { text, whole, changed, glow: if changed { glow } else { 0.0 } }
 }
 
 // ---------------------------------------------------------------- The card
@@ -689,13 +691,21 @@ pub(super) fn show(ui: &mut Ui, tip: &mut Tip) -> Option<Action> {
     ui.set_max_width(WIDTH);
     let line = |ui: &mut Ui, parts: &[(&str, Color32, Option<Action>)]| {
         let mut out = None;
-        let laid: Vec<_> = parts.iter().filter(|p| !p.0.is_empty()).map(|(s, c, go)| (galley(ui, s, mono(11.5), *c, WIDTH), *c, go)).collect();
-        let wide: f32 = laid.iter().map(|l| l.0.size().x + 10.0).sum();
-        let (r, _) = ui.allocate_exact_size(vec2((wide - 10.0).clamp(1.0, WIDTH), 15.0), Sense::hover());
-        let mut x = r.left();
-        for (i, (g, c, go)) in laid.into_iter().enumerate() {
-            let place = Rect::from_min_size(pos2(x, r.top()), g.size());
-            x = place.right() + 10.0;
+        // What has no room beside the one before goes below it, and is broken where it is too long for that as well.
+        let (mut at, mut size) = (vec2(0.0, 0.0), vec2(1.0, 15.0));
+        let mut laid = vec![];
+        for (s, c, go) in parts.iter().filter(|p| !p.0.is_empty()) {
+            let g = cut::lines(ui, LayoutJob::simple_singleline(s.replace(['\n', '\r', '\t'], " "), mono(11.5), *c), WIDTH);
+            if at.x > 0.0 && at.x + g.size().x > WIDTH {
+                at = vec2(0.0, size.y);
+            }
+            size = size.max(at + g.size());
+            laid.push((g, *c, go, at));
+            at.x += laid[laid.len() - 1].0.size().x + 10.0;
+        }
+        let (r, _) = ui.allocate_exact_size(size.min(vec2(WIDTH, f32::INFINITY)), Sense::hover());
+        for (i, (g, c, go, at)) in laid.into_iter().enumerate() {
+            let place = Rect::from_min_size(r.min + at, g.size());
             let mut color = c;
             if let Some(go) = go {
                 let resp = ui.interact(place.expand2(vec2(3.0, 1.0)), panes::id(("card-link", i, r.top() as i32)), Sense::click());
